@@ -59,6 +59,8 @@ Solana и TON — впереди.
 - [`docs/PLAN.md`](docs/PLAN.md) — план по этапам и состояние.
 - [`docs/DEPLOY.md`](docs/DEPLOY.md) — развёртывание в Amvera: переменные окружения, миграции, грабли.
 - [`docs/TESTNET.md`](docs/TESTNET.md) — репетиция без настоящих денег на сети Nile.
+- [`docs/NILE_TOKEN_GUIDE.md`](docs/NILE_TOKEN_GUIDE.md) — пошагово: свой тестовый TRC20-токен в Nile для первого раза.
+- [`contracts/InvoraTestUSDT.sol`](contracts/InvoraTestUSDT.sol) — исходник тестового токена для репетиции.
 
 ### Что происходит, если вебхук мерчанта сломан
 
