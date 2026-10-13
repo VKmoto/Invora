@@ -215,12 +215,22 @@ async def transfers_in_range(from_block, to_block, addresses) -> RangeResult
 |---|---|---|
 | REST API | FastAPI + uvicorn | `invora-api` |
 | Telegram-бот | aiogram 3.x | `invora-bot` |
-| Tron-матчер | httpx + собственный декодер логов | `invora-worker` |
-| Подтверждения + reorg | тот же воркер | `invora-worker` |
-| Диспетчер вебхуков | httpx + PostgreSQL-очередь | `invora-worker` |
-| Уборщик | истечение инвойсов, освобождение хвостов | `invora-worker` |
+| Матчер сети | httpx + адаптер сети | `invora-worker` (по циклу на сеть) |
+| Подтверждения + reorg | тот же воркер | `invora-worker` (по циклу на сеть) |
+| Доставка вебхуков | httpx + PostgreSQL-очередь | `invora-worker` |
+| Уборщик инвойсов | истечение, освобождение хвостов | `invora-worker` |
+| Сообщения мерчанту | Bot API напрямую по httpx | `invora-worker` |
+| Приём платежей в звёздах | REST, вызывает SDK мерчанта | `invora-api` |
 | БД | PostgreSQL 16+ (SQLite для локальных тестов) | — |
 | Лендинг | статика, отдаётся самим FastAPI | — |
+
+Все фоновые циклы живут в одном процессе `invora-worker`, но независимы:
+падение чтения BSC не останавливает Tron. Циклы создаются только для сетей,
+у которых заданы RPC-адреса.
+
+Сообщения мерчанту отправляются напрямую через Bot API, а не через aiogram:
+воркеру нужен один HTTP-запрос, а не фреймворк бота. Токен тот же, что
+у `invora-bot` — один бот не может иметь два токена.
 
 Бот — единственный интерфейс мерчанта на MVP. Отдельного «входа» в нём нет:
 владение Telegram-аккаунтом и есть аутентификация. Онбординг состоит из
@@ -286,6 +296,7 @@ async def transfers_in_range(from_block, to_block, addresses) -> RangeResult
 | `unmatched_transfers` | `id`, `wallet_id`, `tx_hash`, `amount_raw`, `from_address`, `matched_invoice_id`, `resolved_at` |
 | `webhook_deliveries` | `id`, `invoice_id`, `event_type`, `url`, `payload`, `signature`, `attempt`, `status_code`, `response_snippet`, `next_attempt_at`, `delivered_at`, `dedup_key` — одновременно **очередь**: воркер берёт строку в аренду, сдвигая `next_attempt_at`, поэтому Redis не нужен. Идемпотентность держит частичный уникальный индекс по `(merchant_id, dedup_key)`, а не проверка перед вставкой: при гонке двух проходов проверка не спасает, а мерчант получил бы два одинаковых уведомления |
 | `stars_payments` | `id`, `merchant_id`, `telegram_payment_charge_id`, `amount`, `currency`, `payload`, `invoice_public_id`, `telegram_user_id`, `refunded`, `refunded_at`, `paid_at`, `raw` — уникальность по `(merchant_id, telegram_payment_charge_id)` даёт идемпотентность учёта звёзд |
+| `merchant_notifications` | `id`, `merchant_id`, `kind`, `text`, `status`, `attempts`, `next_attempt_at`, `sent_at`, `error`, `dedup_key` — очередь сообщений мерчанту в Telegram. Уникальность по `(merchant_id, dedup_key)` не даёт слать одно и то же дважды |
 | `chain_cursors` | `network` (PK), `last_scanned_block`, `updated_at` — докуда прочитана цепь. Без него рестарт воркера либо теряет блоки, либо пересканирует всю историю |
 | `ledger_entries` | `id`, `merchant_id`, `kind` (`topup`/`charge`/`refund`), `amount_minor`, `currency`, `ref_invoice_id`, `created_at` |
 | `invoice_events` | `id`, `invoice_id`, `from_status`, `to_status`, `reason`, `created_at` — аудит переходов |
@@ -310,7 +321,18 @@ async def transfers_in_range(from_block, to_block, addresses) -> RangeResult
 | Утечка через логи | Ключи и секреты маскируются; полный API-ключ не логируется никогда |
 | Компрометация мерчанта | Ротация API-ключей, `revoked_at`, алерт при использовании отозванного |
 
-Диспетчер вебхуков повторяет доставку **только** при 5xx и таймауте. 4xx — не повторяем, помечаем `failed` и уведомляем мерчанта в Telegram.
+Диспетчер вебхуков повторяет доставку **только** при 5xx и таймауте. 4xx — не повторяем, помечаем `failed`.
+
+Окончательный провал доставки **не остаётся незамеченным**: воркер ставит
+в очередь сообщение мерчанту в Telegram. Без этого владелец бота перестал бы
+получать уведомления о платежах и узнал бы об этом от клиента, не получившего
+доступ, — то есть уже потеряв деньги и репутацию. Сообщения идут через таблицу
+`merchant_notifications`, а не отправляются напрямую: недоступность Telegram
+не должна приводить к потере уведомления. Идемпотентность — по
+`(merchant_id, dedup_key)`, поэтому один и тот же сбой не превращается в спам.
+
+Отдельный случай — 403 от Telegram: это значит, что мерчант заблокировал бота.
+Такое сообщение помечается неудачным сразу, без повторов.
 
 ---
 

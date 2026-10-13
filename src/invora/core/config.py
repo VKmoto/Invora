@@ -75,6 +75,13 @@ class Settings(BaseSettings):
     confirmer_interval_seconds: int = 30
     delivery_interval_seconds: int = 5
     reaper_interval_seconds: int = 60
+    notification_interval_seconds: int = 30
+
+    # --- Уведомления мерчанту в Telegram ---
+    # Базовый адрес Bot API вынесен в настройку: так его можно подменить
+    # в тестах и при необходимости направить через прокси.
+    telegram_api_base: str = "https://api.telegram.org"
+    notification_max_attempts: int = 3
 
     webhook_timeout_seconds: float = 5.0
     webhook_max_attempts: int = 3

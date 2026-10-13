@@ -1,8 +1,8 @@
 """initial schema
 
-Revision ID: 65e13bb701fa
+Revision ID: 2f912a344e0e
 Revises: 
-Create Date: 2026-10-13 22:46:55.460591
+Create Date: 2026-10-13 22:56:25.275989
 """
 
 from __future__ import annotations
@@ -12,7 +12,7 @@ from collections.abc import Sequence
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = '65e13bb701fa'
+revision: str = '2f912a344e0e'
 down_revision: str | None = None
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
@@ -70,6 +70,27 @@ def upgrade() -> None:
     )
     with op.batch_alter_table('audit_log', schema=None) as batch_op:
         batch_op.create_index(batch_op.f('ix_audit_log_merchant_id'), ['merchant_id'], unique=False)
+
+    op.create_table('merchant_notifications',
+    sa.Column('id', sa.BigInteger().with_variant(sa.Integer(), 'sqlite'), autoincrement=True, nullable=False),
+    sa.Column('merchant_id', sa.BigInteger().with_variant(sa.Integer(), 'sqlite'), nullable=False),
+    sa.Column('kind', sa.String(length=64), nullable=False),
+    sa.Column('text', sa.Text(), nullable=False),
+    sa.Column('status', sa.Enum('pending', 'sent', 'failed', name='notification_status', native_enum=False, length=32), nullable=False),
+    sa.Column('attempts', sa.Integer(), nullable=False),
+    sa.Column('next_attempt_at', sa.DateTime(timezone=True), nullable=False),
+    sa.Column('sent_at', sa.DateTime(timezone=True), nullable=True),
+    sa.Column('error', sa.String(length=512), nullable=True),
+    sa.Column('dedup_key', sa.String(length=128), nullable=True),
+    sa.Column('created_at', sa.DateTime(timezone=True), server_default=sa.text('(CURRENT_TIMESTAMP)'), nullable=False),
+    sa.ForeignKeyConstraint(['merchant_id'], ['merchants.id'], ondelete='CASCADE'),
+    sa.PrimaryKeyConstraint('id')
+    )
+    with op.batch_alter_table('merchant_notifications', schema=None) as batch_op:
+        batch_op.create_index(batch_op.f('ix_merchant_notifications_merchant_id'), ['merchant_id'], unique=False)
+        batch_op.create_index(batch_op.f('ix_merchant_notifications_status'), ['status'], unique=False)
+        batch_op.create_index('ix_notification_due', ['status', 'next_attempt_at'], unique=False)
+        batch_op.create_index('uq_notification_dedup', ['merchant_id', 'dedup_key'], unique=True, postgresql_where=sa.text('dedup_key IS NOT NULL'), sqlite_where=sa.text('dedup_key IS NOT NULL'))
 
     op.create_table('stars_payments',
     sa.Column('id', sa.BigInteger().with_variant(sa.Integer(), 'sqlite'), autoincrement=True, nullable=False),
@@ -308,6 +329,13 @@ def downgrade() -> None:
         batch_op.drop_index('ix_stars_merchant_paid_at')
 
     op.drop_table('stars_payments')
+    with op.batch_alter_table('merchant_notifications', schema=None) as batch_op:
+        batch_op.drop_index('uq_notification_dedup', postgresql_where=sa.text('dedup_key IS NOT NULL'), sqlite_where=sa.text('dedup_key IS NOT NULL'))
+        batch_op.drop_index('ix_notification_due')
+        batch_op.drop_index(batch_op.f('ix_merchant_notifications_status'))
+        batch_op.drop_index(batch_op.f('ix_merchant_notifications_merchant_id'))
+
+    op.drop_table('merchant_notifications')
     with op.batch_alter_table('audit_log', schema=None) as batch_op:
         batch_op.drop_index(batch_op.f('ix_audit_log_merchant_id'))
 

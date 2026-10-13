@@ -27,6 +27,7 @@ from invora.webhooks.dispatcher import WebhookDispatcher
 from invora.workers.confirmer import Confirmer
 from invora.workers.delivery import WebhookDeliveryWorker
 from invora.workers.matcher import ChainMatcher
+from invora.workers.notifier import TelegramNotifier
 from invora.workers.reaper import InvoiceReaper
 
 logger = logging.getLogger(__name__)
@@ -158,6 +159,23 @@ def build_plan(settings: Settings, session_factory) -> list[tuple[str, float, Ac
         logger.warning(
             "INVORA_SECRET_KEY не задан: доставка вебхуков отключена, "
             "события будут копиться в очереди"
+        )
+
+    if settings.telegram_bot_token:
+        notifier = TelegramNotifier(
+            session_factory=session_factory,
+            token=settings.telegram_bot_token,
+            api_base=settings.telegram_api_base,
+            max_attempts=settings.notification_max_attempts,
+            timeout=settings.webhook_timeout_seconds * 2,
+        )
+        plan.append(
+            ("notifier", settings.notification_interval_seconds, notifier.run_once)
+        )
+    else:
+        logger.warning(
+            "INVORA_TELEGRAM_BOT_TOKEN не задан: сообщения мерчантам "
+            "отправляться не будут, они останутся в очереди"
         )
     return plan
 

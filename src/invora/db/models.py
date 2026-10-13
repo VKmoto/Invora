@@ -81,6 +81,12 @@ class DeliveryStatus(str, enum.Enum):
     FAILED = "failed"
 
 
+class NotificationStatus(str, enum.Enum):
+    PENDING = "pending"
+    SENT = "sent"
+    FAILED = "failed"
+
+
 def _pk_type() -> sa.types.TypeEngine:
     """BIGINT с автоинкрементом, но INTEGER на SQLite.
 
@@ -494,6 +500,58 @@ class WebhookDelivery(Base):
         # Два одинаковых уведомления о том же событии поставить нельзя.
         Index(
             "uq_webhook_dedup",
+            "merchant_id",
+            "dedup_key",
+            unique=True,
+            postgresql_where=sa.text("dedup_key IS NOT NULL"),
+            sqlite_where=sa.text("dedup_key IS NOT NULL"),
+        ),
+    )
+
+
+class MerchantNotification(Base):
+    """Сообщение мерчанту в Telegram.
+
+    Очередь, а не прямой вызов: если Telegram недоступен, уведомление о
+    сломанном вебхуке не должно потеряться. Иначе мерчант узнает о проблеме
+    только тогда, когда клиент пожалуется на отсутствие доступа, — а это уже
+    потерянные деньги и репутация.
+    """
+
+    __tablename__ = "merchant_notifications"
+
+    id: Mapped[int] = mapped_column(_pk_type(), primary_key=True, autoincrement=True)
+    merchant_id: Mapped[int] = mapped_column(
+        ForeignKey("merchants.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    kind: Mapped[str] = mapped_column(String(64), nullable=False)
+    text: Mapped[str] = mapped_column(Text, nullable=False)
+
+    status: Mapped[NotificationStatus] = mapped_column(
+        _enum(NotificationStatus, "notification_status"),
+        default=NotificationStatus.PENDING,
+        index=True,
+        nullable=False,
+    )
+    attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    #: Аренда: воркер сдвигает поле вперёд, чтобы второй воркер не взял ту же
+    #: строку. Если процесс умрёт, аренда истечёт и сообщение вернётся в работу.
+    next_attempt_at: Mapped[datetime] = mapped_column(
+        UtcDateTime, default=utcnow, nullable=False
+    )
+    sent_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
+    error: Mapped[str | None] = mapped_column(String(512))
+
+    #: Ключ идемпотентности: об одном и том же не сообщаем дважды.
+    dedup_key: Mapped[str | None] = mapped_column(String(128))
+    created_at: Mapped[datetime] = mapped_column(
+        UtcDateTime, default=utcnow, server_default=sa.func.now(), nullable=False
+    )
+
+    __table_args__ = (
+        Index("ix_notification_due", "status", "next_attempt_at"),
+        Index(
+            "uq_notification_dedup",
             "merchant_id",
             "dedup_key",
             unique=True,

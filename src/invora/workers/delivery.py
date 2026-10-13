@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from invora.core.security import SecretBox, SecurityError
 from invora.db.models import DeliveryStatus, Merchant, WebhookDelivery, utcnow
+from invora.services.notifications import notify_webhook_failed
 from invora.webhooks.dispatcher import WebhookDispatcher
 
 logger = logging.getLogger(__name__)
@@ -88,8 +89,8 @@ class WebhookDeliveryWorker:
 
     async def _target(
         self, session: AsyncSession, delivery: WebhookDelivery
-    ) -> tuple[str, str] | None:
-        """Текущие URL и секрет мерчанта.
+    ) -> tuple[Merchant, str, str] | None:
+        """Мерчант, текущие URL и секрет.
 
         URL берётся из карточки мерчанта, а не из снимка в доставке: если он
         исправил сломанный адрес, повторные попытки должны идти уже туда.
@@ -109,18 +110,19 @@ class WebhookDeliveryWorker:
         except SecurityError as exc:
             delivery.error = f"секрет не расшифрован: {exc}"
             return None
-        return merchant.webhook_url, secret
+        return merchant, merchant.webhook_url, secret
 
     async def _deliver_one(self, session: AsyncSession, delivery: WebhookDelivery) -> str:
         """Обработать одну доставку. Возвращает delivered | retried | failed."""
         target = await self._target(session, delivery)
         if target is None:
             # Без URL или секрета повторять нечего — доставка безнадёжна.
+            # Уведомлять мерчанта здесь не нужно: он сам не настроил приём.
             delivery.status = DeliveryStatus.FAILED
             logger.error("доставка %s провалена: %s", delivery.id, delivery.error)
             return "failed"
 
-        url, secret = target
+        merchant, url, secret = target
         result = await self._dispatcher.deliver(
             url=url,
             secret=secret,
@@ -157,6 +159,9 @@ class WebhookDeliveryWorker:
             delivery.attempt,
             result.error,
         )
+        # Молчание здесь означало бы, что мерчант перестал получать уведомления
+        # о платежах и узнает об этом от клиента, не получившего доступ.
+        await notify_webhook_failed(session, merchant=merchant, delivery=delivery)
         return "failed"
 
     async def run_once(self) -> DeliveryStats:
