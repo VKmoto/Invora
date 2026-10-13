@@ -88,9 +88,10 @@
 | Обобщение контракта адаптера сети (`RangeResult`, батчевое чтение) | я | ✅ |
 | BSC: `eth_getLogs` с пачкой адресов, учёт 18 decimals | я | ✅ код, ⬜ живая проверка |
 | Исправление денежного типа: `BIGINT` не вмещает 18-значные активы | я | ✅ |
+| Telegram Stars: учёт платежей и возвратов, идемпотентность по charge_id | я | ✅ |
+| SDK на Python: форвард `successful_payment` из бота мерчанта | я | ✅ |
 | Solana: reference-аккаунт / memo | я | ⬜ |
 | TON: jetton USDT через `comment`, Toncoin | я | ⬜ |
-| Telegram Stars: форвард `successful_payment` из бота мерчанта + учёт | я | ⬜ |
 | Наша подписка за Stars | я | ⬜ |
 | Включить BSC в интерфейсе бота после живой проверки Tron | ты | ⬜ |
 

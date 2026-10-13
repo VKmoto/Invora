@@ -31,6 +31,7 @@ from invora.db.models import (
 )
 from invora.db.models import Transaction as PaymentTransaction
 from invora.services.matching import bind_unmatched_transfer
+from invora.services.stars import stars_totals
 from invora.webhooks.ssrf import WebhookUrlRejected, validate_webhook_url
 
 logger = logging.getLogger(__name__)
@@ -369,6 +370,11 @@ class MerchantStats:
     unmatched_open: int
     webhook_configured: bool
     volumes: list[VolumeLine] = field(default_factory=list)
+    #: Звёзды учтены отдельно от крипты: у них нет ни адреса, ни десятичных,
+    #: и складывать их с суммами активов нельзя.
+    stars_payments: int = 0
+    stars_net: int = 0
+    stars_refunded: int = 0
 
 
 async def merchant_stats(
@@ -437,6 +443,8 @@ async def merchant_stats(
         .where(Wallet.merchant_id == merchant.id, UnmatchedTransfer.resolved_at.is_(None))
     )
 
+    stars = await stars_totals(session, merchant)
+
     return MerchantStats(
         invoices_total=sum(by_status.values()),
         by_status=by_status,
@@ -445,6 +453,9 @@ async def merchant_stats(
         api_keys_active=api_keys_active or 0,
         unmatched_open=unmatched_open or 0,
         webhook_configured=bool(merchant.webhook_url),
+        stars_payments=stars["payments"],
+        stars_net=stars["net_stars"],
+        stars_refunded=stars["refunded_stars"],
         volumes=[
             VolumeLine(
                 network=network,

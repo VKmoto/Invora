@@ -72,6 +72,8 @@ def main_menu_summary(stats: MerchantStats) -> str:
     lines.append(
         "Вебхук: " + ("<b>настроен</b>" if stats.webhook_configured else "<i>не настроен</i>")
     )
+    if stats.stars_net:
+        lines.append(f"⭐ Звёзд получено: <b>{stats.stars_net}</b>")
     if stats.unmatched_open:
         lines.append(f"\n⚠️ Несопоставленных платежей: <b>{stats.unmatched_open}</b>")
     if not stats.wallets_active:
@@ -232,6 +234,12 @@ def stats_text(stats: MerchantStats) -> str:
             )
     else:
         lines.append("\n<i>Подтверждённых платежей пока нет.</i>")
+
+    if stats.stars_payments or stats.stars_refunded:
+        lines.append("\n<b>Telegram Stars</b>")
+        lines.append(f"  · получено: <b>{stats.stars_net}</b> ⭐ ({stats.stars_payments} платежей)")
+        if stats.stars_refunded:
+            lines.append(f"  · возвращено: {stats.stars_refunded} ⭐")
 
     lines.append(f"\nКошельков активно: {stats.wallets_active}")
     lines.append(f"Ключей активно: {stats.api_keys_active}")

@@ -14,6 +14,7 @@ import logging
 from datetime import datetime
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from invora.core.money import format_raw
@@ -72,17 +73,17 @@ def build_invoice_payload(
     return payload
 
 
-async def _already_queued(
-    session: AsyncSession, invoice_id: int, event_type: str
+def _invoice_dedup_key(invoice: Invoice, event_type: str) -> str:
+    return f"invoice:{invoice.id}:{event_type}"
+
+
+async def _dedup_taken(
+    session: AsyncSession, merchant_id: int, dedup_key: str
 ) -> bool:
-    """Не ставить второе уведомление о том же событии по тому же инвойсу."""
     result = await session.execute(
         select(WebhookDelivery.id).where(
-            WebhookDelivery.invoice_id == invoice_id,
-            WebhookDelivery.event_type == event_type,
-            WebhookDelivery.status.in_(
-                (DeliveryStatus.PENDING.value, DeliveryStatus.DELIVERED.value)
-            ),
+            WebhookDelivery.merchant_id == merchant_id,
+            WebhookDelivery.dedup_key == dedup_key,
         )
     )
     return result.first() is not None
@@ -92,15 +93,20 @@ async def enqueue(
     session: AsyncSession,
     *,
     merchant: Merchant,
-    invoice: Invoice | None,
     event_type: str,
     payload: dict,
+    invoice: Invoice | None = None,
+    dedup_key: str | None = None,
     now: datetime | None = None,
 ) -> WebhookDelivery | None:
     """Поставить событие в очередь доставки.
 
-    Возвращает None, если доставлять некуда: у мерчанта не настроен URL.
-    Это не ошибка — инвойс всё равно закрыт, и статус виден через API.
+    Возвращает None, если доставлять некуда или событие уже поставлено.
+    Отсутствие URL — не ошибка: инвойс всё равно закрыт, и статус виден в API.
+
+    Идемпотентность держится на уникальном индексе `uq_webhook_dedup`, а не
+    на проверке перед вставкой: при гонке двух проходов проверка не спасает,
+    а мерчант получил бы два одинаковых уведомления о платеже.
     """
     if not merchant.webhook_url:
         logger.info(
@@ -110,11 +116,14 @@ async def enqueue(
         )
         return None
 
-    if invoice is not None and await _already_queued(session, invoice.id, event_type):
-        logger.debug("событие %s по инвойсу %s уже в очереди", event_type, invoice.public_id)
+    key = dedup_key
+    if key is None and invoice is not None:
+        key = _invoice_dedup_key(invoice, event_type)
+
+    if key is not None and await _dedup_taken(session, merchant.id, key):
+        logger.debug("событие %s уже поставлено", key)
         return None
 
-    current = now or utcnow()
     delivery = WebhookDelivery(
         merchant_id=merchant.id,
         invoice_id=invoice.id if invoice is not None else None,
@@ -123,9 +132,18 @@ async def enqueue(
         payload=payload,
         status=DeliveryStatus.PENDING,
         attempt=0,
-        next_attempt_at=current,
+        next_attempt_at=now or utcnow(),
+        dedup_key=key,
     )
-    session.add(delivery)
+    try:
+        # SAVEPOINT: конфликт уникального индекса не должен убивать внешнюю
+        # транзакцию и всю работу воркера.
+        async with session.begin_nested():
+            session.add(delivery)
+            await session.flush()
+    except IntegrityError:
+        logger.debug("событие %s поставлено параллельным проходом", key)
+        return None
     await session.flush()
     return delivery
 

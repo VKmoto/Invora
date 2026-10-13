@@ -7,74 +7,12 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-
 import httpx
 import pytest
-import pytest_asyncio
 
-from invora.api.app import create_app
-from invora.core.config import get_settings
 from invora.core.security import IssuedApiKey
-from invora.db.models import ApiKey, Merchant, MerchantStatus, Plan, Wallet, WalletMode
-from invora.db.session import build_engine, build_session_factory, init_models
-
-USDT_CONTRACT = "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t"
-
-
-@dataclass
-class ApiHarness:
-    client: httpx.AsyncClient
-    api_key: str
-
-    @property
-    def auth(self) -> dict[str, str]:
-        return {"Authorization": f"Bearer {self.api_key}"}
-
-
-@pytest_asyncio.fixture
-async def api() -> ApiHarness:
-    engine = build_engine("sqlite+aiosqlite:///:memory:")
-    await init_models(engine)
-    factory = build_session_factory(engine)
-
-    issued = IssuedApiKey.generate()
-    async with factory() as session:
-        merchant = Merchant(telegram_id=777_001, title="Бот для тестов", plan=Plan.FREE)
-        session.add(merchant)
-        await session.flush()
-        session.add(
-            Wallet(
-                merchant_id=merchant.id,
-                network="tron",
-                asset="USDT",
-                address=USDT_CONTRACT,
-                address_norm=USDT_CONTRACT,
-                mode=WalletMode.AMOUNT,
-            )
-        )
-        session.add(
-            ApiKey(
-                merchant_id=merchant.id,
-                prefix=issued.prefix,
-                key_hash=issued.key_hash,
-                label="тестовый",
-            )
-        )
-        await session.commit()
-
-    app = create_app()
-    # Lifespan в ASGITransport не выполняется — заполняем состояние сами.
-    app.state.settings = get_settings()
-    app.state.engine = engine
-    app.state.session_factory = factory
-
-    transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://invora.test") as client:
-        try:
-            yield ApiHarness(client=client, api_key=issued.full_key)
-        finally:
-            await engine.dispose()
+from invora.db.models import Merchant, MerchantStatus
+from tests.conftest import USDT_CONTRACT, ApiHarness
 
 
 async def create(api: ApiHarness, **payload) -> httpx.Response:

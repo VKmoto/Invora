@@ -4,14 +4,19 @@ from __future__ import annotations
 
 import secrets
 from collections.abc import AsyncIterator, Callable
+from dataclasses import dataclass
 
+import httpx
 import pytest
 import pytest_asyncio
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from invora.api.app import create_app
 from invora.chains.base import ChainError, RangeResult, TransferEvent
+from invora.core.config import get_settings
 from invora.core.money import Asset
-from invora.core.security import SecretBox, generate_webhook_secret
-from invora.db.models import Merchant, Wallet, WalletMode
+from invora.core.security import IssuedApiKey, SecretBox, generate_webhook_secret
+from invora.db.models import ApiKey, Merchant, Plan, Wallet, WalletMode
 from invora.db.session import build_engine, build_session_factory, init_models
 
 # Канонический контракт USDT TRC20 — одновременно валидный адрес Tron.
@@ -187,3 +192,72 @@ def fake_tron() -> Callable[..., FakeTronClient]:
         return FakeTronClient(**kwargs)
 
     return _make
+
+
+@dataclass
+class ApiHarness:
+    """Поднятое приложение API с заведённым мерчантом и рабочим ключом."""
+
+    client: httpx.AsyncClient
+    api_key: str
+    session_factory: async_sessionmaker[AsyncSession]
+    merchant_id: int
+
+    @property
+    def auth(self) -> dict[str, str]:
+        return {"Authorization": f"Bearer {self.api_key}"}
+
+
+@pytest_asyncio.fixture
+async def api() -> AsyncIterator[ApiHarness]:
+    """Приложение через ASGITransport: реальный сервер и порт не нужны.
+
+    Lifespan при этом не выполняется, поэтому состояние приложения
+    заполняется вручную.
+    """
+    engine = build_engine("sqlite+aiosqlite:///:memory:")
+    await init_models(engine)
+    factory = build_session_factory(engine)
+
+    issued = IssuedApiKey.generate()
+    async with factory() as session:
+        merchant = Merchant(telegram_id=777_001, title="Бот для тестов", plan=Plan.FREE)
+        session.add(merchant)
+        await session.flush()
+        session.add(
+            Wallet(
+                merchant_id=merchant.id,
+                network="tron",
+                asset="USDT",
+                address=USDT_CONTRACT,
+                address_norm=USDT_CONTRACT,
+                mode=WalletMode.AMOUNT,
+            )
+        )
+        session.add(
+            ApiKey(
+                merchant_id=merchant.id,
+                prefix=issued.prefix,
+                key_hash=issued.key_hash,
+                label="тестовый",
+            )
+        )
+        await session.commit()
+        merchant_id = merchant.id
+
+    app = create_app()
+    app.state.settings = get_settings()
+    app.state.engine = engine
+    app.state.session_factory = factory
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://invora.test") as client:
+        try:
+            yield ApiHarness(
+                client=client,
+                api_key=issued.full_key,
+                session_factory=factory,
+                merchant_id=merchant_id,
+            )
+        finally:
+            await engine.dispose()

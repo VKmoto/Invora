@@ -475,6 +475,10 @@ class WebhookDelivery(Base):
     response_snippet: Mapped[str | None] = mapped_column(String(1024))
     error: Mapped[str | None] = mapped_column(String(512))
 
+    #: Ключ идемпотентности события. Уникальность обеспечивает индекс, а не
+    #: проверка перед вставкой: при гонке двух воркеров проверка не спасает.
+    dedup_key: Mapped[str | None] = mapped_column(String(128))
+
     next_attempt_at: Mapped[datetime] = mapped_column(
         UtcDateTime, default=utcnow, index=True, nullable=False
     )
@@ -487,6 +491,63 @@ class WebhookDelivery(Base):
         # Воркер выбирает созревшие доставки именно по этой паре. Без составного
         # индекса выборка очереди вырождается в полный скан на каждом проходе.
         Index("ix_webhook_due", "status", "next_attempt_at"),
+        # Два одинаковых уведомления о том же событии поставить нельзя.
+        Index(
+            "uq_webhook_dedup",
+            "merchant_id",
+            "dedup_key",
+            unique=True,
+            postgresql_where=sa.text("dedup_key IS NOT NULL"),
+            sqlite_where=sa.text("dedup_key IS NOT NULL"),
+        ),
+    )
+
+
+class StarsPayment(Base):
+    """Платёж в Telegram Stars, учтённый через бота мерчанта.
+
+    Stars нельзя провести через наш шлюз: `sendInvoice` с `currency=XTR`
+    работает только с токеном самого бота, а получать чужие токены нельзя.
+    Поэтому Invora здесь — учётный слой: бот мерчанта ловит `successful_payment`
+    и присылает его нам SDK-хелпером. Смысл — единый ledger и одна статистика
+    по крипте и звёздам, а также учёт возвратов.
+    """
+
+    __tablename__ = "stars_payments"
+
+    id: Mapped[int] = mapped_column(_pk_type(), primary_key=True, autoincrement=True)
+    merchant_id: Mapped[int] = mapped_column(
+        ForeignKey("merchants.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    #: Идентификатор от Telegram. Идемпотентность идёт по нему, поэтому
+    #: повторная отправка того же платежа не создаёт вторую запись.
+    telegram_payment_charge_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    provider_payment_charge_id: Mapped[str | None] = mapped_column(String(255))
+
+    #: Количество звёзд. Целое: дробных звёзд не бывает.
+    amount: Mapped[int] = mapped_column(Integer, nullable=False)
+    currency: Mapped[str] = mapped_column(String(8), default="XTR", nullable=False)
+    #: То, что мерчант передал в `sendInvoice` — его собственный идентификатор заказа.
+    payload: Mapped[str | None] = mapped_column(String(255))
+    #: Заполняется, если `payload` совпал с public_id нашего инвойса.
+    #: Это только ссылка для отчётности: складывать звёзды с криптой нельзя.
+    invoice_public_id: Mapped[str | None] = mapped_column(String(32))
+    telegram_user_id: Mapped[int | None] = mapped_column(BigInteger)
+
+    refunded: Mapped[bool] = mapped_column(default=False, nullable=False)
+    refunded_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
+    paid_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
+    #: Исходное событие Telegram — для разбора спорных случаев.
+    raw: Mapped[dict | None] = mapped_column(sa.JSON)
+    created_at: Mapped[datetime] = mapped_column(
+        UtcDateTime, default=utcnow, server_default=sa.func.now(), nullable=False
+    )
+
+    __table_args__ = (
+        sa.UniqueConstraint(
+            "merchant_id", "telegram_payment_charge_id", name="uq_stars_charge"
+        ),
+        Index("ix_stars_merchant_paid_at", "merchant_id", "paid_at"),
     )
 
 

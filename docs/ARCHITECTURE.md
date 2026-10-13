@@ -40,6 +40,44 @@
 | Не выпускаем Stars-инвойсы за мерчанта | Нужен его bot token — это передача полного контроля над ботом |
 | Не выступаем эквайрингом | Нет юрлица, нет фиата, и это не нужно |
 
+### Telegram Stars: учётный слой, а не рельс
+
+Stars **нельзя** провести через нас, и это не ограничение реализации:
+`sendInvoice` с `currency=XTR`, `refundStarPayment` и `getStarTransactions`
+работают только с токеном самого бота. Чтобы выпускать Stars-инвойсы за
+мерчанта, нам понадобился бы его bot token — то есть полный контроль над
+ботом. Так делать нельзя.
+
+Что происходит вместо этого:
+
+```
+Пользователь ──оплата──► Telegram ──successful_payment──► Бот мерчанта
+                                                                 │
+                                                    SDK-хелпер (10 строк)
+                                                                 ▼
+                                                        POST /v1/stars/payments
+                                                                 │
+                                                                 ▼
+                                                    ledger + статистика + вебхук
+```
+
+Смысл участия Invora: **единый учёт**. Владелец бота видит выручку в крипте
+и в звёздах в одном месте, а возвраты не теряются. Плюс одна поверхность
+интеграции вместо двух.
+
+Две вещи, которые здесь принципиальны:
+
+* **Звёзды не складываются с криптой.** У них нет ни адреса, ни десятичных,
+  ни подтверждений; `invoice_public_id` — только ссылка для отчётности.
+  Сложить их с суммой актива значило бы испортить учёт.
+* **Идемпотентность по `telegram_payment_charge_id`.** Бот мерчанта может
+  прислать одно событие повторно (сеть, рестарт), и второе зачисление было бы
+  двойным учётом выручки. SDK по умолчанию **не** поднимает исключение при
+  сбое отправки: пользователь уже заплатил, и ломать бота мерчанта нельзя.
+
+Возврат — штатное событие, а не исключение: Telegram умеет возвращать звёзды,
+и без его учёта статистика осталась бы завышенной.
+
 ---
 
 ## 2. Атрибуция платежа (ядро системы)
@@ -154,6 +192,8 @@ async def transfers_in_range(from_block, to_block, addresses) -> RangeResult
 | `payment.confirmed` | набрано `confirmations_required` блоков | выдать товар |
 | `payment.reverted` | хеш блока изменился — реорг | **отозвать** выдачу: платёж исчез из цепи |
 | `invoice.expired` | срок вышел, оплаты нет | закрыть заказ |
+| `stars.payment` | бот мерчанта прислал `successful_payment` | — (он и так знает от Telegram); событие для единого учёта |
+| `stars.refunded` | звёзды возвращены | учесть возврат |
 
 `payment.reverted` — не теоретическое событие. Без него мерчант, уже выдавший
 товар, не узнает, что денег в цепи больше нет, и понесёт убыток молча.
@@ -171,7 +211,6 @@ async def transfers_in_range(from_block, to_block, addresses) -> RangeResult
 ---
 
 ## 5. Компоненты и стек
-
 | Компонент | Технология | Процесс |
 |---|---|---|
 | REST API | FastAPI + uvicorn | `invora-api` |
@@ -245,7 +284,8 @@ async def transfers_in_range(from_block, to_block, addresses) -> RangeResult
 | `invoices` | `id`, `merchant_id`, `wallet_id`, `amount_raw`, `amount_base_raw`, `tail`, `asset`, `network`, `decimals`, `status`, `tolerance_bps`, `confirmations_required`, `received_raw`, `overpaid_raw`, `expires_at`, `paid_at`, `created_at` |
 | `transactions` | `id`, `invoice_id`, `tx_hash`, `log_index`, `block_number`, `block_hash`, `from_address`, `contract`, `amount_raw`, `confirmations`, `status`, `reorged_at`, `detected_at` — `unique (tx_hash, log_index)` |
 | `unmatched_transfers` | `id`, `wallet_id`, `tx_hash`, `amount_raw`, `from_address`, `matched_invoice_id`, `resolved_at` |
-| `webhook_deliveries` | `id`, `invoice_id`, `event_type`, `url`, `payload`, `signature`, `attempt`, `status_code`, `response_snippet`, `next_attempt_at`, `delivered_at` — одновременно **очередь**: воркер берёт строку в аренду, сдвигая `next_attempt_at`, поэтому Redis не нужен |
+| `webhook_deliveries` | `id`, `invoice_id`, `event_type`, `url`, `payload`, `signature`, `attempt`, `status_code`, `response_snippet`, `next_attempt_at`, `delivered_at`, `dedup_key` — одновременно **очередь**: воркер берёт строку в аренду, сдвигая `next_attempt_at`, поэтому Redis не нужен. Идемпотентность держит частичный уникальный индекс по `(merchant_id, dedup_key)`, а не проверка перед вставкой: при гонке двух проходов проверка не спасает, а мерчант получил бы два одинаковых уведомления |
+| `stars_payments` | `id`, `merchant_id`, `telegram_payment_charge_id`, `amount`, `currency`, `payload`, `invoice_public_id`, `telegram_user_id`, `refunded`, `refunded_at`, `paid_at`, `raw` — уникальность по `(merchant_id, telegram_payment_charge_id)` даёт идемпотентность учёта звёзд |
 | `chain_cursors` | `network` (PK), `last_scanned_block`, `updated_at` — докуда прочитана цепь. Без него рестарт воркера либо теряет блоки, либо пересканирует всю историю |
 | `ledger_entries` | `id`, `merchant_id`, `kind` (`topup`/`charge`/`refund`), `amount_minor`, `currency`, `ref_invoice_id`, `created_at` |
 | `invoice_events` | `id`, `invoice_id`, `from_status`, `to_status`, `reason`, `created_at` — аудит переходов |

@@ -43,7 +43,7 @@ async def lifespan(app: FastAPI):
 
 
 def create_app() -> FastAPI:
-    from invora.api.routes import invoices
+    from invora.api.routes import invoices, stars
 
     app = FastAPI(
         title="Invora API",
@@ -94,6 +94,7 @@ def create_app() -> FastAPI:
         return JSONResponse(status_code=200, content={"status": "ready", "database": "ok"})
 
     app.include_router(invoices.router)
+    app.include_router(stars.router)
     return app
 
 

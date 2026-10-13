@@ -203,6 +203,39 @@ class TestFormatting:
         )
         assert "Подтверждённых платежей пока нет" in texts.stats_text(stats)
 
+    def test_stats_hides_empty_stars_section(self) -> None:
+        """Раздел звёзд не должен маячить у тех, кто их не принимает."""
+        stats = MerchantStats(
+            invoices_total=0,
+            by_status={},
+            paid_last_7_days=0,
+            wallets_active=0,
+            api_keys_active=0,
+            unmatched_open=0,
+            webhook_configured=False,
+        )
+        assert "Telegram Stars" not in texts.stats_text(stats)
+        assert "⭐" not in texts.main_menu_summary(stats)
+
+    def test_stats_shows_stars_with_refunds(self) -> None:
+        stats = MerchantStats(
+            invoices_total=0,
+            by_status={},
+            paid_last_7_days=0,
+            wallets_active=1,
+            api_keys_active=1,
+            unmatched_open=0,
+            webhook_configured=True,
+            stars_payments=4,
+            stars_net=850,
+            stars_refunded=150,
+        )
+        text = texts.stats_text(stats)
+        assert "Telegram Stars" in text
+        assert "<b>850</b> ⭐" in text
+        assert "возвращено: 150 ⭐" in text
+        assert "⭐ Звёзд получено: <b>850</b>" in texts.main_menu_summary(stats)
+
     def test_wallets_empty_state(self) -> None:
         assert "Пока ни одного" in texts.wallets_text([])
 
