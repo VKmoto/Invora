@@ -68,8 +68,60 @@ class UnknownAsset(LookupError):
     """Актив не зарегистрирован в реестре."""
 
 
+def tron_test_asset() -> Asset | None:
+    """Тестовый TRC20-токен для сети Nile, если он задан оператором.
+
+    В тестнете Tron настоящего USDT нет — его там физически не существует.
+    Поэтому контракт задаёт владелец сервиса явно, и только он: мерчант
+    не может подсунуть свой контракт. Актив считается доверенным, потому что
+    значение пришло из конфигурации, а не из пользовательского ввода.
+
+    Возвращает None на mainnet: там источник правды — `VERIFIED_ASSETS`.
+    """
+    from invora.core.config import get_settings
+
+    settings = get_settings()
+    if settings.tron_network == "mainnet":
+        return None
+    contract = settings.tron_test_token_contract.strip()
+    if not contract:
+        return None
+    return Asset(
+        network="tron",
+        symbol="USDT",
+        contract=contract,
+        decimals=settings.tron_test_token_decimals,
+    )
+
+
+def _testnet_token_missing() -> bool:
+    """Тестовая сеть, но тестовый токен не задан."""
+    from invora.core.config import get_settings
+
+    settings = get_settings()
+    return (
+        settings.tron_network != "mainnet"
+        and not settings.tron_test_token_contract.strip()
+    )
+
+
 def get_asset(network: str, symbol: str) -> Asset:
     key = (network.strip().lower(), symbol.strip().upper())
+
+    if key == ("tron", "USDT"):
+        override = tron_test_asset()
+        if override is not None:
+            return override
+        if _testnet_token_missing():
+            # Молчаливый откат к mainnet-контракту означал бы поиск токена,
+            # которого в этой сети нет: инвойсы создавались бы, а платежи
+            # не находились. Лучше отказать сразу и громко.
+            raise UnknownAsset(
+                "на тестовой сети Tron настоящего USDT нет: задайте "
+                "INVORA_TRON_TEST_TOKEN_CONTRACT и INVORA_TRON_TEST_TOKEN_DECIMALS. "
+                "См. docs/TESTNET.md"
+            )
+
     try:
         return REGISTRY[key]
     except KeyError as exc:
@@ -80,8 +132,19 @@ def get_asset(network: str, symbol: str) -> Asset:
 
 
 def is_verified(asset: Asset) -> bool:
+    override = tron_test_asset()
+    if override is not None and asset == override:
+        # Доверенный по конфигурации: значение задал владелец сервиса.
+        return True
     return asset in VERIFIED_ASSETS
 
 
 def assets_for_network(network: str) -> list[Asset]:
+    if network.lower() == "tron":
+        override = tron_test_asset()
+        if override is not None:
+            return [override]
+        if _testnet_token_missing():
+            # На этой сети нечего принимать — и интерфейс не должен это скрывать.
+            return []
     return [asset for asset in VERIFIED_ASSETS if asset.network == network.lower()]

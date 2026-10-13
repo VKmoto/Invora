@@ -21,6 +21,7 @@ from invora.chains.evm import EvmClient
 from invora.chains.tron import TronClient
 from invora.core.assets import assets_for_network
 from invora.core.config import Settings, get_settings
+from invora.core.preflight import Level, collect_issues, errors
 from invora.core.security import SecretBox
 from invora.db.session import build_engine, build_session_factory
 from invora.webhooks.dispatcher import WebhookDispatcher
@@ -229,6 +230,19 @@ def main() -> None:
         level=getattr(logging, settings.log_level.upper(), logging.INFO),
         format="%(asctime)s %(levelname)-7s %(name)s: %(message)s",
     )
+
+    issues = collect_issues(settings, needs_telegram=False)
+    for issue in issues:
+        if issue.level is Level.ERROR:
+            logger.error("%s", issue.message)
+    for issue in issues:
+        if issue.level is Level.WARNING:
+            logger.warning("%s", issue.message)
+    if errors(issues):
+        # Опасное сочетание настроек опаснее отсутствия сервиса: воркер,
+        # пишущий суммы 18-значных активов в SQLite, портит данные молча.
+        raise SystemExit(2)
+
     try:
         asyncio.run(run(settings))
     except KeyboardInterrupt:

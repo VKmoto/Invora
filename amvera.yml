@@ -1,0 +1,25 @@
+# Манифест Amvera Cloud. Схема: https://docs.amvera.ru/applications/environments/python-pip.html
+#
+# Amvera запускает одно приложение = один процесс, поэтому три роли
+# (API, воркеры, бот) поднимает scripts/run_all.py.
+#
+# Переменные окружения задаются в панели Amvera, а не здесь: этот файл
+# в репозитории, и секретам тут не место. Полный список — в docs/DEPLOY.md,
+# заглушки — в .env.example.
+
+meta:
+  environment: python
+  toolchain:
+    name: pip
+    # Тег образа python:${version} с Docker Hub
+    version: "3.12"
+
+build:
+  # Amvera ставит зависимости из requirements.txt; сам пакет не устанавливается,
+  # поэтому run_all.py выставляет PYTHONPATH на src.
+  requirementsPath: requirements.txt
+
+run:
+  command: python3 scripts/run_all.py
+  # Порт, который слушает приложение. Совпадает с --port у uvicorn.
+  containerPort: 80

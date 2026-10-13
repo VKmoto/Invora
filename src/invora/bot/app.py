@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from invora.bot.handlers import build_router
 from invora.bot.middlewares import DbSessionMiddleware, MerchantMiddleware
 from invora.core.config import Settings, get_settings
+from invora.core.preflight import Level, collect_issues, errors
 from invora.core.security import SecretBox
 from invora.db.session import build_engine, build_session_factory, init_models
 
@@ -50,23 +51,13 @@ def build_dispatcher(
 
 
 def check_settings(settings: Settings) -> list[str]:
-    """Проверить обязательные настройки. Возвращает список проблем."""
-    problems: list[str] = []
-    if not settings.telegram_bot_token:
-        problems.append("INVORA_TELEGRAM_BOT_TOKEN не задан — получить у @BotFather")
-    if not settings.secret_key:
-        problems.append(
-            "INVORA_SECRET_KEY не задан — без него нельзя хранить webhook-секреты. "
-            'Сгенерировать: python -c "from cryptography.fernet import Fernet; '
-            'print(Fernet.generate_key().decode())"'
-        )
-    else:
-        # Проверяем ключ сразу, а не при первом обращении к вебхуку.
-        try:
-            SecretBox(settings.secret_key)
-        except Exception as exc:  # noqa: BLE001
-            problems.append(f"INVORA_SECRET_KEY непригоден: {exc}")
-    return problems
+    """Ошибки конфигурации, при которых бот обязан не запуститься.
+
+    Возвращает только ошибки: предупреждения не мешают работе и печатаются
+    отдельно, чтобы не пугать владельца зря.
+    """
+    issues = errors(collect_issues(settings, needs_telegram=True))
+    return [issue.message for issue in issues]
 
 
 async def run(settings: Settings) -> None:
@@ -107,6 +98,10 @@ def main() -> None:
         for problem in problems:
             logger.error("настройка не готова: %s", problem)
         raise SystemExit(2)
+
+    for issue in collect_issues(settings, needs_telegram=True):
+        if issue.level is Level.WARNING:
+            logger.warning("%s", issue.message)
 
     try:
         asyncio.run(run(settings))

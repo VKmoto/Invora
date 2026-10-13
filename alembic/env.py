@@ -20,7 +20,11 @@ from invora.db.models import Base, RawAmount, UtcDateTime
 
 config = context.config
 if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+    # disable_existing_loggers=False обязателен: по умолчанию fileConfig
+    # выключает все уже созданные логгеры, и после прогона миграций приложение
+    # замолкает целиком — включая логи о платежах. В тестах это ломало захват
+    # логов, а в проде означало бы тишину в самый нужный момент.
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 config.set_main_option("sqlalchemy.url", get_settings().database_url)
 target_metadata = Base.metadata

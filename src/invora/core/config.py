@@ -10,9 +10,6 @@ from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 TronNetwork = Literal["mainnet", "nile"]
 
-# Канонические контракты. Проверить перед продом — см. docs/ARCHITECTURE.md §12.
-TRON_USDT_MAINNET = "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t"
-
 # У Tron "solid" = 19 блоков (~57 секунд при 3 с на блок).
 # 3-5 блоков из исходного плана недостаточно.
 TRON_CONFIRMATIONS_DEFAULT = 19
@@ -44,8 +41,13 @@ class Settings(BaseSettings):
         default_factory=lambda: ["https://api.trongrid.io"]
     )
     trongrid_api_key: str = ""
-    tron_usdt_contract: str = TRON_USDT_MAINNET
     tron_confirmations: int = TRON_CONFIRMATIONS_DEFAULT
+
+    # Тестовый TRC20-токен для сети Nile. В тестнете настоящего USDT нет,
+    # поэтому контракт задаёт оператор — и только он, а не мерчант.
+    # На mainnet значение игнорируется: реестр активов остаётся источником правды.
+    tron_test_token_contract: str = ""
+    tron_test_token_decimals: int = 6
 
     # BSC выключена по умолчанию: сеть появится в работе только после того,
     # как Tron проверен живым платежом. Пустой список = адаптер не создаётся.
@@ -130,13 +132,8 @@ class Settings(BaseSettings):
         return self.tron_rpc_urls[0]
 
     @property
-    def usdt_contract(self) -> str:
-        """Контракт USDT для текущей сети.
-
-        На тестовой сети Tron настоящего USDT нет, поэтому контракт обязателен
-        к подстановке — иначе тесты будут искать несуществующий токен.
-        """
-        return self.tron_usdt_contract
+    def is_testnet_tron(self) -> bool:
+        return self.tron_network != "mainnet"
 
 
 @lru_cache(maxsize=1)

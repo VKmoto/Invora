@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 from contextlib import asynccontextmanager
 
@@ -18,7 +19,10 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from invora.core.config import get_settings
+from invora.core.preflight import Level, collect_issues, errors
 from invora.db.session import build_engine, build_session_factory, init_models
+
+logger = logging.getLogger(__name__)
 
 VERSION = "0.1.0"
 
@@ -26,6 +30,21 @@ VERSION = "0.1.0"
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings = get_settings()
+
+    issues = collect_issues(settings, needs_telegram=False)
+    for issue in issues:
+        if issue.level is Level.ERROR:
+            logger.error("%s", issue.message)
+    for issue in issues:
+        if issue.level is Level.WARNING:
+            logger.warning("%s", issue.message)
+    if errors(issues):
+        # Поднимать API на опасной конфигурации нельзя: он начнёт принимать
+        # инвойсы и портить данные до того, как кто-то заметит проблему.
+        raise RuntimeError(
+            "конфигурация небезопасна: " + "; ".join(i.message for i in errors(issues))
+        )
+
     engine = build_engine(settings.database_url)
     app.state.settings = settings
     app.state.engine = engine
