@@ -39,6 +39,11 @@ class DeliveryResult:
     error: str | None = None
     response_snippet: str | None = None
     delivery_id: str = ""
+    #: Имеет ли смысл повторить попытку позже. Нужен воркеру очереди: он решает
+    #: по этому флагу, ставить ли следующий заход, а не разбирает текст ошибки.
+    retryable: bool = False
+    #: Подпись последней попытки — для разбора жалоб «подпись не сходится».
+    signature: str | None = None
 
     @property
     def should_mark_failed(self) -> bool:
@@ -81,11 +86,12 @@ class WebhookDispatcher:
             sort_keys=True,
         ).encode("utf-8")
 
-    def _backoff_delay(self, attempt: int) -> float:
+    def backoff_delay(self, attempt: int) -> float:
         """Задержка перед попыткой `attempt` (нумерация с 1) с разбросом ±20 %.
 
         Разброс обязателен: без него все воркеры бьют по упавшему получателю
-        синхронно и добивают его.
+        синхронно и добивают его. Метод публичный — его же использует воркер
+        очереди, который планирует повторные заходы сам.
         """
         base = self._backoff_base * (self._backoff_factor ** max(0, attempt - 1))
         jitter = base * 0.2
@@ -116,10 +122,11 @@ class WebhookDispatcher:
         last_error: str | None = None
         last_status: int | None = None
         last_snippet: str | None = None
+        signature_header: str | None = None
 
         for attempt in range(1, self._max_attempts + 1):
             if attempt > 1:
-                await self._sleeper(self._backoff_delay(attempt - 1))
+                await self._sleeper(self.backoff_delay(attempt - 1))
             try:
                 await validate_webhook_url(url, resolver=self._resolver)
             except WebhookUrlRejected as exc:
@@ -131,9 +138,12 @@ class WebhookDispatcher:
                     delivery_id=delivery_id,
                 )
 
+            # Подпись считается на каждую попытку: timestamp внутри неё делает
+            # подпись одноразовой, и переиспользовать её между попытками нельзя.
+            signature_header = sign_webhook(secret, body)
             headers = {
                 "Content-Type": "application/json; charset=utf-8",
-                "X-Invora-Signature": sign_webhook(secret, body),
+                "X-Invora-Signature": signature_header,
                 "X-Invora-Event": event_type,
                 "X-Invora-Delivery": delivery_id,
                 "User-Agent": "Invora-Webhooks/1.0",
@@ -155,6 +165,7 @@ class WebhookDispatcher:
                                 status_code=resp.status_code,
                                 response_snippet=last_snippet,
                                 delivery_id=delivery_id,
+                                signature=signature_header,
                             )
                         if not self._is_retryable_status(resp.status_code):
                             return DeliveryResult(
@@ -164,6 +175,7 @@ class WebhookDispatcher:
                                 error=f"получатель ответил {resp.status_code}, повтор не нужен",
                                 response_snippet=last_snippet,
                                 delivery_id=delivery_id,
+                                signature=signature_header,
                             )
                         last_error = f"получатель ответил {resp.status_code}"
             except httpx.HTTPError as exc:
@@ -176,4 +188,8 @@ class WebhookDispatcher:
             error=last_error or "исчерпаны попытки доставки",
             response_snippet=last_snippet,
             delivery_id=delivery_id,
+            signature=signature_header,
+            # Попытки кончились на 5xx или сетевой ошибке — получатель жив,
+            # но не справляется. Такой случай имеет смысл повторить позже.
+            retryable=True,
         )

@@ -50,6 +50,24 @@ class Settings(BaseSettings):
     default_tolerance_bps: int = 100
     invoice_ttl_seconds: int = 1800
 
+    # Сколько ждать после истечения инвойса с частичной оплатой, прежде чем
+    # закрыть его. Деньги уже пришли, и мгновенно терять связь с ними нельзя.
+    partial_grace_seconds: int = 86_400
+
+    # --- Сканирование цепи ---
+    # Пропуск самого свежего блока: он ещё может быть заменён.
+    tron_safe_lag: int = 1
+    # Потолок блоков за проход, чтобы догон после простоя не съел лимиты RPC.
+    tron_max_blocks_per_pass: int = 50
+    # Сколько последних подтверждённых высот проверять на реорг.
+    reorg_window_blocks: int = 20
+
+    # --- Интервалы воркеров, секунды ---
+    matcher_interval_seconds: int = 15
+    confirmer_interval_seconds: int = 30
+    delivery_interval_seconds: int = 5
+    reaper_interval_seconds: int = 60
+
     webhook_timeout_seconds: float = 5.0
     webhook_max_attempts: int = 3
     webhook_response_max_bytes: int = 65536

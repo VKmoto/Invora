@@ -8,14 +8,16 @@ from collections.abc import AsyncIterator, Callable
 import pytest
 import pytest_asyncio
 
-from invora.chains.base import TransferEvent
+from invora.chains.base import ChainError, TransferEvent
 from invora.core.money import Asset
+from invora.core.security import SecretBox, generate_webhook_secret
 from invora.db.models import Merchant, Wallet, WalletMode
 from invora.db.session import build_engine, build_session_factory, init_models
 
 # Канонический контракт USDT TRC20 — одновременно валидный адрес Tron.
 USDT_CONTRACT = "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t"
 PAYER_ADDRESS = "TXFBqBbqJommqZf7BV8NNYzePh97UmJodJ"
+WEBHOOK_URL = "https://bot.example.com/invora/webhook"
 
 
 @pytest.fixture
@@ -40,6 +42,17 @@ async def session(engine) -> AsyncIterator:
     factory = build_session_factory(engine)
     async with factory() as active:
         yield active
+
+
+@pytest_asyncio.fixture
+async def session_factory(engine):
+    """Фабрика сессий для воркеров.
+
+    Воркеры открывают собственные сессии, поэтому тесты с ними не должны
+    держать параллельно открытую сессию из фикстуры `session`: на in-memory
+    SQLite с StaticPool все сессии делят одно соединение.
+    """
+    return build_session_factory(engine)
 
 
 @pytest_asyncio.fixture
@@ -86,5 +99,66 @@ def make_transfer() -> Callable[..., TransferEvent]:
             log_index=log_index,
             block_number=block_number,
         )
+
+    return _make
+
+
+@pytest.fixture
+def secret_box() -> SecretBox:
+    return SecretBox(SecretBox.generate_key())
+
+
+@pytest.fixture
+def webhook_secret() -> str:
+    return generate_webhook_secret()
+
+
+@pytest_asyncio.fixture
+async def merchant_with_webhook(session, merchant, secret_box, webhook_secret):
+    """Мерчант с настроенным вебхуком: URL и зашифрованный секрет."""
+    merchant.webhook_url = WEBHOOK_URL
+    merchant.webhook_secret_enc = secret_box.encrypt(webhook_secret)
+    await session.flush()
+    return merchant, webhook_secret
+
+
+class FakeTronClient:
+    """Подмена TronClient: без сети, без задержек, с управляемыми сбоями."""
+
+    def __init__(
+        self,
+        *,
+        latest: int = 100,
+        blocks: dict[int, list[TransferEvent]] | None = None,
+        hashes: dict[int, str] | None = None,
+        fail_blocks: set[int] | None = None,
+    ) -> None:
+        self.latest = latest
+        self.blocks = blocks or {}
+        self.hashes = hashes or {}
+        self.fail_blocks = fail_blocks or set()
+        self.requested_blocks: list[int] = []
+        self.requested_hashes: list[int] = []
+
+    async def latest_block(self) -> int:
+        return self.latest
+
+    async def block_hash(self, block_number: int) -> str | None:
+        self.requested_hashes.append(block_number)
+        if block_number in self.fail_blocks:
+            raise ChainError(f"сбой получения хеша блока {block_number}")
+        return self.hashes.get(block_number, f"hash-{block_number}")
+
+    async def transfers_in_block(self, block_number: int) -> list[TransferEvent]:
+        self.requested_blocks.append(block_number)
+        if block_number in self.fail_blocks:
+            raise ChainError(f"сбой чтения блока {block_number}")
+        return list(self.blocks.get(block_number, []))
+
+
+@pytest.fixture
+def fake_tron() -> Callable[..., FakeTronClient]:
+    def _make(**kwargs) -> FakeTronClient:
+        return FakeTronClient(**kwargs)
 
     return _make

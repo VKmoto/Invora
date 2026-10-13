@@ -120,12 +120,39 @@ class Base(DeclarativeBase):
     pass
 
 
+class UtcDateTime(sa.TypeDecorator):
+    """DateTime, который всегда возвращает aware-UTC — на любом диалекте.
+
+    SQLite не хранит зону времени, поэтому после чтения `datetime` выходил
+    наивным, а `utcnow()` — aware, и сравнение падало с TypeError. Прод работает
+    на PostgreSQL, а разработка и тесты — на SQLite, поэтому расхождение обязано
+    закрываться типом, а не аккуратностью в каждом месте, где сравниваются даты.
+    """
+
+    impl = DateTime(timezone=True)
+    cache_ok = True
+
+    def process_bind_param(self, value: datetime | None, dialect) -> datetime | None:  # noqa: ARG002
+        if value is None:
+            return None
+        if value.tzinfo is None:
+            return value.replace(tzinfo=timezone.utc)
+        return value.astimezone(timezone.utc)
+
+    def process_result_value(self, value: datetime | None, dialect) -> datetime | None:  # noqa: ARG002
+        if value is None:
+            return None
+        if value.tzinfo is None:
+            return value.replace(tzinfo=timezone.utc)
+        return value.astimezone(timezone.utc)
+
+
 class TimestampMixin:
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, server_default=sa.func.now(), nullable=False
+        UtcDateTime, default=utcnow, server_default=sa.func.now(), nullable=False
     )
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True),
+        UtcDateTime,
         default=utcnow,
         onupdate=utcnow,
         server_default=sa.func.now(),
@@ -166,10 +193,10 @@ class ApiKey(Base):
     prefix: Mapped[str] = mapped_column(String(32), index=True, nullable=False)
     key_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
     label: Mapped[str | None] = mapped_column(String(64))
-    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_used_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
+    revoked_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, server_default=sa.func.now(), nullable=False
+        UtcDateTime, default=utcnow, server_default=sa.func.now(), nullable=False
     )
 
     merchant: Mapped[Merchant] = relationship(back_populates="api_keys")
@@ -252,8 +279,8 @@ class Invoice(TimestampMixin, Base):
     overpaid_raw: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
 
     idempotency_key: Mapped[str | None] = mapped_column(String(128))
-    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
-    paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime] = mapped_column(UtcDateTime, nullable=False)
+    paid_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
 
     transactions: Mapped[list[Transaction]] = relationship(back_populates="invoice")
 
@@ -311,9 +338,9 @@ class Transaction(Base):
         nullable=False,
     )
     #: Заполняется, если подтверждённый платёж откатился из-за реорга.
-    reorged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    reorged_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
     detected_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, server_default=sa.func.now(), nullable=False
+        UtcDateTime, default=utcnow, server_default=sa.func.now(), nullable=False
     )
 
     invoice: Mapped[Invoice | None] = relationship(back_populates="transactions")
@@ -347,9 +374,9 @@ class UnmatchedTransfer(Base):
     resolved_invoice_id: Mapped[int | None] = mapped_column(
         ForeignKey("invoices.id", ondelete="SET NULL")
     )
-    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    resolved_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, server_default=sa.func.now(), nullable=False
+        UtcDateTime, default=utcnow, server_default=sa.func.now(), nullable=False
     )
 
     __table_args__ = (
@@ -370,7 +397,7 @@ class InvoiceEvent(Base):
     to_status: Mapped[str] = mapped_column(String(32), nullable=False)
     reason: Mapped[str | None] = mapped_column(String(255))
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, server_default=sa.func.now(), nullable=False
+        UtcDateTime, default=utcnow, server_default=sa.func.now(), nullable=False
     )
 
 
@@ -396,7 +423,10 @@ class WebhookDelivery(Base):
     event_type: Mapped[str] = mapped_column(String(64), nullable=False)
     url: Mapped[str] = mapped_column(String(2048), nullable=False)
     payload: Mapped[dict] = mapped_column(sa.JSON, nullable=False)
-    signature: Mapped[str] = mapped_column(String(255), nullable=False)
+    #: Подпись, которой закончилась последняя попытка. Хранится для разбора
+    #: жалоб «подпись не сходится»: timestamp внутри подписи делает её
+    #: одноразовой, поэтому заранее посчитать её нельзя.
+    signature: Mapped[str | None] = mapped_column(String(255))
 
     attempt: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     status: Mapped[DeliveryStatus] = mapped_column(
@@ -410,11 +440,17 @@ class WebhookDelivery(Base):
     error: Mapped[str | None] = mapped_column(String(512))
 
     next_attempt_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, index=True, nullable=False
+        UtcDateTime, default=utcnow, index=True, nullable=False
     )
-    delivered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    delivered_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, server_default=sa.func.now(), nullable=False
+        UtcDateTime, default=utcnow, server_default=sa.func.now(), nullable=False
+    )
+
+    __table_args__ = (
+        # Воркер выбирает созревшие доставки именно по этой паре. Без составного
+        # индекса выборка очереди вырождается в полный скан на каждом проходе.
+        Index("ix_webhook_due", "status", "next_attempt_at"),
     )
 
 
@@ -443,7 +479,7 @@ class LedgerEntry(Base):
     )
     description: Mapped[str | None] = mapped_column(String(255))
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, server_default=sa.func.now(), nullable=False
+        UtcDateTime, default=utcnow, server_default=sa.func.now(), nullable=False
     )
 
 
@@ -458,7 +494,7 @@ class AuditLog(Base):
     action: Mapped[str] = mapped_column(String(64), nullable=False)
     meta: Mapped[dict | None] = mapped_column(sa.JSON)
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, server_default=sa.func.now(), nullable=False
+        UtcDateTime, default=utcnow, server_default=sa.func.now(), nullable=False
     )
 
 
@@ -475,7 +511,7 @@ class ChainCursor(Base):
     network: Mapped[str] = mapped_column(String(32), primary_key=True)
     last_scanned_block: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True),
+        UtcDateTime,
         default=utcnow,
         onupdate=utcnow,
         server_default=sa.func.now(),

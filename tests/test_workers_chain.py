@@ -1,0 +1,491 @@
+"""Тесты воркеров цепочки: курсор, матчер Tron, конфирмер с реоргом.
+
+Воркеры открывают собственные сессии, поэтому данные готовятся отдельными
+сессиями с явным commit — на in-memory SQLite с StaticPool параллельные
+сессии делили бы одно соединение.
+
+Курсор в тестах выставляется явно: новый курсор встаёт у вершины цепи и
+историю не сканирует (так и задумано), а тестам нужен контроль над точкой
+старта.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import secrets
+from decimal import Decimal
+
+from sqlalchemy import select
+
+from invora.chains.base import TransferEvent
+from invora.core.money import Asset, to_raw
+from invora.core.security import generate_webhook_secret
+from invora.db.models import (
+    ChainCursor,
+    Invoice,
+    InvoiceEvent,
+    InvoiceStatus,
+    Merchant,
+    Transaction,
+    TransactionStatus,
+    UnmatchedTransfer,
+    Wallet,
+    WalletMode,
+    WebhookDelivery,
+)
+from invora.services.invoices import create_invoice
+from invora.services.webhooks import EVENT_PAYMENT_CONFIRMED, EVENT_PAYMENT_REVERTED
+from invora.workers.confirmer import Confirmer
+from invora.workers.cursor import get_or_init_cursor, next_range
+from invora.workers.matcher import TronMatcher, load_bindings
+
+USDT_CONTRACT = "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t"
+PAYER = "TXFBqBbqJommqZf7BV8NNYzePh97UmJodJ"
+WEBHOOK_URL = "https://bot.example.com/invora/webhook"
+USDT = Asset(network="tron", symbol="USDT", contract=USDT_CONTRACT, decimals=6)
+TEN_USDT = to_raw(Decimal("10"), 6)
+
+
+async def seed(
+    factory, *, secret_box=None, webhook: bool = False, cursor_block: int | None = 49
+) -> tuple[int, int]:
+    async with factory() as session:
+        merchant = Merchant(telegram_id=900_001, title="Бот")
+        if webhook and secret_box is not None:
+            merchant.webhook_url = WEBHOOK_URL
+            merchant.webhook_secret_enc = secret_box.encrypt(generate_webhook_secret())
+        session.add(merchant)
+        await session.flush()
+        wallet = Wallet(
+            merchant_id=merchant.id,
+            network="tron",
+            asset="USDT",
+            address=USDT_CONTRACT,
+            address_norm=USDT_CONTRACT,
+            mode=WalletMode.AMOUNT,
+        )
+        session.add(wallet)
+        if cursor_block is not None:
+            session.add(ChainCursor(network="tron", last_scanned_block=cursor_block))
+        await session.commit()
+        return merchant.id, wallet.id
+
+
+async def make_invoice(factory, *, confirmations_required: int = 19) -> tuple[int, int, str]:
+    async with factory() as session:
+        merchant = (await session.execute(select(Merchant))).scalars().first()
+        wallet = (await session.execute(select(Wallet))).scalars().first()
+        invoice, _, _ = await create_invoice(
+            session,
+            merchant=merchant,
+            wallet=wallet,
+            asset=USDT,
+            amount_base_raw=TEN_USDT,
+            confirmations_required=confirmations_required,
+            ttl_seconds=1800,
+            tolerance_bps=100,
+        )
+        await session.commit()
+        return invoice.id, invoice.amount_raw, invoice.public_id
+
+
+async def cursor_of(factory) -> int | None:
+    async with factory() as session:
+        stored = await session.get(ChainCursor, "tron")
+        return stored.last_scanned_block if stored else None
+
+
+def transfer(
+    amount_raw: int,
+    *,
+    block_number: int,
+    block_hash: str | None = None,
+    log_index: int = 0,
+) -> TransferEvent:
+    return TransferEvent(
+        network="tron",
+        contract=USDT_CONTRACT,
+        from_address=PAYER,
+        to_address=USDT_CONTRACT,
+        amount_raw=amount_raw,
+        tx_hash=secrets.token_hex(32),
+        log_index=log_index,
+        block_number=block_number,
+        block_hash=block_hash,
+    )
+
+
+class TestCursor:
+    def test_next_range_respects_safe_lag(self) -> None:
+        # Блок у самой вершины читать нельзя: он ещё может быть заменён.
+        assert next_range(0, 100, safe_lag=1, max_blocks=50) == (1, 50)
+        assert next_range(95, 100, safe_lag=1, max_blocks=50) == (96, 99)
+
+    def test_next_range_respects_max_blocks(self) -> None:
+        assert next_range(0, 10_000, safe_lag=1, max_blocks=50) == (1, 50)
+
+    def test_next_range_empty_at_head(self) -> None:
+        from_block, to_block = next_range(99, 100, safe_lag=1, max_blocks=50)
+        assert to_block < from_block  # сканировать нечего
+
+    async def test_cursor_starts_near_head_not_at_zero(self, session_factory) -> None:
+        async with session_factory() as session:
+            cursor = await get_or_init_cursor(session, "tron", 5_000_000, start_lag=1)
+            await session.commit()
+            # Сканировать Tron с нуля — десятки миллионов блоков.
+            assert cursor.last_scanned_block == 4_999_999
+
+    async def test_existing_cursor_is_not_reset(self, session_factory) -> None:
+        async with session_factory() as session:
+            await get_or_init_cursor(session, "tron", 1_000, start_lag=1)
+            await session.commit()
+        async with session_factory() as session:
+            again = await get_or_init_cursor(session, "tron", 9_999_999, start_lag=1)
+            assert again.last_scanned_block == 999
+
+
+class TestBindings:
+    async def test_verified_wallet_is_bound(self, session_factory) -> None:
+        await seed(session_factory)
+        async with session_factory() as session:
+            bindings = await load_bindings(session, "tron")
+        assert USDT_CONTRACT in bindings
+        assert bindings[USDT_CONTRACT].contract == USDT_CONTRACT
+
+    async def test_unverified_asset_wallet_is_skipped(self, session_factory) -> None:
+        """Кошелёк с непроверенным контрактом не должен принимать платежи."""
+        async with session_factory() as session:
+            merchant = Merchant(telegram_id=900_002, title="TON")
+            session.add(merchant)
+            await session.flush()
+            session.add(
+                Wallet(
+                    merchant_id=merchant.id,
+                    network="ton",
+                    asset="USDT",  # в реестре есть, но контракт не подтверждён
+                    address="EQCxE6mUtQJKFnGfaROTKOt1lZbDiiX1kCixRv7Nw2Id_sDs",
+                    address_norm="EQCxE6mUtQJKFnGfaROTKOt1lZbDiiX1kCixRv7Nw2Id_sDs",
+                )
+            )
+            await session.commit()
+        async with session_factory() as session:
+            assert await load_bindings(session, "ton") == {}
+
+
+class TestMatcher:
+    async def test_matches_transfer_and_advances_cursor(self, session_factory, fake_tron) -> None:
+        await seed(session_factory)
+        invoice_id, amount_raw, _ = await make_invoice(session_factory)
+        client = fake_tron(latest=100, blocks={50: [transfer(amount_raw, block_number=50)]})
+        matcher = TronMatcher(
+            session_factory=session_factory, client=client, start_lag=1, safe_lag=1
+        )
+
+        result = await matcher.scan_once()
+
+        assert result.matched == 1
+        assert result.from_block == 50
+        assert result.cursor == 99  # дочитали до безопасной вершины
+
+        async with session_factory() as session:
+            invoice = await session.get(Invoice, invoice_id)
+            assert invoice.received_raw == amount_raw
+            assert invoice.status is InvoiceStatus.CONFIRMING
+
+    async def test_second_pass_does_not_rescan(self, session_factory, fake_tron) -> None:
+        await seed(session_factory)
+        _, amount_raw, _ = await make_invoice(session_factory)
+        client = fake_tron(latest=100, blocks={50: [transfer(amount_raw, block_number=50)]})
+        matcher = TronMatcher(
+            session_factory=session_factory, client=client, start_lag=1, safe_lag=1
+        )
+
+        await matcher.scan_once()
+        first_pass = list(client.requested_blocks)
+
+        client.latest = 160
+        await matcher.scan_once()
+        second_pass = client.requested_blocks[len(first_pass) :]
+
+        assert first_pass == list(range(50, 100))
+        # Потолок прохода — 50 блоков, поэтому 100..149, а не до вершины.
+        assert second_pass == list(range(100, 150))
+        assert 50 not in second_pass
+
+    async def test_duplicate_log_is_not_counted_twice(self, session_factory, fake_tron) -> None:
+        """Повторное сканирование того же блока не должно удваивать зачисление."""
+        await seed(session_factory)
+        invoice_id, amount_raw, _ = await make_invoice(session_factory)
+        event = transfer(amount_raw, block_number=50)
+        client = fake_tron(latest=100, blocks={50: [event]})
+        matcher = TronMatcher(
+            session_factory=session_factory, client=client, start_lag=1, safe_lag=1
+        )
+        await matcher.scan_once()
+
+        # Откатываем курсор назад: тот же блок читается снова.
+        async with session_factory() as session:
+            stored = await session.get(ChainCursor, "tron")
+            stored.last_scanned_block = 49
+            await session.commit()
+        second = await matcher.scan_once()
+
+        assert second.duplicates == 1
+        assert second.matched == 0
+        async with session_factory() as session:
+            invoice = await session.get(Invoice, invoice_id)
+            assert invoice.received_raw == amount_raw
+
+    async def test_transfer_to_unknown_address_ignored(self, session_factory, fake_tron) -> None:
+        await seed(session_factory)
+        _, amount_raw, _ = await make_invoice(session_factory)
+        stranger = dataclasses.replace(transfer(amount_raw, block_number=50), to_address=PAYER)
+        client = fake_tron(latest=60, blocks={50: [stranger]})
+        matcher = TronMatcher(
+            session_factory=session_factory, client=client, start_lag=1, safe_lag=1
+        )
+
+        result = await matcher.scan_once()
+
+        assert result.transfers_seen == 1
+        assert result.matched == 0
+
+    async def test_foreign_contract_rejected(self, session_factory, fake_tron) -> None:
+        """Фейковый «USDT» с другого контракта не должен закрывать инвойс."""
+        await seed(session_factory)
+        invoice_id, amount_raw, _ = await make_invoice(session_factory)
+        fake = dataclasses.replace(transfer(amount_raw, block_number=50), contract=PAYER)
+        client = fake_tron(latest=60, blocks={50: [fake]})
+        matcher = TronMatcher(
+            session_factory=session_factory, client=client, start_lag=1, safe_lag=1
+        )
+
+        result = await matcher.scan_once()
+
+        assert result.rejected == 1
+        async with session_factory() as session:
+            invoice = await session.get(Invoice, invoice_id)
+            assert invoice.received_raw == 0
+
+    async def test_unmatched_transfer_is_not_lost(self, session_factory, fake_tron) -> None:
+        await seed(session_factory)
+        first_id, first_amount, _ = await make_invoice(session_factory)
+        second_id, second_amount, _ = await make_invoice(session_factory)
+        # Круглая сумма без хвоста при двух активных инвойсах — угадывать нельзя.
+        assert TEN_USDT != first_amount
+        assert TEN_USDT != second_amount
+
+        client = fake_tron(latest=60, blocks={50: [transfer(TEN_USDT, block_number=50)]})
+        matcher = TronMatcher(
+            session_factory=session_factory, client=client, start_lag=1, safe_lag=1
+        )
+
+        result = await matcher.scan_once()
+
+        assert result.unmatched == 1
+        async with session_factory() as session:
+            stored = (await session.execute(select(UnmatchedTransfer))).scalars().all()
+            assert len(stored) == 1
+            assert stored[0].amount_raw == TEN_USDT
+            for invoice_id in (first_id, second_id):
+                invoice = await session.get(Invoice, invoice_id)
+                assert invoice.received_raw == 0
+
+    async def test_rpc_failure_keeps_cursor(self, session_factory, fake_tron) -> None:
+        """Пропущенный блок — потерянный платёж, поэтому курсор не двигается."""
+        await seed(session_factory)
+        await make_invoice(session_factory)
+        client = fake_tron(latest=100, blocks={50: []}, fail_blocks={52})
+        matcher = TronMatcher(
+            session_factory=session_factory, client=client, start_lag=1, safe_lag=1
+        )
+
+        result = await matcher.scan_once()
+
+        assert result.stopped_early is True
+        assert result.cursor == 51  # последний успешно прочитанный блок
+        assert await cursor_of(session_factory) == 51
+        assert 53 not in client.requested_blocks
+
+    async def test_resumes_from_cursor_after_failure(self, session_factory, fake_tron) -> None:
+        await seed(session_factory)
+        invoice_id, amount_raw, _ = await make_invoice(session_factory)
+        failing = fake_tron(latest=100, blocks={50: [transfer(amount_raw, block_number=50)]}, fail_blocks={51})
+        matcher = TronMatcher(
+            session_factory=session_factory, client=failing, start_lag=1, safe_lag=1
+        )
+        await matcher.scan_once()
+        assert await cursor_of(session_factory) == 50
+
+        recovered = fake_tron(latest=100, blocks={50: [transfer(amount_raw, block_number=50)]})
+        matcher = TronMatcher(
+            session_factory=session_factory, client=recovered, start_lag=1, safe_lag=1
+        )
+        await matcher.scan_once()
+
+        # Проход продолжился с 51, а не с нуля.
+        assert recovered.requested_blocks[0] == 51
+        async with session_factory() as session:
+            invoice = await session.get(Invoice, invoice_id)
+            assert invoice.status is InvoiceStatus.CONFIRMING
+
+    async def test_no_wallets_does_no_work(self, session_factory, fake_tron) -> None:
+        client = fake_tron(latest=100)
+        matcher = TronMatcher(session_factory=session_factory, client=client)
+        result = await matcher.scan_once()
+        assert result.did_work is False
+        assert client.requested_blocks == []
+
+
+class TestConfirmer:
+    async def test_promotes_to_paid_and_queues_webhook(
+        self, session_factory, secret_box, fake_tron
+    ) -> None:
+        await seed(session_factory, secret_box=secret_box, webhook=True)
+        invoice_id, amount_raw, public_id = await make_invoice(
+            session_factory, confirmations_required=19
+        )
+        block = transfer(amount_raw, block_number=50, block_hash="hash-50")
+        await TronMatcher(
+            session_factory=session_factory,
+            client=fake_tron(latest=50, blocks={49: [], 50: [block]}),
+            start_lag=1,
+            safe_lag=0,
+        ).scan_once()
+
+        confirmer = Confirmer(
+            session_factory=session_factory, client=fake_tron(latest=100, hashes={50: "hash-50"})
+        )
+        result = await confirmer.run_once()
+
+        assert result.invoices_paid == 1
+        assert result.notifications_queued == 1
+        assert result.hashes_checked == 1
+        async with session_factory() as session:
+            invoice = await session.get(Invoice, invoice_id)
+            assert invoice.status is InvoiceStatus.PAID
+            assert invoice.paid_at is not None
+            delivery = (await session.execute(select(WebhookDelivery))).scalars().one()
+            assert delivery.event_type == EVENT_PAYMENT_CONFIRMED
+            assert delivery.payload["invoice_id"] == public_id
+            assert delivery.payload["confirmations"] == 51
+
+    async def test_stays_confirming_below_threshold(self, session_factory, fake_tron) -> None:
+        await seed(session_factory, cursor_block=94)
+        invoice_id, amount_raw, _ = await make_invoice(session_factory, confirmations_required=19)
+        block = transfer(amount_raw, block_number=95, block_hash="hash-95")
+        await TronMatcher(
+            session_factory=session_factory,
+            client=fake_tron(latest=95, blocks={95: [block]}),
+            start_lag=1,
+            safe_lag=0,
+        ).scan_once()
+
+        result = await Confirmer(
+            session_factory=session_factory, client=fake_tron(latest=100)
+        ).run_once()
+
+        assert result.invoices_paid == 0
+        async with session_factory() as session:
+            invoice = await session.get(Invoice, invoice_id)
+            assert invoice.status is InvoiceStatus.CONFIRMING
+            tx = (await session.execute(select(Transaction))).scalars().one()
+            assert tx.confirmations == 6
+            assert tx.status is TransactionStatus.CONFIRMING
+
+    async def test_reorg_reverts_payment(self, session_factory, secret_box, fake_tron) -> None:
+        """Переписанная цепь обязана откатить платёж: мерчант мог выдать товар."""
+        await seed(session_factory, secret_box=secret_box, webhook=True)
+        invoice_id, amount_raw, _ = await make_invoice(session_factory, confirmations_required=19)
+        block = transfer(amount_raw, block_number=50, block_hash="hash-50")
+        await TronMatcher(
+            session_factory=session_factory,
+            client=fake_tron(latest=50, blocks={49: [], 50: [block]}),
+            start_lag=1,
+            safe_lag=0,
+        ).scan_once()
+
+        client = fake_tron(latest=100, hashes={50: "hash-50"})
+        confirmer = Confirmer(session_factory=session_factory, client=client)
+        assert (await confirmer.run_once()).invoices_paid == 1
+
+        # Цепь переписали: на той же высоте уже другой блок.
+        client.hashes[50] = "hash-50-REORGED"
+        result = await confirmer.run_once()
+
+        assert result.transactions_reorged == 1
+        async with session_factory() as session:
+            invoice = await session.get(Invoice, invoice_id)
+            assert invoice.status is InvoiceStatus.PENDING
+            assert invoice.received_raw == 0
+            assert invoice.paid_at is None
+
+            tx = (await session.execute(select(Transaction))).scalars().one()
+            assert tx.status is TransactionStatus.REORGED
+            assert tx.reorged_at is not None
+
+            events = (
+                (await session.execute(select(InvoiceEvent).order_by(InvoiceEvent.id)))
+                .scalars()
+                .all()
+            )
+            assert ("paid", "pending") in [(e.from_status, e.to_status) for e in events]
+
+            kinds = [
+                d.event_type for d in (await session.execute(select(WebhookDelivery))).scalars()
+            ]
+            assert EVENT_PAYMENT_CONFIRMED in kinds
+            assert EVENT_PAYMENT_REVERTED in kinds
+
+    async def test_repeated_run_does_not_double_revert(
+        self, session_factory, secret_box, fake_tron
+    ) -> None:
+        await seed(session_factory, secret_box=secret_box, webhook=True)
+        invoice_id, amount_raw, _ = await make_invoice(session_factory, confirmations_required=19)
+        block = transfer(amount_raw, block_number=50, block_hash="hash-50")
+        await TronMatcher(
+            session_factory=session_factory,
+            client=fake_tron(latest=50, blocks={49: [], 50: [block]}),
+            start_lag=1,
+            safe_lag=0,
+        ).scan_once()
+
+        client = fake_tron(latest=100, hashes={50: "hash-50"})
+        confirmer = Confirmer(session_factory=session_factory, client=client)
+        await confirmer.run_once()
+        client.hashes[50] = "hash-50-REORGED"
+        await confirmer.run_once()
+        second = await confirmer.run_once()
+
+        assert second.transactions_reorged == 0
+        async with session_factory() as session:
+            invoice = await session.get(Invoice, invoice_id)
+            # Сумма не должна уйти в минус из-за повторного списания.
+            assert invoice.received_raw == 0
+
+    async def test_hash_fetch_failure_is_not_a_reorg(
+        self, session_factory, secret_box, fake_tron
+    ) -> None:
+        """Сбой RPC — не доказательство реорга. Откатывать по нему нельзя."""
+        await seed(session_factory, secret_box=secret_box, webhook=True)
+        invoice_id, amount_raw, _ = await make_invoice(session_factory, confirmations_required=19)
+        block = transfer(amount_raw, block_number=50, block_hash="hash-50")
+        await TronMatcher(
+            session_factory=session_factory,
+            client=fake_tron(latest=50, blocks={49: [], 50: [block]}),
+            start_lag=1,
+            safe_lag=0,
+        ).scan_once()
+
+        await Confirmer(
+            session_factory=session_factory,
+            client=fake_tron(latest=100, hashes={50: "hash-50"}),
+        ).run_once()
+
+        failing = fake_tron(latest=100, fail_blocks={50}, hashes={50: "hash-50"})
+        result = await Confirmer(session_factory=session_factory, client=failing).run_once()
+
+        assert result.transactions_reorged == 0
+        async with session_factory() as session:
+            invoice = await session.get(Invoice, invoice_id)
+            assert invoice.status is InvoiceStatus.PAID

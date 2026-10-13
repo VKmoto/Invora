@@ -31,6 +31,7 @@ from invora.db.models import (
     TransactionStatus,
     UnmatchedTransfer,
     Wallet,
+    utcnow,
 )
 from invora.services.invoices import transition
 
@@ -200,3 +201,51 @@ async def promote_confirmed(
     invoice.paid_at = now or datetime.now(timezone.utc)
     await session.flush()
     return True
+
+
+async def revert_transaction(
+    session: AsyncSession,
+    tx: Transaction,
+    *,
+    reason: str,
+    now: datetime | None = None,
+) -> Invoice | None:
+    """Откатить перевод из-за реорга и пересчитать инвойс.
+
+    Возвращает инвойс, если его состояние изменилось — вызывающий код обязан
+    отправить мерчанту `payment.reverted`: он мог уже выдать товар по
+    предыдущему уведомлению.
+    """
+    if tx.reorged_at is not None:
+        return None  # уже откатили, повторный проход не должен списывать дважды
+
+    tx.status = TransactionStatus.REORGED
+    tx.reorged_at = now or utcnow()
+    tx.confirmations = 0
+
+    invoice = tx.invoice
+    if invoice is None:
+        await session.flush()
+        return None
+
+    was_paid = invoice.status is InvoiceStatus.PAID
+    invoice.received_raw = max(0, invoice.received_raw - tx.amount_raw)
+    invoice.overpaid_raw = max(0, invoice.received_raw - invoice.amount_raw)
+
+    # Целевой статус определяется тем, что осталось: возможно, инвойс держали
+    # и другие переводы, и ронять его в pending не нужно.
+    remaining = classify_payment(
+        invoice.received_raw, invoice.amount_raw, invoice.tolerance_bps
+    )
+    if remaining == "partial":
+        target = InvoiceStatus.PARTIAL
+    elif remaining in ("paid", "overpaid"):
+        target = InvoiceStatus.CONFIRMING
+    else:
+        target = InvoiceStatus.PENDING
+
+    await transition(session, invoice, target, reason=f"реорг: {reason}")
+    if was_paid and target is not InvoiceStatus.PAID:
+        invoice.paid_at = None
+    await session.flush()
+    return invoice

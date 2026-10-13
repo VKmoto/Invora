@@ -127,6 +127,27 @@ class AttributionStrategy(Protocol):
 - Переплата → `paid` + флаг `overpaid_raw`.
 - **Откат reorg**: подтверждённый платёж обязан уметь вернуться в `pending`. Отдельная ветка кода, не «на всякий случай».
 
+### События вебхуков
+
+| Событие | Когда | Что должен сделать мерчант |
+|---|---|---|
+| `payment.confirmed` | набрано `confirmations_required` блоков | выдать товар |
+| `payment.reverted` | хеш блока изменился — реорг | **отозвать** выдачу: платёж исчез из цепи |
+| `invoice.expired` | срок вышел, оплаты нет | закрыть заказ |
+
+`payment.reverted` — не теоретическое событие. Без него мерчант, уже выдавший
+товар, не узнает, что денег в цепи больше нет, и понесёт убыток молча.
+
+### Реорг: почему проверяются не все блоки
+
+Опрашивать хеши всех высот после каждого прохода — это десятки запросов на
+цикл и упирание в лимиты RPC. Проверяются только последние `reorg_window_blocks`
+высот, где есть **подтверждённые** переводы. Если цепь переписали, хеши
+следующих высот тоже изменятся и будут пойманы следующими проходами.
+
+Сбой получения хеша **не считается** реоргом: откатывать платёж по сетевой
+ошибке — значит терять настоящие деньги.
+
 ---
 
 ## 5. Компоненты и стек
@@ -161,7 +182,8 @@ class AttributionStrategy(Protocol):
 | `invoices` | `id`, `merchant_id`, `wallet_id`, `amount_raw`, `amount_base_raw`, `tail`, `asset`, `network`, `decimals`, `status`, `tolerance_bps`, `confirmations_required`, `received_raw`, `overpaid_raw`, `expires_at`, `paid_at`, `created_at` |
 | `transactions` | `id`, `invoice_id`, `tx_hash`, `log_index`, `block_number`, `block_hash`, `from_address`, `contract`, `amount_raw`, `confirmations`, `status`, `reorged_at`, `detected_at` — `unique (tx_hash, log_index)` |
 | `unmatched_transfers` | `id`, `wallet_id`, `tx_hash`, `amount_raw`, `from_address`, `matched_invoice_id`, `resolved_at` |
-| `webhook_deliveries` | `id`, `invoice_id`, `event_type`, `url`, `payload`, `signature`, `attempt`, `status_code`, `response_snippet`, `next_attempt_at`, `delivered_at` |
+| `webhook_deliveries` | `id`, `invoice_id`, `event_type`, `url`, `payload`, `signature`, `attempt`, `status_code`, `response_snippet`, `next_attempt_at`, `delivered_at` — одновременно **очередь**: воркер берёт строку в аренду, сдвигая `next_attempt_at`, поэтому Redis не нужен |
+| `chain_cursors` | `network` (PK), `last_scanned_block`, `updated_at` — докуда прочитана цепь. Без него рестарт воркера либо теряет блоки, либо пересканирует всю историю |
 | `ledger_entries` | `id`, `merchant_id`, `kind` (`topup`/`charge`/`refund`), `amount_minor`, `currency`, `ref_invoice_id`, `created_at` |
 | `invoice_events` | `id`, `invoice_id`, `from_status`, `to_status`, `reason`, `created_at` — аудит переходов |
 | `audit_log` | `id`, `merchant_id`, `actor`, `action`, `meta`, `created_at` |
