@@ -1,0 +1,116 @@
+"""Инлайн-клавиатуры бота.
+
+Схема callback-данных: `<раздел>:<действие>[:<аргумент>]`. Плоские строки
+вместо вложенных структур — их видно в логах и легко фильтровать.
+"""
+
+from __future__ import annotations
+
+from aiogram.types import InlineKeyboardMarkup
+from aiogram.utils.keyboard import InlineKeyboardBuilder
+
+from invora.core.assets import assets_for_network
+from invora.db.models import ApiKey, Merchant, UnmatchedTransfer, Wallet
+
+
+def main_menu() -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    builder.button(text="📊 Статистика", callback_data="menu:stats")
+    builder.button(text="👛 Кошельки", callback_data="menu:wallets")
+    builder.button(text="🔑 API-ключи", callback_data="menu:keys")
+    builder.button(text="🔔 Вебхук", callback_data="menu:webhook")
+    builder.button(text="⚠️ Несопоставленные", callback_data="menu:unmatched")
+    builder.button(text="❓ Помощь", callback_data="menu:help")
+    builder.adjust(2, 2, 2)
+    return builder.as_markup()
+
+
+def back_to_menu() -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    builder.button(text="◀️ В меню", callback_data="menu:main")
+    return builder.as_markup()
+
+
+def cancel_only() -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    builder.button(text="Отмена", callback_data="nav:cancel")
+    return builder.as_markup()
+
+
+def wallets_menu(wallets: list[Wallet]) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    builder.button(text="➕ Добавить кошелёк", callback_data="wallet:add")
+    for wallet in wallets:
+        builder.button(
+            text=f"🗑 Отключить {wallet.network.upper()} · {wallet.asset}",
+            callback_data=f"wallet:disable:{wallet.id}",
+        )
+    builder.button(text="◀️ В меню", callback_data="menu:main")
+    builder.adjust(1)
+    return builder.as_markup()
+
+
+def network_choices() -> InlineKeyboardMarkup:
+    """Сети, для которых реализована нормализация адресов.
+
+    Список берётся из реестра активов, поэтому неподдерживаемая сеть не
+    появится в интерфейсе и не приведёт к ошибке на следующем шаге.
+    """
+    builder = InlineKeyboardBuilder()
+    for network in ("tron",):
+        if assets_for_network(network):
+            builder.button(text=network.upper(), callback_data=f"wallet:net:{network}")
+    builder.button(text="Отмена", callback_data="wallet:cancel")
+    builder.adjust(1)
+    return builder.as_markup()
+
+
+def asset_choices(network: str) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    for asset in assets_for_network(network):
+        builder.button(
+            text=f"{asset.symbol} ({asset.decimals} знаков)",
+            callback_data=f"wallet:asset:{network}:{asset.symbol}",
+        )
+    builder.button(text="Отмена", callback_data="wallet:cancel")
+    builder.adjust(1)
+    return builder.as_markup()
+
+
+def keys_menu(keys: list[ApiKey]) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    builder.button(text="➕ Выпустить ключ", callback_data="key:issue")
+    for key in keys:
+        if key.revoked_at is None:
+            builder.button(
+                text=f"🗑 Отозвать {key.prefix}…", callback_data=f"key:revoke:{key.id}"
+            )
+    builder.button(text="◀️ В меню", callback_data="menu:main")
+    builder.adjust(1)
+    return builder.as_markup()
+
+
+def webhook_menu(merchant: Merchant) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    if merchant.webhook_url:
+        builder.button(text="✏️ Изменить URL", callback_data="hook:set")
+        builder.button(text="🔑 Сменить секрет", callback_data="hook:rotate")
+        builder.button(text="👁 Показать секрет", callback_data="hook:show")
+        builder.button(text="🚫 Отключить", callback_data="hook:clear")
+    else:
+        builder.button(text="✏️ Указать URL", callback_data="hook:set")
+    builder.button(text="◀️ В меню", callback_data="menu:main")
+    builder.adjust(1)
+    return builder.as_markup()
+
+
+def unmatched_menu(transfers: list[UnmatchedTransfer]) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    for transfer in transfers:
+        builder.button(
+            text=f"🔗 Привязать #{transfer.id}",
+            callback_data=f"unm:bind:{transfer.id}",
+        )
+    builder.button(text="◀️ В меню", callback_data="menu:main")
+    builder.adjust(1)
+    return builder.as_markup()

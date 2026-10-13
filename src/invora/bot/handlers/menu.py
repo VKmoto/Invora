@@ -1,0 +1,80 @@
+"""Главное меню, /start и справка."""
+
+from __future__ import annotations
+
+from aiogram import F, Router
+from aiogram.filters import Command, CommandStart
+from aiogram.fsm.context import FSMContext
+from aiogram.types import CallbackQuery, Message
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from invora.bot import keyboards, texts, ui
+from invora.db.models import Merchant
+from invora.services.merchants import merchant_stats
+
+router = Router(name="menu")
+
+
+async def _render_main(session: AsyncSession, merchant: Merchant) -> tuple[str, object]:
+    stats = await merchant_stats(session, merchant)
+    return texts.main_menu_summary(stats), keyboards.main_menu()
+
+
+@router.message(CommandStart())
+async def cmd_start(
+    message: Message,
+    session: AsyncSession,
+    merchant: Merchant,
+    merchant_created: bool,
+    state: FSMContext,
+) -> None:
+    await state.clear()
+    if merchant_created:
+        await message.answer(
+            texts.welcome(merchant, created=True), reply_markup=keyboards.main_menu()
+        )
+        return
+    text, markup = await _render_main(session, merchant)
+    await message.answer(text, reply_markup=markup)
+
+
+@router.message(Command("help"))
+async def cmd_help(message: Message, state: FSMContext) -> None:
+    await state.clear()
+    await message.answer(texts.help_text(), reply_markup=keyboards.back_to_menu())
+
+
+@router.message(Command("menu"))
+async def cmd_menu(
+    message: Message, session: AsyncSession, merchant: Merchant, state: FSMContext
+) -> None:
+    await state.clear()
+    text, markup = await _render_main(session, merchant)
+    await message.answer(text, reply_markup=markup)
+
+
+@router.callback_query(F.data == "menu:main")
+async def show_main(
+    callback: CallbackQuery, session: AsyncSession, merchant: Merchant, state: FSMContext
+) -> None:
+    await state.clear()
+    text, markup = await _render_main(session, merchant)
+    if callback.message is not None:
+        await ui.safe_edit(callback.message, text, markup)
+    await callback.answer()
+
+
+@router.callback_query(F.data == "menu:help")
+async def show_help(callback: CallbackQuery) -> None:
+    if callback.message is not None:
+        await ui.safe_edit(callback.message, texts.help_text(), keyboards.back_to_menu())
+    await callback.answer()
+
+
+@router.callback_query(F.data == "nav:cancel")
+async def cancel(callback: CallbackQuery, session: AsyncSession, merchant: Merchant, state: FSMContext) -> None:
+    await state.clear()
+    text, markup = await _render_main(session, merchant)
+    if callback.message is not None:
+        await ui.safe_edit(callback.message, text, markup)
+    await callback.answer("Отменено")

@@ -249,3 +249,55 @@ async def revert_transaction(
         invoice.paid_at = None
     await session.flush()
     return invoice
+
+
+async def bind_unmatched_transfer(
+    session: AsyncSession,
+    *,
+    wallet: Wallet,
+    unmatched: UnmatchedTransfer,
+    invoice: Invoice,
+    now: datetime | None = None,
+) -> str:
+    """Привязать несопоставленный перевод к инвойсу вручную.
+
+    Нужно потому, что плательщик может округлить сумму: автоматически такой
+    платёж привязать нельзя (неоднозначно), но и потерять его нельзя — деньги
+    уже пришли на адрес мерчанта.
+
+    Возвращает категорию платежа (`partial`, `paid`, `overpaid` или `none`).
+    """
+    current = now or utcnow()
+    if unmatched.resolved_at is not None:
+        raise ValueError("этот перевод уже привязан")
+
+    # Тот же лог мог уже попасть в transactions другим путём — тогда
+    # повторная привязка удвоила бы зачисление.
+    if await _already_recorded(session, unmatched.tx_hash, unmatched.log_index):
+        raise ValueError("этот перевод уже учтён в системе")
+
+    session.add(
+        Transaction(
+            invoice_id=invoice.id,
+            wallet_id=wallet.id,
+            network=unmatched.network,
+            tx_hash=unmatched.tx_hash,
+            log_index=unmatched.log_index,
+            block_number=unmatched.block_number,
+            from_address=unmatched.from_address,
+            to_address=unmatched.to_address,
+            contract=unmatched.contract,
+            amount_raw=unmatched.amount_raw,
+            confirmations=0,
+            # Привязка ручная: перевод уже в цепи, но подтверждения
+            # пересчитает конфирмер на следующем проходе.
+            status=TransactionStatus.DETECTED,
+        )
+    )
+    invoice.received_raw += unmatched.amount_raw
+    kind = await _apply_amounts(session, invoice)
+
+    unmatched.resolved_invoice_id = invoice.id
+    unmatched.resolved_at = current
+    await session.flush()
+    return kind

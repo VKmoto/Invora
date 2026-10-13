@@ -38,8 +38,7 @@ dev = [
 [project.scripts]
 invora-api = "invora.api.app:main"
 invora-worker = "invora.workers.main:main"
-# invora-bot появится следом на Этапе 1 — см. docs/PLAN.md.
-# Объявлять его заранее нельзя: сломанная команда после установки хуже отсутствующей.
+invora-bot = "invora.bot.app:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/invora"]

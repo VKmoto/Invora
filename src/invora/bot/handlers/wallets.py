@@ -1,0 +1,149 @@
+"""Управление кошельками: список, добавление, отключение."""
+
+from __future__ import annotations
+
+from aiogram import F, Router
+from aiogram.filters import StateFilter
+from aiogram.fsm.context import FSMContext
+from aiogram.types import CallbackQuery, Message
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from invora.bot import keyboards, texts, ui
+from invora.bot.states import WalletForm
+from invora.chains import supported_networks
+from invora.db.models import Merchant
+from invora.services.merchants import (
+    MerchantError,
+    add_wallet,
+    list_wallets,
+    set_wallet_active,
+)
+
+router = Router(name="wallets")
+
+ADDRESS_PROMPT = (
+    "Пришлите адрес кошелька, на который принимать оплату.\n\n"
+    "Для Tron подойдёт любой из двух форматов — <code>T…</code> (base58) "
+    "или <code>41…</code> (hex). Адрес будет сохранён в канонической форме, "
+    "чтобы платежи не терялись."
+)
+
+
+async def _render(callback: CallbackQuery, session: AsyncSession, merchant: Merchant) -> None:
+    wallets = await list_wallets(session, merchant)
+    if callback.message is not None:
+        await ui.safe_edit(
+            callback.message, texts.wallets_text(wallets), keyboards.wallets_menu(wallets)
+        )
+
+
+@router.callback_query(F.data == "menu:wallets")
+async def show_wallets(
+    callback: CallbackQuery, session: AsyncSession, merchant: Merchant, state: FSMContext
+) -> None:
+    await state.clear()
+    await _render(callback, session, merchant)
+    await callback.answer()
+
+
+@router.callback_query(F.data == "wallet:add")
+async def start_add(callback: CallbackQuery, state: FSMContext) -> None:
+    await state.set_state(WalletForm.network)
+    if callback.message is not None:
+        await ui.safe_edit(callback.message, "Выберите сеть:", keyboards.network_choices())
+    await callback.answer()
+
+
+@router.callback_query(F.data == "wallet:cancel")
+async def cancel(
+    callback: CallbackQuery, session: AsyncSession, merchant: Merchant, state: FSMContext
+) -> None:
+    await state.clear()
+    await _render(callback, session, merchant)
+    await callback.answer("Отменено")
+
+
+@router.callback_query(StateFilter(WalletForm.network), F.data.startswith("wallet:net:"))
+async def choose_network(callback: CallbackQuery, state: FSMContext) -> None:
+    network = callback.data.rsplit(":", 1)[1]
+    # Реестр — единственный источник правды: если сети там нет, дальше идти нельзя.
+    if network not in supported_networks():
+        await ui.alert(callback, f"Сеть {network} пока не поддерживается")
+        return
+    await state.update_data(network=network)
+    await state.set_state(WalletForm.asset)
+    if callback.message is not None:
+        await ui.safe_edit(
+            callback.message,
+            f"Сеть <b>{texts.esc(network.upper())}</b>. Выберите актив:",
+            keyboards.asset_choices(network),
+        )
+    await callback.answer()
+
+
+@router.callback_query(StateFilter(WalletForm.asset), F.data.startswith("wallet:asset:"))
+async def choose_asset(callback: CallbackQuery, state: FSMContext) -> None:
+    parts = callback.data.split(":", 3)
+    if len(parts) != 4:
+        await ui.alert(callback, "Некорректный выбор")
+        return
+    _, _, network, symbol = parts
+    await state.update_data(network=network, asset=symbol)
+    await state.set_state(WalletForm.address)
+    if callback.message is not None:
+        await ui.safe_edit(callback.message, ADDRESS_PROMPT, keyboards.cancel_only())
+    await callback.answer()
+
+
+@router.message(StateFilter(WalletForm.address), F.text, ~F.text.startswith("/"))
+async def receive_address(
+    message: Message,
+    state: FSMContext,
+    session: AsyncSession,
+    merchant: Merchant,
+) -> None:
+    data = await state.get_data()
+    network = data.get("network")
+    symbol = data.get("asset")
+    if not network or not symbol:
+        await state.clear()
+        await message.answer(
+            "Сессия устарела, начните заново.", reply_markup=keyboards.back_to_menu()
+        )
+        return
+
+    try:
+        wallet = await add_wallet(
+            session,
+            merchant,
+            network=network,
+            asset_symbol=symbol,
+            address=message.text or "",
+        )
+    except MerchantError as exc:
+        # Состояние не сбрасываем: пользователь может просто прислать другой адрес.
+        await message.answer(
+            f"{texts.error_text(str(exc))}\n\n"
+            "Пришлите другой адрес или нажмите «Отмена».",
+            reply_markup=keyboards.cancel_only(),
+        )
+        return
+
+    await state.clear()
+    await message.answer(
+        texts.wallet_added_text(wallet), reply_markup=keyboards.back_to_menu()
+    )
+
+
+@router.callback_query(F.data.startswith("wallet:disable:"))
+async def disable_wallet(
+    callback: CallbackQuery, session: AsyncSession, merchant: Merchant
+) -> None:
+    wallet_id = int(callback.data.rsplit(":", 1)[1])
+    try:
+        await set_wallet_active(session, merchant, wallet_id, active=False)
+    except MerchantError as exc:
+        await ui.alert(callback, str(exc))
+        return
+    await _render(callback, session, merchant)
+    await callback.answer("Кошелёк отключён")

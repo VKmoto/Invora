@@ -1,0 +1,115 @@
+"""Несопоставленные платежи: просмотр и ручная привязка к инвойсу.
+
+Раздел обязателен, а не «на будущее»: при атрибуции по уникальной сумме
+плательщик может её округлить, и такой перевод нельзя ни зачислить наугад,
+ни потерять — деньги уже на адресе мерчанта.
+"""
+
+from __future__ import annotations
+
+from aiogram import F, Router
+from aiogram.filters import StateFilter
+from aiogram.fsm.context import FSMContext
+from aiogram.types import CallbackQuery, Message
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from invora.bot import keyboards, texts, ui
+from invora.bot.states import UnmatchedForm
+from invora.db.models import Merchant
+from invora.services.merchants import (
+    MerchantError,
+    bind_unmatched,
+    list_unmatched,
+    list_wallets,
+)
+
+router = Router(name="unmatched")
+
+INVOICE_PROMPT = (
+    "Пришлите <b>ID инвойса</b>, к которому отнести этот перевод.\n\n"
+    "ID — это значение <code>public_id</code> из ответа API при создании "
+    "инвойса. Посмотреть последние инвойсы можно через "
+    "<code>GET /v1/invoices</code>."
+)
+
+
+async def _render(
+    callback: CallbackQuery, session: AsyncSession, merchant: Merchant
+) -> None:
+    transfers = await list_unmatched(session, merchant)
+    wallets = {
+        wallet.id: wallet
+        for wallet in await list_wallets(session, merchant, active_only=False)
+    }
+    if callback.message is not None:
+        await ui.safe_edit(
+            callback.message,
+            texts.unmatched_text(transfers, wallets),
+            keyboards.unmatched_menu(transfers),
+        )
+
+
+@router.callback_query(F.data == "menu:unmatched")
+async def show_unmatched(
+    callback: CallbackQuery, session: AsyncSession, merchant: Merchant, state: FSMContext
+) -> None:
+    await state.clear()
+    await _render(callback, session, merchant)
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("unm:bind:"))
+async def start_bind(callback: CallbackQuery, state: FSMContext) -> None:
+    try:
+        transfer_id = int(callback.data.rsplit(":", 1)[1])
+    except ValueError:
+        await ui.alert(callback, "Некорректный номер перевода")
+        return
+    await state.set_state(UnmatchedForm.invoice)
+    await state.update_data(unmatched_id=transfer_id)
+    if callback.message is not None:
+        await ui.safe_edit(
+            callback.message,
+            f"Перевод <b>#{transfer_id}</b>.\n\n{INVOICE_PROMPT}",
+            keyboards.cancel_only(),
+        )
+    await callback.answer()
+
+
+@router.message(StateFilter(UnmatchedForm.invoice), F.text, ~F.text.startswith("/"))
+async def receive_invoice(
+    message: Message,
+    state: FSMContext,
+    session: AsyncSession,
+    merchant: Merchant,
+) -> None:
+    data = await state.get_data()
+    unmatched_id = data.get("unmatched_id")
+    if unmatched_id is None:
+        await state.clear()
+        await message.answer(
+            "Сессия устарела, откройте раздел заново.",
+            reply_markup=keyboards.back_to_menu(),
+        )
+        return
+
+    try:
+        transfer, invoice, kind = await bind_unmatched(
+            session,
+            merchant,
+            unmatched_id=int(unmatched_id),
+            invoice_public_id=message.text or "",
+        )
+    except MerchantError as exc:
+        await message.answer(
+            f"{texts.error_text(str(exc))}\n\n"
+            "Пришлите другой ID инвойса или нажмите «Отмена».",
+            reply_markup=keyboards.cancel_only(),
+        )
+        return
+
+    await state.clear()
+    await message.answer(
+        texts.unmatched_bound_text(transfer, invoice, kind),
+        reply_markup=keyboards.back_to_menu(),
+    )

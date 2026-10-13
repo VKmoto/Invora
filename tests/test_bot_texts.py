@@ -1,0 +1,357 @@
+"""Тесты текстов, клавиатур и проверки настроек бота.
+
+Отдельно проверяется соответствие callback-данных обработчикам: кнопка,
+которая ничего не делает, — самая частая и самая незаметная поломка бота.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from invora.bot import keyboards, texts
+from invora.bot.app import check_settings
+from invora.core.assets import assets_for_network
+from invora.core.config import Settings
+from invora.core.security import SecretBox
+from invora.db.models import ApiKey, Merchant, UnmatchedTransfer, Wallet, WalletMode, utcnow
+from invora.services.merchants import MerchantStats, VolumeLine
+from tests.bot_fakes import callback_data_of
+
+USDT = "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t"
+
+#: Все callback-данные, которые бот умеет обрабатывать. Список ведётся вручную
+#: и намеренно: это спецификация. Если кнопка появится без обработчика или
+#: обработчик переименуется, тест ниже это покажет.
+HANDLED_CALLBACKS = {
+    "menu:main",
+    "menu:help",
+    "menu:stats",
+    "menu:payments",
+    "menu:wallets",
+    "menu:keys",
+    "menu:webhook",
+    "menu:unmatched",
+    "nav:cancel",
+    "wallet:add",
+    "wallet:cancel",
+    "wallet:net:tron",
+    "wallet:asset:tron:USDT",
+    "wallet:disable:1",
+    "key:issue",
+    "key:revoke:1",
+    "hook:set",
+    "hook:rotate",
+    "hook:show",
+    "hook:clear",
+    "unm:bind:1",
+}
+
+#: Telegram отклоняет кнопку с callback_data длиннее 64 байт.
+CALLBACK_LIMIT = 64
+
+
+def sample_merchant(**overrides) -> Merchant:
+    merchant = Merchant(telegram_id=1, title="Бот «Ромашка»")
+    merchant.id = 1
+    for key, value in overrides.items():
+        setattr(merchant, key, value)
+    return merchant
+
+
+def sample_wallet(wallet_id: int = 1, **overrides) -> Wallet:
+    wallet = Wallet(
+        merchant_id=1,
+        network="tron",
+        asset="USDT",
+        address=USDT,
+        address_norm=USDT,
+        mode=WalletMode.AMOUNT,
+    )
+    wallet.id = wallet_id
+    wallet.is_active = True
+    for key, value in overrides.items():
+        setattr(wallet, key, value)
+    return wallet
+
+
+def sample_key(key_id: int = 1, **overrides) -> ApiKey:
+    key = ApiKey(merchant_id=1, prefix=f"inv_test_abcdef{key_id}", key_hash="a" * 64)
+    key.id = key_id
+    key.created_at = utcnow()
+    key.last_used_at = None
+    key.revoked_at = None
+    key.label = None
+    for name, value in overrides.items():
+        setattr(key, name, value)
+    return key
+
+
+def sample_transfer(transfer_id: int = 1) -> UnmatchedTransfer:
+    transfer = UnmatchedTransfer(
+        wallet_id=1,
+        network="tron",
+        tx_hash="ab" * 32,
+        log_index=0,
+        block_number=100,
+        from_address="TXFBqBbqJommqZf7BV8NNYzePh97UmJodJ",
+        to_address=USDT,
+        contract=USDT,
+        amount_raw=10_000_000,
+    )
+    transfer.id = transfer_id
+    return transfer
+
+
+class TestEscaping:
+    def test_merchant_title_is_escaped(self) -> None:
+        """Название бота приходит от пользователя и попадает в HTML-сообщение."""
+        merchant = sample_merchant(title="<b>злой</b> & <script>")
+        text = texts.welcome(merchant, created=False)
+        assert "<b>злой</b>" not in text
+        assert "&lt;b&gt;" in text
+        assert "&amp;" in text
+
+    def test_wallet_address_is_escaped(self) -> None:
+        wallet = sample_wallet(address="<img src=x>", address_norm="<img src=x>")
+        text = texts.wallets_text([wallet])
+        assert "<img" not in text
+        assert "&lt;img" in text
+
+    def test_webhook_url_is_escaped(self) -> None:
+        """Достаточно экранировать <, > и & — атрибуты из данных не строятся."""
+        merchant = sample_merchant(webhook_url="https://a.example/hook?a=1&b=<script>")
+        text = texts.webhook_text(merchant, secret=None)
+        assert "<script>" not in text
+        assert "&lt;script&gt;" in text
+        assert "&amp;b=" in text
+
+    def test_key_is_escaped(self) -> None:
+        assert "&lt;" in texts.key_issued_text("<ключ>")
+
+
+class TestFormatting:
+    def test_money_uses_asset_precision(self) -> None:
+        assert texts.money(10_004_271, 6) == "10.004271"
+        assert texts.money(10 * 10**18, 18) == "10.000000000000000000"
+
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [("abc", "abc"), ("abcdefghijklm", "abcdefghij…")],
+    )
+    def test_short_hash(self, value: str, expected: str) -> None:
+        assert texts.short_hash(value, 10) == expected
+
+    def test_welcome_for_new_merchant_describes_next_steps(self) -> None:
+        text = texts.welcome(sample_merchant(), created=True)
+        assert "не храним" in text
+        assert "кошелёк" in text.lower()
+
+    def test_main_summary_points_to_first_step(self) -> None:
+        stats = MerchantStats(
+            invoices_total=0,
+            by_status={},
+            paid_last_7_days=0,
+            wallets_active=0,
+            api_keys_active=0,
+            unmatched_open=0,
+            webhook_configured=False,
+        )
+        text = texts.main_menu_summary(stats)
+        assert "Начните с добавления кошелька" in text
+
+    def test_main_summary_warns_about_unmatched(self) -> None:
+        stats = MerchantStats(
+            invoices_total=3,
+            by_status={"paid": 1},
+            paid_last_7_days=1,
+            wallets_active=1,
+            api_keys_active=1,
+            unmatched_open=2,
+            webhook_configured=True,
+        )
+        assert "Несопоставленных платежей: <b>2</b>" in texts.main_menu_summary(stats)
+
+    def test_stats_shows_volumes(self) -> None:
+        stats = MerchantStats(
+            invoices_total=5,
+            by_status={"paid": 2, "pending": 3},
+            paid_last_7_days=1,
+            wallets_active=1,
+            api_keys_active=1,
+            unmatched_open=0,
+            webhook_configured=True,
+            volumes=[
+                VolumeLine(
+                    network="tron", asset="USDT", decimals=6, invoices=2, received_raw=20_000_000
+                )
+            ],
+        )
+        text = texts.stats_text(stats)
+        assert "TRON USDT" in text
+        assert "20.000000" in text
+        assert "оплачен: 2" in text
+
+    def test_stats_without_payments_says_so(self) -> None:
+        stats = MerchantStats(
+            invoices_total=0,
+            by_status={},
+            paid_last_7_days=0,
+            wallets_active=0,
+            api_keys_active=0,
+            unmatched_open=0,
+            webhook_configured=False,
+        )
+        assert "Подтверждённых платежей пока нет" in texts.stats_text(stats)
+
+    def test_wallets_empty_state(self) -> None:
+        assert "Пока ни одного" in texts.wallets_text([])
+
+    def test_wallets_marks_original_address_form(self) -> None:
+        wallet = sample_wallet(address="41abc", address_norm=USDT)
+        assert "исходная форма" in texts.wallets_text([wallet])
+
+    def test_wallet_added_explains_normalization(self) -> None:
+        wallet = sample_wallet(address="41abc", address_norm=USDT)
+        text = texts.wallet_added_text(wallet)
+        assert "канонической форме" in text
+
+    def test_unmatched_empty_state(self) -> None:
+        assert "Пусто" in texts.unmatched_text([], {})
+
+    def test_unmatched_explains_why_it_happened(self) -> None:
+        text = texts.unmatched_text([sample_transfer()], {1: sample_wallet()})
+        assert "округлил сумму" in text
+        assert "#1" in text
+        assert "10.000000 USDT" in text
+
+    def test_unmatched_bound_reports_result(self) -> None:
+        from invora.db.models import Invoice
+
+        invoice = Invoice(
+            merchant_id=1,
+            wallet_id=1,
+            network="tron",
+            asset="USDT",
+            contract=USDT,
+            decimals=6,
+            amount_raw=10_000_000,
+            amount_base_raw=10_000_000,
+            tail=0,
+            status="pending",
+            tolerance_bps=100,
+            confirmations_required=19,
+            received_raw=10_000_000,
+            overpaid_raw=0,
+            expires_at=utcnow(),
+        )
+        invoice.id = 1
+        invoice.public_id = "abc123"
+        text = texts.unmatched_bound_text(sample_transfer(), invoice, "paid")
+        assert "инвойс закрыт" in text
+        assert "abc123" in text
+
+    def test_help_mentions_signature_and_reorg(self) -> None:
+        text = texts.help_text()
+        assert "X-Invora-Signature" in text
+        assert "payment.reverted" in text
+        assert "ровно её" in text
+
+
+class TestKeyboards:
+    def test_main_menu_has_all_sections(self) -> None:
+        data = callback_data_of(keyboards.main_menu())
+        assert {
+            "menu:stats",
+            "menu:wallets",
+            "menu:keys",
+            "menu:webhook",
+            "menu:unmatched",
+            "menu:help",
+        } <= data
+
+    def test_network_choices_only_supported(self) -> None:
+        data = callback_data_of(keyboards.network_choices())
+        assert data == {"wallet:net:tron", "wallet:cancel"}
+
+    def test_asset_choices_match_registry(self) -> None:
+        data = callback_data_of(keyboards.asset_choices("tron"))
+        expected = {
+            f"wallet:asset:tron:{asset.symbol}" for asset in assets_for_network("tron")
+        }
+        assert expected <= data
+
+    def test_keys_menu_hides_revoked(self) -> None:
+        keys = [sample_key(1), sample_key(2, revoked_at=utcnow())]
+        data = callback_data_of(keyboards.keys_menu(keys))
+        assert "key:revoke:1" in data
+        assert "key:revoke:2" not in data
+
+    def test_webhook_menu_differs_when_configured(self) -> None:
+        without = callback_data_of(keyboards.webhook_menu(sample_merchant()))
+        with_url = callback_data_of(
+            keyboards.webhook_menu(sample_merchant(webhook_url="https://a.example/hook"))
+        )
+        assert "hook:set" in without
+        assert "hook:clear" not in without
+        assert {"hook:set", "hook:clear", "hook:rotate", "hook:show"} <= with_url
+
+    def test_unmatched_menu_has_bind_per_transfer(self) -> None:
+        data = callback_data_of(keyboards.unmatched_menu([sample_transfer(1), sample_transfer(2)]))
+        assert {"unm:bind:1", "unm:bind:2"} <= data
+
+
+class TestCallbackConsistency:
+    def _all_produced(self) -> set[str]:
+        produced: set[str] = set()
+        produced |= callback_data_of(keyboards.main_menu())
+        produced |= callback_data_of(keyboards.back_to_menu())
+        produced |= callback_data_of(keyboards.cancel_only())
+        produced |= callback_data_of(keyboards.wallets_menu([sample_wallet()]))
+        produced |= callback_data_of(keyboards.network_choices())
+        produced |= callback_data_of(keyboards.asset_choices("tron"))
+        produced |= callback_data_of(keyboards.keys_menu([sample_key()]))
+        produced |= callback_data_of(keyboards.webhook_menu(sample_merchant()))
+        produced |= callback_data_of(
+            keyboards.webhook_menu(sample_merchant(webhook_url="https://a.example/hook"))
+        )
+        produced |= callback_data_of(keyboards.unmatched_menu([sample_transfer()]))
+        return produced
+
+    def test_every_button_has_a_handler(self) -> None:
+        """Кнопка без обработчика выглядит как «бот сломался»."""
+        produced = self._all_produced()
+        assert produced <= HANDLED_CALLBACKS, (
+            f"кнопки без обработчика: {sorted(produced - HANDLED_CALLBACKS)}"
+        )
+
+    def test_no_handler_is_orphaned(self) -> None:
+        produced = self._all_produced()
+        orphans = HANDLED_CALLBACKS - produced
+        # menu:payments и menu:help достижимы не с главного экрана, остальное
+        # должно быть доступно кнопкой.
+        assert orphans <= {"menu:payments", "menu:help"}, f"мёртвые обработчики: {orphans}"
+
+    def test_callback_data_fits_telegram_limit(self) -> None:
+        too_long = {value for value in self._all_produced() if len(value.encode()) > CALLBACK_LIMIT}
+        assert too_long == set(), f"callback_data длиннее {CALLBACK_LIMIT} байт: {too_long}"
+
+
+class TestCheckSettings:
+    def test_reports_missing_token_and_key(self) -> None:
+        problems = check_settings(Settings(telegram_bot_token="", secret_key=""))
+        assert len(problems) == 2
+        assert any("BOT_TOKEN" in problem for problem in problems)
+        assert any("SECRET_KEY" in problem for problem in problems)
+
+    def test_reports_invalid_key(self) -> None:
+        problems = check_settings(
+            Settings(telegram_bot_token="123:abc", secret_key="не-fernet-ключ")
+        )
+        assert len(problems) == 1
+        assert "непригоден" in problems[0]
+
+    def test_accepts_valid_configuration(self) -> None:
+        settings = Settings(
+            telegram_bot_token="123:abc", secret_key=SecretBox.generate_key()
+        )
+        assert check_settings(settings) == []

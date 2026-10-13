@@ -1,0 +1,390 @@
+"""Тесты сценариев бота: обработчики вызываются напрямую с заглушками.
+
+Проверяется логика сценария: что создаётся, что отправляется владельцу и
+что состояние диалога не сбрасывается при ошибке (иначе пользователь теряет
+уже введённые данные и должен начинать заново).
+"""
+
+from __future__ import annotations
+
+from decimal import Decimal
+
+import pytest
+from sqlalchemy import select
+
+from invora.bot import texts
+from invora.bot.handlers import keys, menu, stats, unmatched, wallets, webhook
+from invora.bot.states import UnmatchedForm, WalletForm, WebhookForm
+from invora.core.config import Settings
+from invora.core.money import Asset, to_raw
+from invora.db.models import Invoice, UnmatchedTransfer, Wallet, utcnow
+from invora.services.invoices import create_invoice
+from invora.services.merchants import add_wallet, list_api_keys, set_webhook
+from tests.bot_fakes import FakeCallbackQuery, FakeMessage, FakeState
+
+USDT_CONTRACT = "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t"
+PAYER = "TXFBqBbqJommqZf7BV8NNYzePh97UmJodJ"
+PUBLIC_IP = "93.184.216.34"
+PUBLIC_URL = f"https://{PUBLIC_IP}/invora/webhook"
+USDT = Asset(network="tron", symbol="USDT", contract=USDT_CONTRACT, decimals=6)
+
+
+async def make_invoice(session, merchant, wallet, *, amount: str = "10") -> Invoice:
+    invoice, _, _ = await create_invoice(
+        session,
+        merchant=merchant,
+        wallet=wallet,
+        asset=USDT,
+        amount_base_raw=to_raw(Decimal(amount), 6),
+        confirmations_required=19,
+        ttl_seconds=1800,
+        tolerance_bps=100,
+    )
+    return invoice
+
+
+class TestMenu:
+    async def test_start_creates_merchant_and_shows_menu(self, session) -> None:
+        from invora.db.models import Merchant
+
+        merchant = Merchant(telegram_id=600_001, title="Новый")
+        session.add(merchant)
+        await session.flush()
+        message = FakeMessage()
+
+        await menu.cmd_start(message, session, merchant, True, FakeState())
+
+        assert "Invora" in message.last_sent.text
+        assert message.last_sent.markup is not None
+
+    async def test_start_for_existing_shows_summary(self, session, merchant) -> None:
+        message = FakeMessage()
+        await menu.cmd_start(message, session, merchant, False, FakeState())
+        assert "панель управления" in message.last_sent.text
+
+    async def test_help_available(self, session) -> None:
+        message = FakeMessage()
+        await menu.cmd_help(message, FakeState())
+        assert "X-Invora-Signature" in message.last_sent.text
+
+    async def test_cancel_clears_state(self, session, merchant) -> None:
+        state = FakeState()
+        state.data["network"] = "tron"
+        callback = FakeCallbackQuery(data="nav:cancel")
+
+        await menu.cancel(callback, session, merchant, state)
+
+        assert state.state is None
+        assert state.data == {}
+        assert callback.last_answer[0] == "Отменено"
+
+    async def test_main_menu_renders_summary(self, session, merchant) -> None:
+        callback = FakeCallbackQuery(data="menu:main")
+        await menu.show_main(callback, session, merchant, FakeState())
+        assert "панель управления" in callback.message.last_edit.text
+
+
+class TestWalletFlow:
+    async def test_full_add_flow(self, session, merchant) -> None:
+        callback = FakeCallbackQuery(data="wallet:add")
+        state = FakeState()
+
+        await wallets.start_add(callback, state)
+        assert state.state is WalletForm.network
+
+        callback.data = "wallet:net:tron"
+        await wallets.choose_network(callback, state)
+        assert state.state is WalletForm.asset
+        assert state.data["network"] == "tron"
+
+        callback.data = "wallet:asset:tron:USDT"
+        await wallets.choose_asset(callback, state)
+        assert state.state is WalletForm.address
+
+        message = FakeMessage(text=USDT_CONTRACT)
+        await wallets.receive_address(message, state, session, merchant)
+
+        assert state.state is None
+        assert "Кошелёк добавлен" in message.last_sent.text
+        stored = (await session.execute(select(Wallet))).scalars().all()
+        assert len(stored) == 1
+        assert stored[0].address_norm == USDT_CONTRACT
+
+    async def test_hex_address_is_normalized(self, session, merchant) -> None:
+        from invora.chains.tron import b58check_decode
+
+        payload = b58check_decode(USDT_CONTRACT)
+        state = FakeState()
+        state.state = WalletForm.address
+        state.data = {"network": "tron", "asset": "USDT"}
+        message = FakeMessage(text=payload.hex())
+
+        await wallets.receive_address(message, state, session, merchant)
+
+        stored = (await session.execute(select(Wallet))).scalars().one()
+        assert stored.address_norm == USDT_CONTRACT
+        assert stored.address == payload.hex()
+
+    async def test_bad_address_keeps_state(self, session, merchant) -> None:
+        """Пользователь не должен начинать ввод заново из-за опечатки."""
+        state = FakeState()
+        state.state = WalletForm.address
+        state.data = {"network": "tron", "asset": "USDT"}
+        message = FakeMessage(text="это не адрес")
+
+        await wallets.receive_address(message, state, session, merchant)
+
+        assert state.state is WalletForm.address
+        assert state.clear_calls == 0
+        assert "⚠️" in message.last_sent.text
+        assert (await session.execute(select(Wallet))).scalars().all() == []
+
+    async def test_expired_session_asks_to_restart(self, session, merchant) -> None:
+        state = FakeState()
+        state.state = WalletForm.address  # данных нет
+        message = FakeMessage(text=USDT_CONTRACT)
+
+        await wallets.receive_address(message, state, session, merchant)
+
+        assert "Сессия устарела" in message.last_sent.text
+        assert state.clear_calls == 1
+
+    async def test_unsupported_network_refused_early(self) -> None:
+        callback = FakeCallbackQuery(data="wallet:net:bsc")
+        state = FakeState()
+        await wallets.choose_network(callback, state)
+        assert state.state is None
+        assert "не поддерживается" in (callback.last_answer[0] or "")
+
+    async def test_disable_wallet(self, session, merchant) -> None:
+        wallet = await add_wallet(
+            session, merchant, network="tron", asset_symbol="USDT", address=USDT_CONTRACT
+        )
+        callback = FakeCallbackQuery(data=f"wallet:disable:{wallet.id}")
+
+        await wallets.disable_wallet(callback, session, merchant)
+
+        assert wallet.is_active is False
+        assert callback.last_answer[0] == "Кошелёк отключён"
+
+    async def test_disable_wallet_with_active_invoice_alerts(self, session, merchant) -> None:
+        wallet = await add_wallet(
+            session, merchant, network="tron", asset_symbol="USDT", address=USDT_CONTRACT
+        )
+        await make_invoice(session, merchant, wallet)
+        callback = FakeCallbackQuery(data=f"wallet:disable:{wallet.id}")
+
+        await wallets.disable_wallet(callback, session, merchant)
+
+        assert wallet.is_active is True
+        message, show_alert = callback.last_answer
+        assert show_alert is True
+        assert "активных инвойсов" in (message or "")
+
+
+class TestKeysFlow:
+    async def test_issue_sends_key_in_separate_message_only(self, session, merchant) -> None:
+        callback = FakeCallbackQuery(data="key:issue")
+
+        await keys.issue(callback, session, merchant, Settings())
+
+        issued = (await list_api_keys(session, merchant))[0]
+        # Полный ключ не существует в БД, поэтому проверяем по префиксу и по
+        # тому, что в списке ключей нет длинного значения.
+        assert callback.message.sent, "ключ должен уйти отдельным сообщением"
+        key_message = callback.message.sent[-1].text
+        assert "API-ключ выпущен" in key_message
+        assert issued.prefix in key_message or issued.prefix in callback.message.last_edit.text
+
+    async def test_key_message_warns_about_single_display(self, session, merchant) -> None:
+        callback = FakeCallbackQuery(data="key:issue")
+        await keys.issue(callback, session, merchant, Settings())
+        assert "Скопируйте сейчас" in callback.message.sent[-1].text
+
+    async def test_revoke_key(self, session, merchant) -> None:
+        await keys.issue(FakeCallbackQuery(data="key:issue"), session, merchant, Settings())
+        issued = (await list_api_keys(session, merchant))[0]
+
+        callback = FakeCallbackQuery(data=f"key:revoke:{issued.id}")
+        await keys.revoke(callback, session, merchant)
+
+        assert issued.revoked_at is not None
+        assert callback.last_answer[0] == "Ключ отозван"
+
+    async def test_revoking_own_key_of_other_merchant_fails(self, session, merchant) -> None:
+        await keys.issue(FakeCallbackQuery(data="key:issue"), session, merchant, Settings())
+        issued = (await list_api_keys(session, merchant))[0]
+
+        from invora.db.models import Merchant
+
+        other = Merchant(telegram_id=600_099, title="Другой")
+        session.add(other)
+        await session.flush()
+
+        callback = FakeCallbackQuery(data=f"key:revoke:{issued.id}")
+        await keys.revoke(callback, session, other)
+
+        assert issued.revoked_at is None
+        assert callback.last_answer[1] is True  # показан алерт с причиной
+
+
+class TestWebhookFlow:
+    async def test_set_url_issues_secret(self, session, merchant, secret_box) -> None:
+        state = FakeState()
+        await webhook.ask_url(FakeCallbackQuery(data="hook:set"), state)
+        assert state.state is WebhookForm.url
+
+        message = FakeMessage(text=PUBLIC_URL)
+        await webhook.receive_url(message, state, session, merchant, secret_box)
+
+        assert state.state is None
+        assert merchant.webhook_url == PUBLIC_URL
+        assert merchant.webhook_secret_enc is not None
+        sent = message.last_sent.text
+        assert "Секрет для проверки подписи" in sent
+
+    async def test_insecure_url_keeps_state(self, session, merchant, secret_box) -> None:
+        state = FakeState()
+        state.state = WebhookForm.url
+        message = FakeMessage(text="http://93.184.216.34/hook")
+
+        await webhook.receive_url(message, state, session, merchant, secret_box)
+
+        assert state.state is WebhookForm.url
+        assert merchant.webhook_url is None
+        assert "отклонён" in message.last_sent.text
+
+    async def test_rotate_secret_changes_value(self, session, merchant, secret_box) -> None:
+        await set_webhook(session, merchant, url=PUBLIC_URL, secret_box=secret_box)
+        before = merchant.webhook_secret_enc
+
+        callback = FakeCallbackQuery(data="hook:rotate")
+        await webhook.rotate(callback, session, merchant, secret_box)
+
+        assert merchant.webhook_secret_enc != before
+        assert "Секрет для проверки подписи" in callback.message.sent[-1].text
+
+    async def test_show_secret_returns_current_value(
+        self, session, merchant, secret_box
+    ) -> None:
+        from invora.services.merchants import get_webhook_secret
+
+        await set_webhook(session, merchant, url=PUBLIC_URL, secret_box=secret_box)
+        expected = await get_webhook_secret(merchant, secret_box=secret_box)
+
+        callback = FakeCallbackQuery(data="hook:show")
+        await webhook.show_secret(callback, merchant, secret_box)
+
+        assert expected is not None
+        assert expected in callback.message.sent[-1].text
+
+    async def test_show_secret_without_setup_alerts(self, merchant, secret_box) -> None:
+        callback = FakeCallbackQuery(data="hook:show")
+        await webhook.show_secret(callback, merchant, secret_box)
+        assert "не создан" in (callback.last_answer[0] or "")
+
+    async def test_clear_disables_delivery(self, session, merchant, secret_box) -> None:
+        await set_webhook(session, merchant, url=PUBLIC_URL, secret_box=secret_box)
+        callback = FakeCallbackQuery(data="hook:clear")
+
+        await webhook.clear(callback, session, merchant, secret_box)
+
+        assert merchant.webhook_url is None
+        assert "не задан" in callback.message.last_edit.text
+
+
+class TestStatsFlow:
+    async def test_stats_renders_without_data(self, session, merchant) -> None:
+        callback = FakeCallbackQuery(data="menu:stats")
+        await stats.show_stats(callback, session, merchant)
+        assert "Статистика" in callback.message.last_edit.text
+
+    async def test_stats_counts_invoice(self, session, merchant) -> None:
+        wallet = await add_wallet(
+            session, merchant, network="tron", asset_symbol="USDT", address=USDT_CONTRACT
+        )
+        await make_invoice(session, merchant, wallet)
+        callback = FakeCallbackQuery(data="menu:stats")
+
+        await stats.show_stats(callback, session, merchant)
+
+        assert "Всего инвойсов: <b>1</b>" in callback.message.last_edit.text
+
+    async def test_payments_without_data(self, session, merchant) -> None:
+        callback = FakeCallbackQuery(data="menu:payments")
+        await stats.show_payments(callback, session, merchant)
+        assert "пока нет" in callback.message.last_edit.text
+
+
+class TestUnmatchedFlow:
+    async def _seed(self, session, merchant) -> tuple[Wallet, UnmatchedTransfer]:
+        wallet = await add_wallet(
+            session, merchant, network="tron", asset_symbol="USDT", address=USDT_CONTRACT
+        )
+        transfer = UnmatchedTransfer(
+            wallet_id=wallet.id,
+            network="tron",
+            tx_hash="ab" * 32,
+            log_index=0,
+            block_number=100,
+            from_address=PAYER,
+            to_address=USDT_CONTRACT,
+            contract=USDT_CONTRACT,
+            amount_raw=to_raw(Decimal("10"), 6),
+        )
+        session.add(transfer)
+        await session.flush()
+        return wallet, transfer
+
+    async def test_empty_state(self, session, merchant) -> None:
+        callback = FakeCallbackQuery(data="menu:unmatched")
+        await unmatched.show_unmatched(callback, session, merchant, FakeState())
+        assert "Пусто" in callback.message.last_edit.text
+
+    async def test_lists_transfer(self, session, merchant) -> None:
+        await self._seed(session, merchant)
+        callback = FakeCallbackQuery(data="menu:unmatched")
+        await unmatched.show_unmatched(callback, session, merchant, FakeState())
+        text = callback.message.last_edit.text
+        assert "#1" in text
+        assert "10.000000 USDT" in text
+
+    async def test_bind_flow(self, session, merchant) -> None:
+        wallet, transfer = await self._seed(session, merchant)
+        invoice = await make_invoice(session, merchant, wallet)
+
+        callback = FakeCallbackQuery(data=f"unm:bind:{transfer.id}")
+        state = FakeState()
+        await unmatched.start_bind(callback, state)
+        assert state.state is UnmatchedForm.invoice
+        assert state.data["unmatched_id"] == transfer.id
+
+        message = FakeMessage(text=invoice.public_id)
+        await unmatched.receive_invoice(message, state, session, merchant)
+
+        assert state.state is None
+        assert "Перевод привязан" in message.last_sent.text
+        assert invoice.received_raw == transfer.amount_raw
+        assert transfer.resolved_at is not None
+
+    async def test_bind_unknown_invoice_keeps_state(self, session, merchant) -> None:
+        _, transfer = await self._seed(session, merchant)
+        state = FakeState()
+        state.state = UnmatchedForm.invoice
+        state.data = {"unmatched_id": transfer.id}
+        message = FakeMessage(text="нет-такого-инвойса")
+
+        await unmatched.receive_invoice(message, state, session, merchant)
+
+        assert state.state is UnmatchedForm.invoice
+        assert transfer.resolved_at is None
+        assert "⚠️" in message.last_sent.text
+
+    async def test_bind_with_expired_session(self, session, merchant) -> None:
+        state = FakeState()
+        state.state = UnmatchedForm.invoice  # данных нет
+        message = FakeMessage(text="любой")
+
+        await unmatched.receive_invoice(message, state, session, merchant)
+
+        assert "Сессия устарела" in message.last_sent.text

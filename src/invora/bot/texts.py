@@ -1,0 +1,306 @@
+"""Тексты сообщений бота.
+
+Функции чистые: на вход данные, на выход строка. Это позволяет проверять
+форматирование тестами, не поднимая Telegram.
+
+Все значения, пришедшие от пользователя (адрес, URL, название), обязательно
+экранируются: сообщения отправляются с `parse_mode=HTML`, и неэкранированный
+адрес с символами `<` или `&` ломает отправку целиком.
+"""
+
+from __future__ import annotations
+
+from html import escape
+
+from invora.core.money import format_raw
+from invora.db.models import ApiKey, Invoice, Merchant, UnmatchedTransfer, Wallet
+from invora.services.merchants import MerchantStats
+
+STATUS_LABELS = {
+    "pending": "ожидает оплаты",
+    "partial": "оплачен частично",
+    "confirming": "ожидает подтверждений",
+    "paid": "оплачен",
+    "expired": "истёк",
+    "cancelled": "отменён",
+}
+
+
+def esc(value: object) -> str:
+    """Экранировать значение для HTML-сообщения.
+
+    `quote=False` сознательно: кавычки опасны только внутри атрибутов тега,
+    а мы их из пользовательских данных не строим. Экранирования `<`, `>` и `&`
+    достаточно, чтобы пользователь не смог вставить свой тег.
+    """
+    return escape(str(value), quote=False)
+
+
+def short_hash(value: str, keep: int = 10) -> str:
+    if len(value) <= keep:
+        return value
+    return f"{value[:keep]}…"
+
+
+def money(raw: int, decimals: int) -> str:
+    return format_raw(raw, decimals)
+
+
+def welcome(merchant: Merchant, *, created: bool) -> str:
+    if created:
+        return (
+            "👋 <b>Invora</b> — приём криптоплатежей в Telegram-боте.\n\n"
+            "Мы <b>не храним</b> ваши ключи и <b>не принимаем</b> средства: платежи "
+            "идут напрямую в ваш кошелёк.\n\n"
+            "С чего начать:\n"
+            "1. Добавьте кошелёк — куда принимать оплату\n"
+            "2. Выпустите API-ключ — им ваш бот создаёт инвойсы\n"
+            "3. Укажите URL вебхука — куда присылать уведомления\n"
+            "4. Проверьте платёж в тестовом режиме\n\n"
+            "Выберите раздел:"
+        )
+    return f"С возвращением, {esc(merchant.title or 'мерчант')}!\n\nВыберите раздел:"
+
+
+def main_menu_summary(stats: MerchantStats) -> str:
+    lines = ["<b>Invora</b> — панель управления\n"]
+    lines.append(f"Инвойсов всего: <b>{stats.invoices_total}</b>")
+    lines.append(f"Оплачено: <b>{stats.by_status.get('paid', 0)}</b>")
+    lines.append(f"Ожидают оплаты: <b>{stats.by_status.get('pending', 0)}</b>")
+    lines.append(f"Кошельков: <b>{stats.wallets_active}</b>")
+    lines.append(f"Активных ключей: <b>{stats.api_keys_active}</b>")
+    lines.append(
+        "Вебхук: " + ("<b>настроен</b>" if stats.webhook_configured else "<i>не настроен</i>")
+    )
+    if stats.unmatched_open:
+        lines.append(f"\n⚠️ Несопоставленных платежей: <b>{stats.unmatched_open}</b>")
+    if not stats.wallets_active:
+        lines.append("\nНачните с добавления кошелька.")
+    return "\n".join(lines)
+
+
+def help_text(*, bot_username: str | None = None) -> str:
+    lines = [
+        "<b>Как это работает</b>\n",
+        "Invora — некастодиальный шлюз. Приватные ключи остаются у вас, "
+        "средства поступают напрямую на ваш адрес. Мы не можем ни заморозить, "
+        "ни вернуть платёж — и не берём процент с оборота.\n",
+        "<b>Порядок подключения</b>",
+        "1. <b>Кошелёк.</b> Вставьте адрес — для Tron подойдёт и base58 (T…), "
+        "и hex (41…).",
+        "2. <b>API-ключ.</b> Показывается один раз. Храните как пароль.",
+        "3. <b>Вебхук.</b> Укажите HTTPS-адрес. Подпись приходит в заголовке "
+        "<code>X-Invora-Signature</code> вида <code>t=…,v1=…</code>: это "
+        "HMAC-SHA256 от <code>t + \".\" + тело_запроса</code>.",
+        "4. <b>Создание инвойса.</b> <code>POST /v1/invoices</code> с заголовком "
+        "<code>Authorization: Bearer &lt;ключ&gt;</code>.",
+        "\n<b>Важно про сумму</b>",
+        "В ответе приходит сумма с уникальным «хвостом» (например "
+        "<code>10.004271</code>). Плательщик должен отправить <b>ровно её</b> — "
+        "по хвосту платёж сопоставляется с инвойсом. Если сумму округлят, "
+        "платёж попадёт в раздел «Несопоставленные», и его можно привязать "
+        "вручную.",
+        "\n<b>События вебхука</b>",
+        "<code>payment.confirmed</code> — можно выдавать товар",
+        "<code>payment.reverted</code> — платёж исчез из цепи (реорг), товар надо отозвать",
+        "<code>invoice.expired</code> — срок вышел",
+        "\n<i>Адрес может быть записан в разных форматах — это главная причина "
+        "«потерянных» платежей. Поэтому адрес проверяется при добавлении.</i>",
+    ]
+    if bot_username:
+        lines.append(f"\nДокументация API: <code>GET /docs</code> на вашем домене.")
+    return "\n".join(lines)
+
+
+def wallets_text(wallets: list[Wallet]) -> str:
+    if not wallets:
+        return (
+            "👛 <b>Кошельки</b>\n\nПока ни одного. Добавьте адрес, на который "
+            "хотите принимать оплату."
+        )
+    lines = ["👛 <b>Кошельки</b>\n"]
+    for index, wallet in enumerate(wallets, start=1):
+        lines.append(
+            f"{index}. <b>{esc(wallet.network.upper())} · {esc(wallet.asset)}</b>\n"
+            f"   <code>{esc(wallet.address_norm)}</code>"
+        )
+        if wallet.address != wallet.address_norm:
+            lines.append(f"   <i>исходная форма: {esc(wallet.address)}</i>")
+        lines.append(f"   атрибуция: {'уникальная сумма' if wallet.mode.value == 'amount' else 'HD-адреса'}")
+    lines.append(
+        "\n<i>Отключить кошелёк с активными инвойсами нельзя — дождитесь их закрытия.</i>"
+    )
+    return "\n".join(lines)
+
+
+def wallet_added_text(wallet: Wallet) -> str:
+    lines = [
+        "✅ Кошелёк добавлен\n",
+        f"Сеть: <b>{esc(wallet.network.upper())}</b>",
+        f"Актив: <b>{esc(wallet.asset)}</b>",
+        f"Адрес: <code>{esc(wallet.address_norm)}</code>",
+    ]
+    if wallet.address != wallet.address_norm:
+        lines.append(
+            f"\n<i>Адрес сохранён в канонической форме. Исходная запись: "
+            f"<code>{esc(wallet.address)}</code></i>"
+        )
+    lines.append("\nТеперь выпустите API-ключ, чтобы бот мог создавать инвойсы.")
+    return "\n".join(lines)
+
+
+def keys_text(keys: list[ApiKey]) -> str:
+    if not keys:
+        return (
+            "🔑 <b>API-ключи</b>\n\nПока ни одного. Ключ нужен, чтобы ваш бот "
+            "создавал инвойсы через API."
+        )
+    lines = ["🔑 <b>API-ключи</b>\n"]
+    for index, key in enumerate(keys, start=1):
+        state = "отозван" if key.revoked_at else "активен"
+        used = (
+            key.last_used_at.strftime("%d.%m.%Y %H:%M") if key.last_used_at else "не использовался"
+        )
+        lines.append(
+            f"{index}. <code>{esc(key.prefix)}…</code> — <b>{state}</b>\n"
+            f"   создан: {key.created_at.strftime('%d.%m.%Y')}, использован: {used}"
+        )
+        if key.label:
+            lines.append(f"   метка: {esc(key.label)}")
+    lines.append(
+        "\n<i>Полное значение ключа показывается только один раз — при выпуске. "
+        "В базе лежит только его хеш.</i>"
+    )
+    return "\n".join(lines)
+
+
+def key_issued_text(full_key: str) -> str:
+    return (
+        "🔑 <b>API-ключ выпущен</b>\n\n"
+        f"<code>{esc(full_key)}</code>\n\n"
+        "⚠️ <b>Скопируйте сейчас.</b> Это единственный раз, когда ключ виден: "
+        "в базе хранится только его хеш, восстановить невозможно.\n\n"
+        "Запрос к API:\n"
+        "<code>curl -X POST https://&lt;ваш-домен&gt;/v1/invoices \\\n"
+        "  -H \"Authorization: Bearer " + esc(full_key) + "\" \\\n"
+        "  -H \"Content-Type: application/json\" \\\n"
+        "  -d '{\"amount\":\"10.50\"}'</code>"
+    )
+
+
+def webhook_text(merchant: Merchant, *, secret: str | None, delivered: int = 0, failed: int = 0) -> str:
+    lines = ["🔔 <b>Вебхук</b>\n"]
+    if merchant.webhook_url:
+        lines.append(f"URL: <code>{esc(merchant.webhook_url)}</code>")
+    else:
+        lines.append("URL: <i>не задан — уведомления о платежах не доставляются</i>")
+
+    if secret:
+        lines.append(f"\nСекрет для проверки подписи:\n<code>{esc(secret)}</code>")
+    elif merchant.webhook_secret_enc:
+        lines.append("\nСекрет: <b>задан</b> (нажмите «Показать секрет», чтобы увидеть)")
+    else:
+        lines.append("\nСекрет: <i>не создан</i>")
+
+    if merchant.webhook_url:
+        lines.append(
+            "\nПроверка подписи:\n"
+            "<code>HMAC-SHA256(secret, f\"{t}.{body}\")</code>,\n"
+            "заголовок <code>X-Invora-Signature: t=…,v1=…</code>"
+        )
+    if failed:
+        lines.append(f"\n⚠️ Не доставлено после всех попыток: <b>{failed}</b>")
+    elif delivered:
+        lines.append(f"\nДоставлено событий: <b>{delivered}</b>")
+    return "\n".join(lines)
+
+
+def stats_text(stats: MerchantStats) -> str:
+    lines = ["📊 <b>Статистика</b>\n"]
+    lines.append(f"Всего инвойсов: <b>{stats.invoices_total}</b>")
+    for status, label in STATUS_LABELS.items():
+        lines.append(f"  · {label}: {stats.by_status.get(status, 0)}")
+    lines.append(f"\nОплачено за 7 дней: <b>{stats.paid_last_7_days}</b>")
+
+    if stats.volumes:
+        lines.append("\n<b>Получено по активам</b>")
+        for line in stats.volumes:
+            lines.append(
+                f"  · {esc(line.network.upper())} {esc(line.asset)}: "
+                f"<b>{money(line.received_raw, line.decimals)}</b> "
+                f"({line.invoices} инв.)"
+            )
+    else:
+        lines.append("\n<i>Подтверждённых платежей пока нет.</i>")
+
+    lines.append(f"\nКошельков активно: {stats.wallets_active}")
+    lines.append(f"Ключей активно: {stats.api_keys_active}")
+    lines.append(f"Несопоставленных: {stats.unmatched_open}")
+    return "\n".join(lines)
+
+
+def unmatched_text(
+    transfers: list[UnmatchedTransfer], wallets_by_id: dict[int, Wallet]
+) -> str:
+    if not transfers:
+        return (
+            "✅ <b>Несопоставленные платежи</b>\n\nПусто. Все входящие переводы "
+            "сопоставлены с инвойсами."
+        )
+    lines = [
+        "⚠️ <b>Несопоставленные платежи</b>\n",
+        "Эти переводы пришли на ваши адреса, но их сумма не совпала ни с одним "
+        "активным инвойсом — обычно потому, что плательщик округлил сумму. "
+        "Деньги уже у вас: привяжите платёж к инвойсу вручную или оставьте как есть.\n",
+    ]
+    for transfer in transfers:
+        wallet = wallets_by_id.get(transfer.wallet_id)
+        asset = wallet.asset if wallet else "?"
+        decimals = 6
+        lines.append(
+            f"<b>#{transfer.id}</b> — {money(transfer.amount_raw, decimals)} {esc(asset)}\n"
+            f"   от <code>{esc(short_hash(transfer.from_address, 12))}</code>\n"
+            f"   tx <code>{esc(short_hash(transfer.tx_hash, 16))}</code>, блок {transfer.block_number}"
+        )
+    return "\n".join(lines)
+
+
+def unmatched_bound_text(transfer: UnmatchedTransfer, invoice: Invoice, kind: str) -> str:
+    labels = {
+        "paid": "инвойс закрыт",
+        "overpaid": "инвойс закрыт с переплатой",
+        "partial": "зачислена частичная оплата",
+        "none": "сумма не зачтена",
+    }
+    return (
+        "✅ Перевод привязан\n\n"
+        f"Перевод <b>#{transfer.id}</b> → инвойс <code>{esc(invoice.public_id)}</code>\n"
+        f"Получено: <b>{money(invoice.received_raw, invoice.decimals)}</b> "
+        f"из {money(invoice.amount_raw, invoice.decimals)} {esc(invoice.asset)}\n"
+        f"Результат: {labels.get(kind, kind)}"
+    )
+
+
+def recent_payments_text(rows: list[tuple]) -> str:
+    if not rows:
+        return "💸 <b>Платежи</b>\n\nПодтверждённых платежей пока нет."
+    lines = ["💸 <b>Последние платежи</b>\n"]
+    for invoice, amount_raw, tx_hash in rows:
+        lines.append(
+            f"· {money(amount_raw, invoice.decimals)} {esc(invoice.asset)} — "
+            f"<code>{esc(short_hash(invoice.public_id, 12))}</code>\n"
+            f"  tx <code>{esc(short_hash(tx_hash, 16))}</code>"
+        )
+    return "\n".join(lines)
+
+
+def error_text(message: str) -> str:
+    return f"⚠️ {esc(message)}"
+
+
+def invoice_line(invoice: Invoice) -> str:
+    return (
+        f"<code>{esc(invoice.public_id)}</code> — "
+        f"{money(invoice.amount_raw, invoice.decimals)} {esc(invoice.asset)} "
+        f"({STATUS_LABELS.get(invoice.status.value, invoice.status.value)})"
+    )
