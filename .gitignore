@@ -1,0 +1,33 @@
+# --- Python ---
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# --- Secrets (никогда в git) ---
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# --- Local dev infra ---
+.dev/
+*.db
+*.sqlite3
+alembic/versions/__pycache__/
+
+# --- OS / editors ---
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+*.swp

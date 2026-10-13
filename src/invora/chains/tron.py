@@ -1,0 +1,292 @@
+"""Адаптер Tron: нормализация адресов, разбор TRC20-логов, сканирование блоков.
+
+Почему сканируем блоки, а не адреса: TronGrid на бесплатном тарифе считает
+запросы, а опрос "по адресу" требует отдельного запроса на каждый адрес
+(15 секунд × адрес ≈ 5760 запросов в сутки — потолок около 15 адресов).
+`gettransactioninfobyblocknum` отдаёт все логи блока одним запросом.
+
+Безопасность:
+  * контракт сверяется с whitelist — на Tron массово рассылают фейковые "USDT";
+  * берётся только лог события Transfer, а не поля транзакции;
+  * результат исполнения проверяется по receipt.result == SUCCESS;
+  * адрес получателя сравнивается в канонической форме (защита от address poisoning).
+"""
+
+from __future__ import annotations
+
+import hashlib
+from dataclasses import dataclass
+
+import httpx
+
+from invora.chains.base import ChainError, TransferEvent, UnsupportedAddress
+
+# keccak256("Transfer(address,address,uint256)")
+TRC20_TRANSFER_TOPIC = "ddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
+TRON_ADDRESS_PREFIX = 0x41
+TRON_ADDRESS_BYTES = 21
+_B58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+_B58_INDEX = {char: index for index, char in enumerate(_B58_ALPHABET)}
+
+
+def b58encode(data: bytes) -> str:
+    number = int.from_bytes(data, "big")
+    encoded = ""
+    while number > 0:
+        number, remainder = divmod(number, 58)
+        encoded = _B58_ALPHABET[remainder] + encoded
+    padding = 0
+    for byte in data:
+        if byte == 0:
+            padding += 1
+        else:
+            break
+    return "1" * padding + encoded
+
+
+def b58decode(value: str) -> bytes:
+    number = 0
+    for char in value:
+        if char not in _B58_INDEX:
+            raise UnsupportedAddress(f"недопустимый символ base58: {char!r}")
+        number = number * 58 + _B58_INDEX[char]
+    body = number.to_bytes((number.bit_length() + 7) // 8, "big")
+    padding = 0
+    for char in value:
+        if char == "1":
+            padding += 1
+        else:
+            break
+    return b"\x00" * padding + body
+
+
+def _checksum(payload: bytes) -> bytes:
+    return hashlib.sha256(hashlib.sha256(payload).digest()).digest()[:4]
+
+
+def b58check_encode(payload: bytes) -> str:
+    return b58encode(payload + _checksum(payload))
+
+
+def b58check_decode(value: str) -> bytes:
+    raw = b58decode(value)
+    if len(raw) < 5:
+        raise UnsupportedAddress(f"слишком короткий base58check: {value!r}")
+    payload, checksum = raw[:-4], raw[-4:]
+    if _checksum(payload) != checksum:
+        raise UnsupportedAddress(f"неверная контрольная сумма адреса: {value!r}")
+    return payload
+
+
+def normalize_address(address: str) -> str:
+    """Привести адрес Tron к канонической форме (base58, `T...`).
+
+    Принимает оба ходовых формата: base58 (`T...`) и hex (`41...`).
+    Без этого половина платежей "не находится" — см. §3 архитектуры.
+    """
+    if not address or not isinstance(address, str):
+        raise UnsupportedAddress("пустой адрес")
+    candidate = address.strip()
+
+    if candidate.startswith("T") and len(candidate) == 34:
+        payload = b58check_decode(candidate)
+        if len(payload) != TRON_ADDRESS_BYTES or payload[0] != TRON_ADDRESS_PREFIX:
+            raise UnsupportedAddress(f"не похоже на адрес Tron: {address!r}")
+        return b58check_encode(payload)
+
+    hexed = candidate[2:] if candidate.lower().startswith("0x") else candidate
+    if len(hexed) == 42:
+        try:
+            payload = bytes.fromhex(hexed)
+        except ValueError as exc:
+            raise UnsupportedAddress(f"не hex-адрес: {address!r}") from exc
+        if payload[0] != TRON_ADDRESS_PREFIX:
+            raise UnsupportedAddress(
+                f"hex-адрес Tron должен начинаться с 41, получено {payload[0]:02x}"
+            )
+        return b58check_encode(payload)
+
+    raise UnsupportedAddress(f"нераспознанный формат адреса Tron: {address!r}")
+
+
+def address_from_topic(topic: str) -> str:
+    """Достать адрес Tron из 32-байтового topic лога.
+
+    В topic адрес лежит как 32 байта с выравниванием влево, значащие —
+    последние 20, к которым нужно вернуть префикс 0x41.
+    """
+    raw = bytes.fromhex(topic[2:] if topic.startswith("0x") else topic)
+    if len(raw) != 32:
+        raise UnsupportedAddress(f"topic должен быть 32 байта, получено {len(raw)}")
+    return b58check_encode(bytes([TRON_ADDRESS_PREFIX]) + raw[-20:])
+
+
+@dataclass(frozen=True, slots=True)
+class TronBlockScan:
+    """Результат разбора одного блока."""
+
+    block_number: int
+    transfers: list[TransferEvent]
+
+
+def decode_trc20_transfer(
+    log: dict,
+    *,
+    block_number: int,
+    tx_hash: str,
+    log_index: int,
+    block_hash: str | None = None,
+) -> TransferEvent | None:
+    """Разобрать один лог. Возвращает None, если это не Transfer.
+
+    Не бросает исключение на мусорных логах: в блоке их большинство, и падать
+    на первом же постороннем событии нельзя.
+    """
+    topics = log.get("topics") or []
+    if len(topics) < 3:
+        return None
+    if topics[0].lower().removeprefix("0x") != TRC20_TRANSFER_TOPIC:
+        return None
+    data = log.get("data") or "0x"
+    data = data[2:] if data.startswith("0x") else data
+    if not data:
+        return None
+    try:
+        amount_raw = int(data, 16)
+        from_address = address_from_topic(topics[1])
+        to_address = address_from_topic(topics[2])
+    except (ValueError, UnsupportedAddress):
+        return None
+    if amount_raw <= 0:
+        return None
+    contract = log.get("address") or ""
+    try:
+        contract = normalize_address(contract)
+    except UnsupportedAddress:
+        return None
+    return TransferEvent(
+        network="tron",
+        contract=contract,
+        from_address=from_address,
+        to_address=to_address,
+        amount_raw=amount_raw,
+        tx_hash=tx_hash,
+        log_index=log_index,
+        block_number=block_number,
+        block_hash=block_hash,
+    )
+
+
+def parse_block_transaction_infos(
+    infos: list[dict], *, block_number: int, block_hash: str | None = None
+) -> list[TransferEvent]:
+    """Разобрать ответ `gettransactioninfobyblocknum` в нормализованные переводы.
+
+    Транзакции с неуспешным исполнением пропускаются: упавшая транзакция
+    не должна закрывать инвойс.
+    """
+    events: list[TransferEvent] = []
+    for info in infos or []:
+        receipt = info.get("receipt") or {}
+        result = receipt.get("result")
+        if result is not None and str(result).upper() != "SUCCESS":
+            continue
+        tx_hash = info.get("id") or info.get("txID")
+        if not tx_hash:
+            continue
+        logs = info.get("log") or []
+        for log_index, log in enumerate(logs):
+            event = decode_trc20_transfer(
+                log,
+                block_number=block_number,
+                tx_hash=tx_hash,
+                log_index=log_index,
+                block_hash=block_hash,
+            )
+            if event is not None:
+                events.append(event)
+    return events
+
+
+class TronClient:
+    """Минимальный async-клиент Tron.
+
+    Провайдеры перебираются по кругу: у российского хостинга зарубежный RPC —
+    самая вероятная точка отказа (см. §8 архитектуры).
+    """
+
+    def __init__(
+        self,
+        rpc_urls: list[str],
+        *,
+        api_key: str = "",
+        timeout: float = 15.0,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
+        if not rpc_urls:
+            raise ChainError("не задано ни одного Tron RPC")
+        self._urls = list(rpc_urls)
+        self._api_key = api_key
+        self._timeout = timeout
+        self._transport = transport
+        self._preferred = 0
+
+    def _headers(self) -> dict[str, str]:
+        headers = {"Content-Type": "application/json"}
+        if self._api_key:
+            headers["TRON-PRO-API-KEY"] = self._api_key
+        return headers
+
+    async def _call(self, path: str, payload: dict) -> object:
+        last_error: Exception | None = None
+        for offset in range(len(self._urls)):
+            index = (self._preferred + offset) % len(self._urls)
+            url = self._urls[index].rstrip("/") + path
+            try:
+                async with httpx.AsyncClient(
+                    timeout=self._timeout, transport=self._transport
+                ) as client:
+                    response = await client.post(url, json=payload, headers=self._headers())
+                    response.raise_for_status()
+                self._preferred = index
+                return response.json()
+            except (httpx.HTTPError, ValueError) as exc:
+                last_error = exc
+                continue
+        raise ChainError(f"все Tron RPC недоступны: {last_error}") from last_error
+
+    async def latest_block(self) -> int:
+        data = await self._call("/wallet/getnowblock", {})
+        if not isinstance(data, dict):
+            raise ChainError("неожиданный ответ getnowblock")
+        block_header = (data.get("block_header") or {}).get("raw_data") or {}
+        number = block_header.get("number")
+        if number is None:
+            raise ChainError("в ответе getnowblock нет номера блока")
+        return int(number)
+
+    async def block_hash(self, block_number: int) -> str | None:
+        data = await self._call("/wallet/getblockbynum", {"num": block_number})
+        if not isinstance(data, dict):
+            return None
+        block_id = data.get("blockID")
+        return str(block_id) if block_id else None
+
+    async def transfers_in_block(self, block_number: int) -> list[TransferEvent]:
+        data = await self._call("/wallet/gettransactioninfobyblocknum", {"num": block_number})
+        if data is None:
+            return []
+        if not isinstance(data, list):
+            raise ChainError("неожиданный ответ gettransactioninfobyblocknum")
+        block_hash = None
+        if data:
+            block_hash = data[0].get("blockHash")
+        return parse_block_transaction_infos(
+            data, block_number=block_number, block_hash=block_hash
+        )
+
+    async def fetch_transfers(self, from_block: int, to_block: int) -> list[TransferEvent]:
+        events: list[TransferEvent] = []
+        for number in range(from_block, to_block + 1):
+            events.extend(await self.transfers_in_block(number))
+        return events

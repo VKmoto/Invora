@@ -1,0 +1,199 @@
+"""Создание инвойсов и переходы состояний.
+
+Здесь сходятся три инварианта:
+  * сумма на кошельке уникальна, пока инвойс активен (атрибуция платежа);
+  * повторный запрос с тем же Idempotency-Key не создаёт второй инвойс;
+  * гонка двух одновременных созданий не должна выдать одинаковую сумму.
+
+Последнее закрывается не блокировкой, а уникальным частичным индексом:
+при конфликте ловим IntegrityError и подбираем следующий свободный хвост.
+Так схема работает и на PostgreSQL, и на SQLite без ветвлений по диалекту.
+"""
+
+from __future__ import annotations
+
+import secrets
+from datetime import datetime, timedelta, timezone
+
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from invora.attribution.amount import AmountAttributionStrategy
+from invora.attribution.base import Allocation, AttributionError, AttributionStrategy
+from invora.core.money import Asset
+from invora.db.models import (
+    ACTIVE_INVOICE_STATUSES,
+    Invoice,
+    InvoiceEvent,
+    InvoiceStatus,
+    Merchant,
+    Wallet,
+    WalletMode,
+)
+
+#: Сколько раз переподбирать сумму при конфликте уникального индекса.
+MAX_ALLOCATION_ATTEMPTS = 8
+
+
+def strategy_for(wallet: Wallet) -> AttributionStrategy:
+    """Выбрать стратегию атрибуции по режиму кошелька."""
+    if wallet.mode is WalletMode.AMOUNT:
+        return AmountAttributionStrategy()
+    if wallet.mode is WalletMode.HD:
+        raise AttributionError(
+            "HD-деривация ещё не реализована. Переключите кошелёк в режим amount "
+            "или добавьте стратегию в invora/attribution."
+        )
+    raise AttributionError(f"неизвестный режим кошелька: {wallet.mode}")
+
+
+async def active_amounts(session: AsyncSession, wallet_id: int) -> set[int]:
+    """Суммы, занятые активными инвойсами на этом кошельке.
+
+    Именно этот набор делает хвост «занятым» и защищает от выдачи
+    одинаковой суммы двум инвойсам.
+    """
+    result = await session.execute(
+        select(Invoice.amount_raw).where(
+            Invoice.wallet_id == wallet_id,
+            Invoice.status.in_(ACTIVE_INVOICE_STATUSES),
+        )
+    )
+    return {row[0] for row in result.all()}
+
+
+async def find_by_idempotency_key(
+    session: AsyncSession, merchant_id: int, idempotency_key: str
+) -> Invoice | None:
+    result = await session.execute(
+        select(Invoice).where(
+            Invoice.merchant_id == merchant_id,
+            Invoice.idempotency_key == idempotency_key,
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def transition(
+    session: AsyncSession,
+    invoice: Invoice,
+    to_status: InvoiceStatus,
+    reason: str | None = None,
+) -> Invoice:
+    """Сменить статус инвойса и записать переход в аудит.
+
+    Без журнала переходов разбор инцидента «почему инвойс не закрылся»
+    превращается в гадание.
+    """
+    from_status = invoice.status
+    if from_status == to_status:
+        return invoice
+    invoice.status = to_status
+    session.add(
+        InvoiceEvent(
+            invoice_id=invoice.id,
+            from_status=from_status.value if hasattr(from_status, "value") else str(from_status),
+            to_status=to_status.value,
+            reason=reason,
+        )
+    )
+    return invoice
+
+
+async def create_invoice(
+    session: AsyncSession,
+    *,
+    merchant: Merchant,
+    wallet: Wallet,
+    asset: Asset,
+    amount_base_raw: int,
+    confirmations_required: int,
+    ttl_seconds: int,
+    tolerance_bps: int,
+    currency_fiat: str | None = None,
+    amount_fiat: int | None = None,
+    idempotency_key: str | None = None,
+    now: datetime | None = None,
+) -> tuple[Invoice, Allocation, bool]:
+    """Создать инвойс.
+
+    Возвращает (инвойс, выделение, created). `created=False` означает, что
+    сработала идемпотентность и вернулся ранее созданный инвойс.
+    """
+    if idempotency_key:
+        existing = await find_by_idempotency_key(session, merchant.id, idempotency_key)
+        if existing is not None:
+            return (
+                existing,
+                Allocation(
+                    address=wallet.address,
+                    amount_raw=existing.amount_raw,
+                    amount_base_raw=existing.amount_base_raw,
+                    tail=existing.tail,
+                    mode=wallet.mode,
+                ),
+                False,
+            )
+
+    strategy = strategy_for(wallet)
+    current = now or datetime.now(timezone.utc)
+    last_error: Exception | None = None
+
+    for _ in range(MAX_ALLOCATION_ATTEMPTS):
+        taken = await active_amounts(session, wallet.id)
+        # Ключ случайный, а не производный от мерчанта: соседние инвойсы не должны
+        # получать последовательные хвосты 1, 2, 3 — плательщики их путают.
+        allocation = strategy.allocate(
+            wallet_address=wallet.address,
+            base_raw=amount_base_raw,
+            decimals=asset.decimals,
+            taken_raw=taken,
+            key=secrets.token_urlsafe(12),
+        )
+        invoice = Invoice(
+            merchant_id=merchant.id,
+            wallet_id=wallet.id,
+            network=asset.network,
+            asset=asset.symbol,
+            contract=asset.contract,
+            decimals=asset.decimals,
+            amount_raw=allocation.amount_raw,
+            amount_base_raw=allocation.amount_base_raw,
+            tail=allocation.tail,
+            currency_fiat=currency_fiat,
+            amount_fiat=amount_fiat,
+            status=InvoiceStatus.PENDING,
+            tolerance_bps=tolerance_bps,
+            confirmations_required=confirmations_required,
+            received_raw=0,
+            overpaid_raw=0,
+            idempotency_key=idempotency_key,
+            expires_at=current + timedelta(seconds=ttl_seconds),
+        )
+        try:
+            # SAVEPOINT: конфликт уникального индекса не должен убивать
+            # внешнюю транзакцию и всю работу воркера.
+            async with session.begin_nested():
+                session.add(invoice)
+                await session.flush()
+        except IntegrityError as exc:
+            last_error = exc
+            continue
+        await session.flush()
+        session.add(
+            InvoiceEvent(
+                invoice_id=invoice.id,
+                from_status=None,
+                to_status=InvoiceStatus.PENDING.value,
+                reason="создан",
+            )
+        )
+        await session.flush()
+        return invoice, allocation, True
+
+    raise AttributionError(
+        "не удалось подобрать свободную сумму за "
+        f"{MAX_ALLOCATION_ATTEMPTS} попыток: слишком много одновременных инвойсов "
+        "на одном кошельке"
+    ) from last_error

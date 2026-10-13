@@ -1,0 +1,202 @@
+"""Сопоставление входящего перевода с инвойсом.
+
+Порядок решений (от строгого к мягкому):
+  1. контракт не из whitelist  → отклоняем: на Tron полно фейковых «USDT»;
+  2. получатель не наш адрес    → отклоняем (address poisoning);
+  3. такой лог уже обработан    → дубликат, выходим (идемпотентность);
+  4. точное совпадение суммы    → привязываем (основной путь);
+  5. ровно один активный инвойс → привязываем любую сумму: неоднозначности нет,
+     а недоплата должна стать `partial`, а не потеряться;
+  6. иначе                      → в очередь несопоставленных, не теряем.
+
+Шаг 6 обязателен: плательщик может округлить сумму, и такой платёж нельзя
+ни зачислить наугад, ни выбросить.
+"""
+
+from __future__ import annotations
+
+import enum
+from dataclasses import dataclass
+from datetime import datetime, timezone
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from invora.core.money import classify_payment, covers_invoice
+from invora.db.models import (
+    ACTIVE_INVOICE_STATUSES,
+    Invoice,
+    InvoiceStatus,
+    Transaction,
+    TransactionStatus,
+    UnmatchedTransfer,
+    Wallet,
+)
+from invora.services.invoices import transition
+
+
+class MatchKind(str, enum.Enum):
+    MATCHED = "matched"
+    UNMATCHED = "unmatched"
+    DUPLICATE = "duplicate"
+    REJECTED = "rejected"
+
+
+@dataclass(frozen=True, slots=True)
+class MatchOutcome:
+    kind: MatchKind
+    invoice_id: int | None = None
+    reason: str = ""
+
+    @property
+    def handled(self) -> bool:
+        return self.kind is not MatchKind.UNMATCHED
+
+
+async def _already_recorded(session: AsyncSession, tx_hash: str, log_index: int) -> bool:
+    result = await session.execute(
+        select(Transaction.id).where(
+            Transaction.tx_hash == tx_hash, Transaction.log_index == log_index
+        )
+    )
+    return result.first() is not None
+
+
+async def _active_invoices(session: AsyncSession, wallet_id: int) -> list[Invoice]:
+    result = await session.execute(
+        select(Invoice).where(
+            Invoice.wallet_id == wallet_id,
+            Invoice.status.in_(ACTIVE_INVOICE_STATUSES),
+        )
+    )
+    return list(result.scalars().all())
+
+
+async def _apply_amounts(session: AsyncSession, invoice: Invoice) -> str:
+    """Пересчитать состояние инвойса по накопленной сумме.
+
+    Статус `paid` здесь не выставляется: до подтверждений платёж может
+    откатиться из-за реорга. За это отвечает confirmer.
+    Переходы идут через `transition`, чтобы каждый попал в журнал.
+    """
+    kind = classify_payment(invoice.received_raw, invoice.amount_raw, invoice.tolerance_bps)
+    if kind == "partial":
+        await transition(
+            session, invoice, InvoiceStatus.PARTIAL, reason="получена часть суммы"
+        )
+    elif kind in ("paid", "overpaid"):
+        invoice.overpaid_raw = max(0, invoice.received_raw - invoice.amount_raw)
+        await transition(
+            session,
+            invoice,
+            InvoiceStatus.CONFIRMING,
+            reason=f"сумма получена ({kind}), ожидаем подтверждений",
+        )
+    return kind
+
+
+async def record_transfer(
+    session: AsyncSession,
+    *,
+    wallet: Wallet,
+    event,
+    expected_contract: str,
+    now: datetime | None = None,
+) -> MatchOutcome:
+    """Обработать один нормализованный перевод."""
+    current = now or datetime.now(timezone.utc)
+
+    # 1. Whitelist контракта.
+    if expected_contract and event.contract.lower() != expected_contract.lower():
+        return MatchOutcome(
+            kind=MatchKind.REJECTED,
+            reason=f"контракт {event.contract} не соответствует ожидаемому {expected_contract}",
+        )
+
+    # Получатель должен быть именно нашим адресом в канонической форме.
+    if event.to_address != wallet.address_norm:
+        return MatchOutcome(
+            kind=MatchKind.REJECTED,
+            reason=f"получатель {event.to_address} не совпадает с кошельком {wallet.address_norm}",
+        )
+
+    # 2. Идемпотентность.
+    if await _already_recorded(session, event.tx_hash, event.log_index):
+        return MatchOutcome(kind=MatchKind.DUPLICATE, reason="лог уже обработан")
+
+    invoices = await _active_invoices(session, wallet.id)
+
+    # 3. Точное совпадение уникальной суммы.
+    matched = next((inv for inv in invoices if inv.amount_raw == event.amount_raw), None)
+    reason = "точное совпадение уникальной суммы"
+
+    # 5. Мягкий путь: если активный инвойс ровно один, неоднозначности нет.
+    # Привязываем любую положительную сумму, чтобы недоплата стала `partial`,
+    # а не осела в несопоставленных. Разбор — в docstring модуля.
+    if matched is None and len(invoices) == 1:
+        matched = invoices[0]
+        reason = "единственный активный инвойс — привязка без точного совпадения суммы"
+
+    if matched is None:
+        # 6. Не теряем платёж: он попадёт в очередь ручной привязки.
+        session.add(
+            UnmatchedTransfer(
+                wallet_id=wallet.id,
+                network=event.network,
+                tx_hash=event.tx_hash,
+                log_index=event.log_index,
+                block_number=event.block_number,
+                from_address=event.from_address,
+                to_address=event.to_address,
+                contract=event.contract,
+                amount_raw=event.amount_raw,
+            )
+        )
+        await session.flush()
+        return MatchOutcome(
+            kind=MatchKind.UNMATCHED,
+            reason=f"нет активного инвойса на сумму {event.amount_raw}",
+        )
+
+    session.add(
+        Transaction(
+            invoice_id=matched.id,
+            wallet_id=wallet.id,
+            network=event.network,
+            tx_hash=event.tx_hash,
+            log_index=event.log_index,
+            block_number=event.block_number,
+            block_hash=event.block_hash,
+            from_address=event.from_address,
+            to_address=event.to_address,
+            contract=event.contract,
+            amount_raw=event.amount_raw,
+            confirmations=0,
+            status=TransactionStatus.DETECTED,
+        )
+    )
+    matched.received_raw += event.amount_raw
+    kind = await _apply_amounts(session, matched)
+    await session.flush()
+    return MatchOutcome(kind=MatchKind.MATCHED, invoice_id=matched.id, reason=f"{reason} ({kind})")
+
+
+async def promote_confirmed(
+    session: AsyncSession, *, invoice: Invoice, confirmations: int, now: datetime | None = None
+) -> bool:
+    """Перевести инвойс в `paid`, если набрано достаточно подтверждений."""
+    if invoice.status is InvoiceStatus.PAID:
+        return False
+    if confirmations < invoice.confirmations_required:
+        return False
+    if not covers_invoice(invoice.received_raw, invoice.amount_raw, invoice.tolerance_bps):
+        return False
+    await transition(
+        session,
+        invoice,
+        InvoiceStatus.PAID,
+        reason=f"подтверждений {confirmations} из {invoice.confirmations_required}",
+    )
+    invoice.paid_at = now or datetime.now(timezone.utc)
+    await session.flush()
+    return True

@@ -1,0 +1,111 @@
+"""Конфигурация Invora. Все параметры читаются из окружения с префиксом INVORA_."""
+
+from __future__ import annotations
+
+from functools import lru_cache
+from typing import Annotated, Literal
+
+from pydantic import Field, field_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+TronNetwork = Literal["mainnet", "nile"]
+
+# Канонические контракты. Проверить перед продом — см. docs/ARCHITECTURE.md §12.
+TRON_USDT_MAINNET = "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t"
+
+# У Tron "solid" = 19 блоков (~57 секунд при 3 с на блок).
+# 3-5 блоков из исходного плана недостаточно.
+TRON_CONFIRMATIONS_DEFAULT = 19
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_prefix="INVORA_",
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+        case_sensitive=False,
+    )
+
+    env: Literal["local", "staging", "production"] = "local"
+    debug: bool = False
+    log_level: str = "INFO"
+
+    database_url: str = "sqlite+aiosqlite:///./.dev/invora.db"
+    secret_key: str = ""
+
+    telegram_bot_token: str = ""
+    admin_telegram_ids: Annotated[list[int], NoDecode] = Field(default_factory=list)
+
+    public_base_url: str = "http://127.0.0.1:8000"
+
+    tron_network: TronNetwork = "mainnet"
+    tron_rpc_urls: Annotated[list[str], NoDecode] = Field(
+        default_factory=lambda: ["https://api.trongrid.io"]
+    )
+    trongrid_api_key: str = ""
+    tron_usdt_contract: str = TRON_USDT_MAINNET
+    tron_confirmations: int = TRON_CONFIRMATIONS_DEFAULT
+
+    default_tolerance_bps: int = 100
+    invoice_ttl_seconds: int = 1800
+
+    webhook_timeout_seconds: float = 5.0
+    webhook_max_attempts: int = 3
+    webhook_response_max_bytes: int = 65536
+
+    @field_validator("admin_telegram_ids", mode="before")
+    @classmethod
+    def _split_admin_ids(cls, value: object) -> object:
+        """Пустая строка, "" и "1,2,3" — всё должно работать без JSON."""
+        if value is None or value == "":
+            return []
+        if isinstance(value, str):
+            return [int(part) for part in value.replace(" ", "").split(",") if part]
+        return value
+
+    @field_validator("tron_rpc_urls", mode="before")
+    @classmethod
+    def _split_rpc_urls(cls, value: object) -> object:
+        if value is None or value == "":
+            return ["https://api.trongrid.io"]
+        if isinstance(value, str):
+            return [part.strip() for part in value.split(",") if part.strip()]
+        return value
+
+    @field_validator("database_url", mode="before")
+    @classmethod
+    def _normalize_db_url(cls, value: object) -> object:
+        """Amvera и прочие PaaS отдают DSN без указания асинхронного драйвера."""
+        if isinstance(value, str):
+            if value.startswith("postgres://"):
+                return value.replace("postgres://", "postgresql+asyncpg://", 1)
+            if value.startswith("postgresql://"):
+                return value.replace("postgresql://", "postgresql+asyncpg://", 1)
+        return value
+
+    @property
+    def is_production(self) -> bool:
+        return self.env == "production"
+
+    @property
+    def is_sqlite(self) -> bool:
+        return self.database_url.startswith("sqlite")
+
+    @property
+    def tron_primary_rpc(self) -> str:
+        return self.tron_rpc_urls[0]
+
+    @property
+    def usdt_contract(self) -> str:
+        """Контракт USDT для текущей сети.
+
+        На тестовой сети Tron настоящего USDT нет, поэтому контракт обязателен
+        к подстановке — иначе тесты будут искать несуществующий токен.
+        """
+        return self.tron_usdt_contract
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    return Settings()

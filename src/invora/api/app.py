@@ -1,0 +1,120 @@
+"""Точка входа REST API.
+
+Документация OpenAPI отдаётся самим приложением (`/docs`, `/redoc`,
+`/openapi.json`) — отдельный сайт документации не нужен, что важно для
+машины с 8 ГБ свободного диска.
+
+Лендинг планируется раздавать статикой из этого же приложения: один деплой
+вместо двух, и Node.js на машине разработки не требуется.
+"""
+
+from __future__ import annotations
+
+import os
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+
+from invora.core.config import get_settings
+from invora.db.session import build_engine, build_session_factory, init_models
+
+VERSION = "0.1.0"
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    settings = get_settings()
+    engine = build_engine(settings.database_url)
+    app.state.settings = settings
+    app.state.engine = engine
+    app.state.session_factory = build_session_factory(engine)
+
+    if settings.is_sqlite:
+        # Локальная разработка: схему удобно иметь сразу, без прогона миграций.
+        # В проде так делать нельзя — там только Alembic.
+        await init_models(engine)
+
+    try:
+        yield
+    finally:
+        await engine.dispose()
+
+
+def create_app() -> FastAPI:
+    from invora.api.routes import invoices
+
+    app = FastAPI(
+        title="Invora API",
+        version=VERSION,
+        summary="Некастодиальный криптоплатёжный шлюз для Telegram-ботов",
+        description=(
+            "Создавайте инвойсы и получайте подписанные вебхуки о подтверждённых "
+            "платежах. Invora не хранит приватные ключи и не принимает средства: "
+            "платежи идут напрямую в кошелёк мерчанта."
+        ),
+        lifespan=lifespan,
+    )
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_handler(_request: Request, exc: RequestValidationError) -> JSONResponse:
+        """Единый формат ошибки: код + человекочитаемое сообщение."""
+        return JSONResponse(
+            status_code=422,
+            content={
+                "detail": {
+                    "code": "validation_error",
+                    "message": "запрос не прошёл валидацию",
+                    "errors": [
+                        {"field": ".".join(str(p) for p in err.get("loc", [])),
+                         "message": err.get("msg", "")}
+                        for err in exc.errors()
+                    ],
+                }
+            },
+        )
+
+    @app.get("/healthz", tags=["service"], summary="Процесс жив")
+    async def healthz() -> dict[str, str]:
+        return {"status": "ok"}
+
+    @app.get("/readyz", tags=["service"], summary="Готов принимать трафик")
+    async def readyz(request: Request) -> JSONResponse:
+        """Проверяет и БД, не только факт запуска процесса."""
+        from sqlalchemy import text
+
+        try:
+            async with request.app.state.session_factory() as session:
+                await session.execute(text("SELECT 1"))
+        except Exception as exc:  # noqa: BLE001 — наружу нужен факт, а не трасса
+            return JSONResponse(
+                status_code=503, content={"status": "degraded", "database": str(exc)}
+            )
+        return JSONResponse(status_code=200, content={"status": "ready", "database": "ok"})
+
+    app.include_router(invoices.router)
+    return app
+
+
+app = create_app()
+
+
+def main() -> None:
+    """Запуск сервера. На хостинге слушаем 0.0.0.0 и порт из окружения."""
+    import uvicorn
+
+    settings = get_settings()
+    host = "0.0.0.0" if settings.is_production else "127.0.0.1"  # noqa: S104
+    port = int(os.environ.get("PORT", "8000"))
+    uvicorn.run(
+        "invora.api.app:app",
+        host=host,
+        port=port,
+        log_level=settings.log_level.lower(),
+        reload=False,
+    )
+
+
+if __name__ == "__main__":
+    main()

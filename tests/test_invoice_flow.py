@@ -1,0 +1,321 @@
+"""Интеграционный тест потока: создание инвойса → сопоставление → подтверждение.
+
+Проверяет связку БД + атрибуция + матчер на настоящей схеме (SQLite), включая
+частичный уникальный индекс, который и обеспечивает уникальность суммы.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from decimal import Decimal
+
+from sqlalchemy import func, select
+
+from invora.core.money import to_raw
+from invora.db.models import Invoice, InvoiceStatus, Transaction, UnmatchedTransfer
+from invora.services.invoices import create_invoice
+from invora.services.matching import MatchKind, promote_confirmed, record_transfer
+
+
+async def make_invoice(session, merchant, wallet, usdt, amount: str = "10", **kwargs):
+    return await create_invoice(
+        session,
+        merchant=merchant,
+        wallet=wallet,
+        asset=usdt,
+        amount_base_raw=to_raw(Decimal(amount), usdt.decimals),
+        confirmations_required=kwargs.pop("confirmations_required", 19),
+        ttl_seconds=kwargs.pop("ttl_seconds", 1800),
+        tolerance_bps=kwargs.pop("tolerance_bps", 100),
+        **kwargs,
+    )
+
+
+class TestCreation:
+    async def test_amount_has_unique_tail(self, session, merchant, wallet, usdt) -> None:
+        invoice, allocation, created = await make_invoice(session, merchant, wallet, usdt)
+        assert created is True
+        assert invoice.status is InvoiceStatus.PENDING
+        assert 1 <= invoice.tail <= 9999
+        assert invoice.amount_raw == invoice.amount_base_raw + invoice.tail
+        assert allocation.amount_raw == invoice.amount_raw
+        assert invoice.expires_at > datetime.now(timezone.utc)
+
+    async def test_two_invoices_get_different_amounts(
+        self, session, merchant, wallet, usdt
+    ) -> None:
+        first, _, _ = await make_invoice(session, merchant, wallet, usdt)
+        second, _, _ = await make_invoice(session, merchant, wallet, usdt)
+        # Уникальность суммы — это и есть механизм атрибуции.
+        assert first.amount_raw != second.amount_raw
+        assert first.public_id != second.public_id
+
+    async def test_idempotency_key_returns_same_invoice(
+        self, session, merchant, wallet, usdt
+    ) -> None:
+        first, _, created_first = await make_invoice(
+            session, merchant, wallet, usdt, idempotency_key="key-1"
+        )
+        second, _, created_second = await make_invoice(
+            session, merchant, wallet, usdt, idempotency_key="key-1"
+        )
+        assert created_first is True
+        assert created_second is False
+        assert first.id == second.id
+
+    async def test_many_invoices_are_all_distinct(
+        self, session, merchant, wallet, usdt
+    ) -> None:
+        amounts = set()
+        for _ in range(25):
+            invoice, _, _ = await make_invoice(session, merchant, wallet, usdt)
+            amounts.add(invoice.amount_raw)
+        assert len(amounts) == 25
+
+
+class TestMatching:
+    async def test_exact_transfer_moves_to_confirming(
+        self, session, merchant, wallet, usdt, make_transfer
+    ) -> None:
+        invoice, _, _ = await make_invoice(session, merchant, wallet, usdt)
+        event = make_transfer(invoice.amount_raw)
+
+        outcome = await record_transfer(
+            session, wallet=wallet, event=event, expected_contract=usdt.contract
+        )
+
+        assert outcome.kind is MatchKind.MATCHED
+        assert outcome.invoice_id == invoice.id
+        assert invoice.received_raw == invoice.amount_raw
+        # `paid` ещё НЕ выставляется: до подтверждений платёж может откатиться.
+        assert invoice.status is InvoiceStatus.CONFIRMING
+
+    async def test_transaction_row_is_written(
+        self, session, merchant, wallet, usdt, make_transfer
+    ) -> None:
+        invoice, _, _ = await make_invoice(session, merchant, wallet, usdt)
+        await record_transfer(
+            session,
+            wallet=wallet,
+            event=make_transfer(invoice.amount_raw, tx_hash="ab" * 32, log_index=7),
+            expected_contract=usdt.contract,
+        )
+        stored = (await session.execute(select(Transaction))).scalars().one()
+        assert stored.tx_hash == "ab" * 32
+        assert stored.log_index == 7
+        assert stored.amount_raw == invoice.amount_raw
+
+    async def test_duplicate_log_is_ignored(
+        self, session, merchant, wallet, usdt, make_transfer
+    ) -> None:
+        invoice, _, _ = await make_invoice(session, merchant, wallet, usdt)
+        event = make_transfer(invoice.amount_raw, tx_hash="cd" * 32, log_index=1)
+        await record_transfer(
+            session, wallet=wallet, event=event, expected_contract=usdt.contract
+        )
+        received_after_first = invoice.received_raw
+
+        outcome = await record_transfer(
+            session, wallet=wallet, event=event, expected_contract=usdt.contract
+        )
+
+        assert outcome.kind is MatchKind.DUPLICATE
+        # Повторный лог не должен удвоить зачисление.
+        assert invoice.received_raw == received_after_first
+
+    async def test_foreign_contract_is_rejected(
+        self, session, merchant, wallet, usdt, make_transfer
+    ) -> None:
+        # Фейковый «USDT» с похожего контракта не должен закрывать инвойс.
+        invoice, _, _ = await make_invoice(session, merchant, wallet, usdt)
+        outcome = await record_transfer(
+            session,
+            wallet=wallet,
+            event=make_transfer(invoice.amount_raw, contract="TXFBqBbqJommqZf7BV8NNYzePh97UmJodJ"),
+            expected_contract=usdt.contract,
+        )
+        assert outcome.kind is MatchKind.REJECTED
+        assert invoice.received_raw == 0
+
+    async def test_wrong_recipient_is_rejected(
+        self, session, merchant, wallet, usdt, make_transfer
+    ) -> None:
+        invoice, _, _ = await make_invoice(session, merchant, wallet, usdt)
+        outcome = await record_transfer(
+            session,
+            wallet=wallet,
+            event=make_transfer(invoice.amount_raw, to_address="TXFBqBbqJommqZf7BV8NNYzePh97UmJodJ"),
+            expected_contract=usdt.contract,
+        )
+        assert outcome.kind is MatchKind.REJECTED
+        assert "получатель" in outcome.reason
+
+    async def test_rounded_amount_matches_single_invoice(
+        self, session, merchant, wallet, usdt, make_transfer
+    ) -> None:
+        # Плательщик отправил круглую сумму без хвоста — привязываем, не теряем.
+        invoice, _, _ = await make_invoice(session, merchant, wallet, usdt)
+        outcome = await record_transfer(
+            session,
+            wallet=wallet,
+            event=make_transfer(invoice.amount_base_raw),
+            expected_contract=usdt.contract,
+        )
+        assert outcome.kind is MatchKind.MATCHED
+        assert invoice.status is InvoiceStatus.CONFIRMING
+
+    async def test_partial_payment_sets_partial_status(
+        self, session, merchant, wallet, usdt, make_transfer
+    ) -> None:
+        invoice, _, _ = await make_invoice(session, merchant, wallet, usdt)
+        half = invoice.amount_raw // 2
+        outcome = await record_transfer(
+            session, wallet=wallet, event=make_transfer(half), expected_contract=usdt.contract
+        )
+        assert outcome.kind is MatchKind.MATCHED
+        assert invoice.status is InvoiceStatus.PARTIAL
+        assert invoice.received_raw == half
+
+    async def test_ambiguous_amount_goes_to_unmatched(
+        self, session, merchant, wallet, usdt, make_transfer
+    ) -> None:
+        # Два активных инвойса и сумма без хвоста: угадывать нельзя.
+        first, _, _ = await make_invoice(session, merchant, wallet, usdt)
+        second, _, _ = await make_invoice(session, merchant, wallet, usdt)
+        round_amount = first.amount_base_raw
+        assert round_amount != first.amount_raw
+        assert round_amount != second.amount_raw
+
+        outcome = await record_transfer(
+            session,
+            wallet=wallet,
+            event=make_transfer(round_amount),
+            expected_contract=usdt.contract,
+        )
+
+        assert outcome.kind is MatchKind.UNMATCHED
+        assert first.received_raw == 0
+        assert second.received_raw == 0
+        count = await session.scalar(select(func.count(UnmatchedTransfer.id)))
+        assert count == 1
+
+    async def test_overpayment_is_recorded(
+        self, session, merchant, wallet, usdt, make_transfer
+    ) -> None:
+        invoice, _, _ = await make_invoice(session, merchant, wallet, usdt)
+        extra = 500_000  # +0.5 USDT
+        await record_transfer(
+            session,
+            wallet=wallet,
+            event=make_transfer(invoice.amount_raw + extra),
+            expected_contract=usdt.contract,
+        )
+        assert invoice.overpaid_raw == extra
+        assert invoice.status is InvoiceStatus.CONFIRMING
+
+
+class TestConfirmation:
+    async def test_promotes_only_after_enough_confirmations(
+        self, session, merchant, wallet, usdt, make_transfer
+    ) -> None:
+        invoice, _, _ = await make_invoice(session, merchant, wallet, usdt)
+        await record_transfer(
+            session,
+            wallet=wallet,
+            event=make_transfer(invoice.amount_raw),
+            expected_contract=usdt.contract,
+        )
+
+        assert await promote_confirmed(session, invoice=invoice, confirmations=5) is False
+        assert invoice.status is InvoiceStatus.CONFIRMING
+        assert invoice.paid_at is None
+
+        assert await promote_confirmed(session, invoice=invoice, confirmations=19) is True
+        assert invoice.status is InvoiceStatus.PAID
+        assert invoice.paid_at is not None
+
+    async def test_underpaid_invoice_is_not_promoted(
+        self, session, merchant, wallet, usdt, make_transfer
+    ) -> None:
+        invoice, _, _ = await make_invoice(session, merchant, wallet, usdt)
+        await record_transfer(
+            session,
+            wallet=wallet,
+            event=make_transfer(invoice.amount_raw // 2),
+            expected_contract=usdt.contract,
+        )
+        assert await promote_confirmed(session, invoice=invoice, confirmations=100) is False
+        assert invoice.status is InvoiceStatus.PARTIAL
+
+    async def test_promotion_is_idempotent(
+        self, session, merchant, wallet, usdt, make_transfer
+    ) -> None:
+        invoice, _, _ = await make_invoice(session, merchant, wallet, usdt)
+        await record_transfer(
+            session,
+            wallet=wallet,
+            event=make_transfer(invoice.amount_raw),
+            expected_contract=usdt.contract,
+        )
+        assert await promote_confirmed(session, invoice=invoice, confirmations=19) is True
+        assert await promote_confirmed(session, invoice=invoice, confirmations=50) is False
+
+    async def test_status_history_is_recorded(
+        self, session, merchant, wallet, usdt, make_transfer
+    ) -> None:
+        from invora.db.models import InvoiceEvent
+
+        invoice, _, _ = await make_invoice(session, merchant, wallet, usdt)
+        await record_transfer(
+            session,
+            wallet=wallet,
+            event=make_transfer(invoice.amount_raw),
+            expected_contract=usdt.contract,
+        )
+        await promote_confirmed(session, invoice=invoice, confirmations=19)
+
+        events = (
+            (await session.execute(select(InvoiceEvent).order_by(InvoiceEvent.id)))
+            .scalars()
+            .all()
+        )
+        transitions = [(event.from_status, event.to_status) for event in events]
+        assert (None, "pending") in transitions
+        # Каждый переход обязан попадать в журнал, включая первый перевод.
+        assert ("pending", "confirming") in transitions
+        assert ("confirming", "paid") in transitions
+
+
+class TestSchemaConstraints:
+    async def test_active_amount_is_unique_per_wallet(
+        self, session, merchant, wallet, usdt
+    ) -> None:
+        """Частичный уникальный индекс должен реально существовать в SQLite.
+
+        Если он не создан, атрибуция по уникальной сумме перестаёт работать
+        молча — а это худший вид отказа.
+        """
+        from sqlalchemy.exc import IntegrityError
+
+        first, _, _ = await make_invoice(session, merchant, wallet, usdt)
+        duplicate = Invoice(
+            merchant_id=merchant.id,
+            wallet_id=wallet.id,
+            network="tron",
+            asset="USDT",
+            contract=usdt.contract,
+            decimals=usdt.decimals,
+            amount_raw=first.amount_raw,  # та же сумма на том же кошельке
+            amount_base_raw=first.amount_base_raw,
+            tail=first.tail,
+            status=InvoiceStatus.PENDING,
+            tolerance_bps=100,
+            confirmations_required=19,
+            expires_at=first.expires_at,
+        )
+        session.add(duplicate)
+        try:
+            await session.flush()
+        except IntegrityError:
+            return
+        raise AssertionError("частичный уникальный индекс не сработал")

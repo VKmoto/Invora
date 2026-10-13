@@ -1,0 +1,193 @@
+"""Маршруты работы с инвойсами."""
+
+from __future__ import annotations
+
+from typing import Annotated
+
+from fastapi import APIRouter, Header, HTTPException, Query, Request, status
+from sqlalchemy import func, select
+
+from invora.api.deps import MerchantDep, SessionDep
+from invora.api.schemas import InvoiceCreateRequest, InvoiceListResponse, InvoiceResponse
+from invora.attribution.base import AttributionError
+from invora.core.assets import UnknownAsset, get_asset, is_verified
+from invora.core.money import MoneyError, to_raw
+from invora.db.models import Invoice, Merchant, Wallet
+from invora.services.invoices import create_invoice
+
+router = APIRouter(prefix="/v1/invoices", tags=["invoices"])
+
+TRON_DEFAULT_CONFIRMATIONS = 19
+
+
+async def _resolve_wallet(session, merchant: Merchant, network: str, symbol: str) -> Wallet:
+    result = await session.execute(
+        select(Wallet)
+        .where(
+            Wallet.merchant_id == merchant.id,
+            Wallet.network == network,
+            Wallet.asset == symbol,
+            Wallet.is_active.is_(True),
+        )
+        .order_by(Wallet.id)
+        .limit(1)
+    )
+    wallet = result.scalars().first()
+    if wallet is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={
+                "code": "wallet_not_found",
+                "message": (
+                    f"у мерчанта нет активного кошелька для {network}:{symbol}. "
+                    "Добавьте кошелёк в боте."
+                ),
+            },
+        )
+    return wallet
+
+
+@router.post("", status_code=status.HTTP_201_CREATED, response_model=InvoiceResponse)
+async def create_invoice_endpoint(
+    payload: InvoiceCreateRequest,
+    request: Request,
+    session: SessionDep,
+    merchant: MerchantDep,
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+) -> InvoiceResponse:
+    """Создать инвойс.
+
+    Сумма в ответе содержит уникальный хвост — платить нужно ровно её,
+    иначе платёж не будет сопоставлен автоматически.
+    """
+    settings = request.app.state.settings
+
+    try:
+        asset = get_asset(payload.network, payload.asset)
+    except UnknownAsset as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={"code": "unknown_asset", "message": str(exc)},
+        ) from exc
+
+    if not is_verified(asset):
+        # Непроверенный контракт = риск принять фейковый токен за настоящий.
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={
+                "code": "asset_not_verified",
+                "message": f"актив {asset.key} ещё не проверен и не может использоваться",
+            },
+        )
+
+    if payload.currency_fiat and payload.amount_fiat is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={
+                "code": "fx_not_supported",
+                "message": "конвертация фиата в крипту ещё не реализована: "
+                "передайте amount в единицах актива",
+            },
+        )
+
+    wallet = await _resolve_wallet(session, merchant, asset.network, asset.symbol)
+
+    try:
+        base_raw = to_raw(payload.amount, asset.decimals)
+    except MoneyError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={"code": "invalid_amount", "message": str(exc)},
+        ) from exc
+
+    if base_raw <= 0:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={
+                "code": "amount_too_small",
+                "message": f"сумма меньше минимальной единицы {asset.symbol} "
+                f"({asset.decimals} знаков после запятой)",
+            },
+        )
+
+    confirmations = (
+        settings.tron_confirmations
+        if asset.network == "tron"
+        else TRON_DEFAULT_CONFIRMATIONS
+    )
+
+    try:
+        invoice, _, _created = await create_invoice(
+            session,
+            merchant=merchant,
+            wallet=wallet,
+            asset=asset,
+            amount_base_raw=base_raw,
+            confirmations_required=confirmations,
+            ttl_seconds=payload.ttl_seconds or settings.invoice_ttl_seconds,
+            tolerance_bps=(
+                payload.tolerance_bps
+                if payload.tolerance_bps is not None
+                else settings.default_tolerance_bps
+            ),
+            currency_fiat=payload.currency_fiat,
+            amount_fiat=(
+                to_raw(payload.amount_fiat, 2) if payload.amount_fiat is not None else None
+            ),
+            idempotency_key=idempotency_key,
+        )
+    except AttributionError as exc:
+        # Ёмкость уникальных сумм исчерпана — это временная нехватка ресурса,
+        # а не ошибка клиента.
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={"code": "allocation_exhausted", "message": str(exc)},
+        ) from exc
+
+    return InvoiceResponse.from_invoice(invoice, wallet.address)
+
+
+@router.get("/{public_id}", response_model=InvoiceResponse)
+async def get_invoice_endpoint(
+    public_id: str, session: SessionDep, merchant: MerchantDep
+) -> InvoiceResponse:
+    result = await session.execute(
+        select(Invoice, Wallet.address)
+        .join(Wallet, Wallet.id == Invoice.wallet_id)
+        .where(Invoice.public_id == public_id, Invoice.merchant_id == merchant.id)
+    )
+    row = result.first()
+    if row is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"code": "invoice_not_found", "message": "инвойс не найден"},
+        )
+    invoice, address = row
+    return InvoiceResponse.from_invoice(invoice, address)
+
+
+@router.get("", response_model=InvoiceListResponse)
+async def list_invoices_endpoint(
+    session: SessionDep,
+    merchant: MerchantDep,
+    limit: Annotated[int, Query(ge=1, le=100)] = 20,
+    offset: Annotated[int, Query(ge=0)] = 0,
+    invoice_status: Annotated[str | None, Query(alias="status")] = None,
+) -> InvoiceListResponse:
+    conditions = [Invoice.merchant_id == merchant.id]
+    if invoice_status:
+        conditions.append(Invoice.status == invoice_status)
+
+    total = await session.scalar(select(func.count(Invoice.id)).where(*conditions)) or 0
+    result = await session.execute(
+        select(Invoice, Wallet.address)
+        .join(Wallet, Wallet.id == Invoice.wallet_id)
+        .where(*conditions)
+        .order_by(Invoice.id.desc())
+        .limit(limit)
+        .offset(offset)
+    )
+    items = [
+        InvoiceResponse.from_invoice(invoice, address) for invoice, address in result.all()
+    ]
+    return InvoiceListResponse(items=items, total=total)
