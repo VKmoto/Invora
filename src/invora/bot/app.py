@@ -14,6 +14,8 @@ import logging
 
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
+from aiogram.client.session.aiohttp import AiohttpSession
+from aiogram.client.telegram import TelegramAPIServer
 from aiogram.enums import ParseMode
 from aiogram.fsm.storage.memory import MemoryStorage
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -60,6 +62,31 @@ def check_settings(settings: Settings) -> list[str]:
     return [issue.message for issue in issues]
 
 
+DEFAULT_API_BASE = "https://api.telegram.org"
+
+
+def build_bot(settings: Settings) -> Bot:
+    """Собрать бота, при необходимости через другой адрес Bot API.
+
+    Настройка нужна там, где `api.telegram.org` недоступен напрямую: при
+    разработке из России Telegram требует VPN, а локальный сервер Bot API или
+    прокси позволяет обойтись без него. Тот же адрес использует уведомитель,
+    поэтому настройка одна на все роли.
+    """
+    base = settings.telegram_api_base.strip().rstrip("/")
+    session = None
+    if base and base != DEFAULT_API_BASE:
+        # Локальный сервер Bot API умеет отдавать файлы по своим путям,
+        # поэтому адрес передаётся целиком, а не только как хост.
+        logger.info("используется Bot API по адресу %s", base)
+        session = AiohttpSession(api=TelegramAPIServer.from_base(base))
+    return Bot(
+        token=settings.telegram_bot_token,
+        session=session,
+        default=DefaultBotProperties(parse_mode=ParseMode.HTML),
+    )
+
+
 async def run(settings: Settings) -> None:
     engine = build_engine(settings.database_url)
     if settings.is_sqlite:
@@ -67,10 +94,7 @@ async def run(settings: Settings) -> None:
         await init_models(engine)
     session_factory = build_session_factory(engine)
 
-    bot = Bot(
-        token=settings.telegram_bot_token,
-        default=DefaultBotProperties(parse_mode=ParseMode.HTML),
-    )
+    bot = build_bot(settings)
     dispatcher = build_dispatcher(settings, session_factory, SecretBox(settings.secret_key))
 
     try:

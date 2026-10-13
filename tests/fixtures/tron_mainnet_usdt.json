@@ -1,0 +1,164 @@
+{
+  "captured_from": "mainnet",
+  "rpc": "https://tron-rpc.publicnode.com",
+  "block_number": 87084574,
+  "block_hash": "000000000530ce1e82488aeec7b35e011151355ea4ba77dba3a11a54935b07fb",
+  "note": "Настоящие логи mainnet. Адрес контракта приходит как 20 байт без префикса 41 — синтетические тесты этого не знали, из-за чего в проде не находился ни один платёж.",
+  "transactions": [
+    {
+      "id": "f3545cdfebaf9d11e8651d450ca62031170999e07d65e0f2a8f811c3a3534cd3",
+      "receipt": {
+        "energy_usage": 64284,
+        "origin_energy_usage": 1,
+        "energy_usage_total": 64285,
+        "net_usage": 345,
+        "result": "SUCCESS",
+        "energy_penalty_total": 49635
+      },
+      "log": [
+        {
+          "address": "a614f803b6fd780986a42c78ec9c7f77e6ded13c",
+          "topics": [
+            "ddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef",
+            "000000000000000000000000e340c10c9504a9865dae79218c473b4efc9fac14",
+            "00000000000000000000000036cad3ff4a045653ae8551e3237934f1b4ffed59"
+          ],
+          "data": "000000000000000000000000000000000000000000000000000000005e3a2970"
+        }
+      ]
+    },
+    {
+      "id": "6458d6d6470fda236f89b7c6a19016fe3550da73e397c6e95b53547b8a6e5cc3",
+      "receipt": {
+        "energy_usage": 64285,
+        "energy_usage_total": 64285,
+        "net_fee": 345000,
+        "result": "SUCCESS",
+        "energy_penalty_total": 49635
+      },
+      "log": [
+        {
+          "address": "a614f803b6fd780986a42c78ec9c7f77e6ded13c",
+          "topics": [
+            "ddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef",
+            "0000000000000000000000007c5394b6955f92cb3ee241e05219aba3c5681856",
+            "000000000000000000000000e14859615f35ceb2337e2d7175a3a0ffc4adb389"
+          ],
+          "data": "0000000000000000000000000000000000000000000000000000000077359400"
+        }
+      ]
+    },
+    {
+      "id": "d97f3279a09d3105cd3cdc25782b3f2d043ba5768331e5f5b06b67e0661945dc",
+      "receipt": {
+        "energy_usage": 64285,
+        "energy_usage_total": 64285,
+        "net_usage": 345,
+        "result": "SUCCESS",
+        "energy_penalty_total": 49635
+      },
+      "log": [
+        {
+          "address": "a614f803b6fd780986a42c78ec9c7f77e6ded13c",
+          "topics": [
+            "ddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef",
+            "00000000000000000000000059f75efc839062ae28bb83e4eba833cf74d63e97",
+            "0000000000000000000000006552af6fb051bebcd7e24fe6d75421cef6707d4a"
+          ],
+          "data": "00000000000000000000000000000000000000000000000000000000040d9900"
+        }
+      ]
+    },
+    {
+      "id": "46afbec198707f39cfbbbbde4cc9925c368dee8b6da6e8930a6e8f0a4e284cc6",
+      "receipt": {
+        "energy_usage": 71593,
+        "energy_usage_total": 71593,
+        "net_usage": 378,
+        "result": "SUCCESS",
+        "energy_penalty_total": 52762
+      },
+      "log": [
+        {
+          "address": "a614f803b6fd780986a42c78ec9c7f77e6ded13c",
+          "topics": [
+            "ddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef",
+            "00000000000000000000000058b8a2f4c954a0c54c8e392feee612ec2dbe1585",
+            "000000000000000000000000cc9bd4a3f8258190a8c1d4a9f96804e4589b27dd"
+          ],
+          "data": "0000000000000000000000000000000000000000000000000000000007f33766"
+        },
+        {
+          "address": "58b8a2f4c954a0c54c8e392feee612ec2dbe1585",
+          "topics": [
+            "7bf0873174a9cc6b28e039b52e74903dd59d650205f32748e3c3dd6b9918ea87"
+          ],
+          "data": "000000000000000000000000a614f803b6fd780986a42c78ec9c7f77e6ded13c0000000000000000000000000000000000000000000000000000000007f33766"
+        }
+      ]
+    },
+    {
+      "id": "0fcc8cb44a13b6ffc17be42208afec871174c2644a96ceb7efcb87411fb2eeb8",
+      "receipt": {
+        "energy_usage": 130285,
+        "energy_usage_total": 130285,
+        "net_fee": 345000,
+        "result": "SUCCESS",
+        "energy_penalty_total": 100635
+      },
+      "log": [
+        {
+          "address": "a614f803b6fd780986a42c78ec9c7f77e6ded13c",
+          "topics": [
+            "ddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef",
+            "0000000000000000000000001a937fb308fe8d7bd0837684d4d167d75b09589a",
+            "00000000000000000000000044ac16ce7aa7adf3428cc66408c65c8c07a17fcd"
+          ],
+          "data": "0000000000000000000000000000000000000000000000000000000005a741e0"
+        }
+      ]
+    }
+  ],
+  "expected": [
+    {
+      "tx_hash": "f3545cdfebaf9d11e8651d450ca62031170999e07d65e0f2a8f811c3a3534cd3",
+      "log_index": 0,
+      "contract": "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t",
+      "from_address": "TWgoxoF9h9KyNLN6i5hsGzLEYfdNouvPHC",
+      "to_address": "TExvUAN9crfAB23ZotUdfXvCKDhB1vNt6a",
+      "amount_raw": "1580870000"
+    },
+    {
+      "tx_hash": "6458d6d6470fda236f89b7c6a19016fe3550da73e397c6e95b53547b8a6e5cc3",
+      "log_index": 0,
+      "contract": "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t",
+      "from_address": "TMJav9d6Nk1SAn9hDEBu9AgPY88guqjTvG",
+      "to_address": "TWWPi8Lh2JZ9xNMPin2sAnz1SKEsHArsZC",
+      "amount_raw": "2000000000"
+    },
+    {
+      "tx_hash": "d97f3279a09d3105cd3cdc25782b3f2d043ba5768331e5f5b06b67e0661945dc",
+      "log_index": 0,
+      "contract": "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t",
+      "from_address": "TJAuUmo3UMWT7Kjt19fmg3tVpABXrrvhWx",
+      "to_address": "TKCxJWUqxGq3KTbgKHJvwBarWKw3uQC5i1",
+      "amount_raw": "68000000"
+    },
+    {
+      "tx_hash": "46afbec198707f39cfbbbbde4cc9925c368dee8b6da6e8930a6e8f0a4e284cc6",
+      "log_index": 0,
+      "contract": "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t",
+      "from_address": "TJ4KeiGTvTX4wRUgLARiwr8rGLaurmVkdZ",
+      "to_address": "TUd5XVcgb6qW7eroJ3z3bFQpKuzWCx8D7V",
+      "amount_raw": "133379942"
+    },
+    {
+      "tx_hash": "0fcc8cb44a13b6ffc17be42208afec871174c2644a96ceb7efcb87411fb2eeb8",
+      "log_index": 0,
+      "contract": "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t",
+      "from_address": "TCPjGSk6BthQVbEgDRFFPd6eT8EujzX7Zp",
+      "to_address": "TGEK74bx6TwkBwCRPf44nTbCCQWRUDTiNh",
+      "amount_raw": "94847456"
+    }
+  ]
+}

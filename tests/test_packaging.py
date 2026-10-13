@@ -146,6 +146,12 @@ CREDENTIAL_DSN = re.compile(
 )
 #: Токен Telegram-бота: 8-10 цифр, двоеточие, 35 символов.
 BOT_TOKEN = re.compile(r"\b\d{8,10}:[A-Za-z0-9_-]{35}\b")
+#: Заведомо ненастоящие токены: секретная часть — один повторяющийся символ.
+#: Разрешены точечно, а не «в тестовых файлах вообще»: настоящий токен,
+#: попавший в тест, должен ловиться — именно там он однажды и оказался.
+ALLOWED_FAKE_TOKENS = (
+    "123456789:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+)
 #: Ключи вида UUID — так выглядит ключ TronGrid.
 UUID_LIKE = re.compile(
     r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b"
@@ -193,11 +199,13 @@ class TestSecretsStayOutOfRepository:
         )
 
     def test_no_bot_token_like_strings(self) -> None:
-        offenders = [
-            str(path.relative_to(ROOT))
-            for path in repository_files()
-            if BOT_TOKEN.search(path.read_text(encoding="utf-8", errors="ignore"))
-        ]
+        offenders: list[str] = []
+        for path in repository_files():
+            text = path.read_text(encoding="utf-8", errors="ignore")
+            for fake in ALLOWED_FAKE_TOKENS:
+                text = text.replace(fake, "<ненастоящий токен>")
+            if BOT_TOKEN.search(text):
+                offenders.append(str(path.relative_to(ROOT)))
         assert offenders == [], f"похоже на токен бота: {offenders}"
 
     def test_no_uuid_like_keys(self) -> None:

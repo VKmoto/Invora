@@ -15,11 +15,42 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 from dataclasses import dataclass
 
 import httpx
 
 from invora.chains.base import ChainError, RangeResult, TransferEvent, UnsupportedAddress
+
+logger = logging.getLogger(__name__)
+
+#: Предупреждаем о неразобранном адресе один раз на процесс: иначе смена
+#: формата у провайдера утонула бы в спаме, а платежи бы не находились.
+_address_format_warned = False
+
+
+def _warn_address_format(raw: str) -> None:
+    """Один раз сказать, что логи перестали разбираться.
+
+    Молчаливое отбрасывание переводов — худший из возможных отказов: сервис
+    работает, инвойсы создаются, а платежи «не приходят». Это стоит заметить
+    в логах, а не выяснять от клиента.
+    """
+    global _address_format_warned
+    if _address_format_warned:
+        return
+    _address_format_warned = True
+    logger.warning(
+        "адрес контракта в логе Tron не разобран (%r) — переводы будут теряться. "
+        "Проверьте формат у провайдера: python scripts/verify_tron.py",
+        raw[:80],
+    )
+
+
+def reset_address_format_warning() -> None:
+    """Сбросить флаг предупреждения. Нужен тестам."""
+    global _address_format_warned
+    _address_format_warned = False
 
 # keccak256("Transfer(address,address,uint256)")
 TRC20_TRANSFER_TOPIC = "ddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
@@ -95,6 +126,18 @@ def normalize_address(address: str) -> str:
         return b58check_encode(payload)
 
     hexed = candidate[2:] if candidate.lower().startswith("0x") else candidate
+
+    if len(hexed) == 40:
+        # Некоторые узлы (в том числе публичные) отдают адрес в логе как 20 байт
+        # БЕЗ префикса 41 — в отличие от TronGrid REST. Без этой ветки не
+        # разбирался ни один платёж: адрес контракта отвергался, и перевод
+        # молча отбрасывался. Проверено на живом mainnet.
+        try:
+            body = bytes.fromhex(hexed)
+        except ValueError as exc:
+            raise UnsupportedAddress(f"не hex-адрес: {address!r}") from exc
+        return b58check_encode(bytes([TRON_ADDRESS_PREFIX]) + body)
+
     if len(hexed) == 42:
         try:
             payload = bytes.fromhex(hexed)
@@ -163,6 +206,9 @@ def decode_trc20_transfer(
     try:
         contract = normalize_address(contract)
     except UnsupportedAddress:
+        # Не «мусорный лог», а сломанное ожидание формата: адрес контракта
+        # есть, но мы его не понимаем. Это надо увидеть в логах.
+        _warn_address_format(contract)
         return None
     return TransferEvent(
         network="tron",
