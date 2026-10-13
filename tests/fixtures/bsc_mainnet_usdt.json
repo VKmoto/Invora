@@ -1,0 +1,136 @@
+{
+  "captured_from": "bsc-mainnet",
+  "rpc": "https://bsc-rpc.publicnode.com",
+  "from_block": 127476118,
+  "to_block": 127476137,
+  "note": "Настоящие логи BSC. Получатель приходит в topics[2] с паддингом до 32 байт, сумма — в data. У BSC-USD 18 знаков после запятой.",
+  "logs": [
+    {
+      "address": "0x55d398326f99059ff775485246999027b3197955",
+      "topics": [
+        "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef",
+        "0x000000000000000000000000cbeaad783ffd2cea125e9d9b2ec21e639d20fa59",
+        "0x000000000000000000000000491c3e907cf37cf83bc6fcdfcd195f47ac05da52"
+      ],
+      "data": "0x00000000000000000000000000000000000000000000000caa02f985096b6df1",
+      "blockHash": "0x544deea576fd621b624424fcc92f69373ee274248a891af2f371e76b6fc6985d",
+      "blockNumber": "0x7992196",
+      "blockTimestamp": "0x6acea4e5",
+      "transactionHash": "0xc1a798edb216dcc5282d2a84a169d726fb8d3f41a1e6169759a48bc72ab334bf",
+      "transactionIndex": "0x1",
+      "logIndex": "0x0",
+      "removed": false
+    },
+    {
+      "address": "0x55d398326f99059ff775485246999027b3197955",
+      "topics": [
+        "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef",
+        "0x00000000000000000000000006262a0d2ccec7fa41d541c699b19f6ee7701e98",
+        "0x00000000000000000000000026deb24a2623cf54452ab5183e2c34551831d54d"
+      ],
+      "data": "0x000000000000000000000000000000000000000000000001b638ea66cc0ec455",
+      "blockHash": "0x544deea576fd621b624424fcc92f69373ee274248a891af2f371e76b6fc6985d",
+      "blockNumber": "0x7992196",
+      "blockTimestamp": "0x6acea4e5",
+      "transactionHash": "0x762b0c33f435fef2033b9f5ee1916a6407b789378d1ac3adb7d19334c3c18397",
+      "transactionIndex": "0x2",
+      "logIndex": "0x4",
+      "removed": false
+    },
+    {
+      "address": "0x55d398326f99059ff775485246999027b3197955",
+      "topics": [
+        "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef",
+        "0x000000000000000000000000cc2bffaec373a6004bb6ccc8a62cdd66061f7c6a",
+        "0x0000000000000000000000005d10add05df20cb8d309ae60307f1fdc5c64404e"
+      ],
+      "data": "0x000000000000000000000000000000000000000000000005a6695871dec88000",
+      "blockHash": "0x544deea576fd621b624424fcc92f69373ee274248a891af2f371e76b6fc6985d",
+      "blockNumber": "0x7992196",
+      "blockTimestamp": "0x6acea4e5",
+      "transactionHash": "0x38b3d69511ccb317c514bf6d0a5a531de2963055c4e0d725e7810ba94ce5f878",
+      "transactionIndex": "0x3",
+      "logIndex": "0x7",
+      "removed": false
+    },
+    {
+      "address": "0x55d398326f99059ff775485246999027b3197955",
+      "topics": [
+        "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef",
+        "0x0000000000000000000000005d10add05df20cb8d309ae60307f1fdc5c64404e",
+        "0x000000000000000000000000720117a6d678ef37cf9792df051da87f5809d117"
+      ],
+      "data": "0x000000000000000000000000000000000000000000000005a62b6f2626200116",
+      "blockHash": "0x544deea576fd621b624424fcc92f69373ee274248a891af2f371e76b6fc6985d",
+      "blockNumber": "0x7992196",
+      "blockTimestamp": "0x6acea4e5",
+      "transactionHash": "0x38b3d69511ccb317c514bf6d0a5a531de2963055c4e0d725e7810ba94ce5f878",
+      "transactionIndex": "0x3",
+      "logIndex": "0xd",
+      "removed": false
+    },
+    {
+      "address": "0x55d398326f99059ff775485246999027b3197955",
+      "topics": [
+        "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef",
+        "0x000000000000000000000000787abd73593bed588852163402d191c302c7f8b6",
+        "0x000000000000000000000000278d858f05b94576c1e6f73285886876ff6ef8d2"
+      ],
+      "data": "0x000000000000000000000000000000000000000000000003210f0ee21d9d396d",
+      "blockHash": "0x544deea576fd621b624424fcc92f69373ee274248a891af2f371e76b6fc6985d",
+      "blockNumber": "0x7992196",
+      "blockTimestamp": "0x6acea4e5",
+      "transactionHash": "0x5d0994a9a447f94c3f1903e56a8eea8ef9b0e04115793fc447673aaf40af6871",
+      "transactionIndex": "0x5",
+      "logIndex": "0x10",
+      "removed": false
+    }
+  ],
+  "expected": [
+    {
+      "tx_hash": "0xc1a798edb216dcc5282d2a84a169d726fb8d3f41a1e6169759a48bc72ab334bf",
+      "log_index": 0,
+      "contract": "0x55d398326f99059ff775485246999027b3197955",
+      "from_address": "0xcbeaad783ffd2cea125e9d9b2ec21e639d20fa59",
+      "to_address": "0x491c3e907cf37cf83bc6fcdfcd195f47ac05da52",
+      "amount_raw": "233611557170699791857",
+      "block_number": 127476118
+    },
+    {
+      "tx_hash": "0x762b0c33f435fef2033b9f5ee1916a6407b789378d1ac3adb7d19334c3c18397",
+      "log_index": 4,
+      "contract": "0x55d398326f99059ff775485246999027b3197955",
+      "from_address": "0x06262a0d2ccec7fa41d541c699b19f6ee7701e98",
+      "to_address": "0x26deb24a2623cf54452ab5183e2c34551831d54d",
+      "amount_raw": "31577246514539316309",
+      "block_number": 127476118
+    },
+    {
+      "tx_hash": "0x38b3d69511ccb317c514bf6d0a5a531de2963055c4e0d725e7810ba94ce5f878",
+      "log_index": 7,
+      "contract": "0x55d398326f99059ff775485246999027b3197955",
+      "from_address": "0xcc2bffaec373a6004bb6ccc8a62cdd66061f7c6a",
+      "to_address": "0x5d10add05df20cb8d309ae60307f1fdc5c64404e",
+      "amount_raw": "104224933097490644992",
+      "block_number": 127476118
+    },
+    {
+      "tx_hash": "0x38b3d69511ccb317c514bf6d0a5a531de2963055c4e0d725e7810ba94ce5f878",
+      "log_index": 13,
+      "contract": "0x55d398326f99059ff775485246999027b3197955",
+      "from_address": "0x5d10add05df20cb8d309ae60307f1fdc5c64404e",
+      "to_address": "0x720117a6d678ef37cf9792df051da87f5809d117",
+      "amount_raw": "104207506612481425686",
+      "block_number": 127476118
+    },
+    {
+      "tx_hash": "0x5d0994a9a447f94c3f1903e56a8eea8ef9b0e04115793fc447673aaf40af6871",
+      "log_index": 16,
+      "contract": "0x55d398326f99059ff775485246999027b3197955",
+      "from_address": "0x787abd73593bed588852163402d191c302c7f8b6",
+      "to_address": "0x278d858f05b94576c1e6f73285886876ff6ef8d2",
+      "amount_raw": "57722371313353177453",
+      "block_number": 127476118
+    }
+  ]
+}
