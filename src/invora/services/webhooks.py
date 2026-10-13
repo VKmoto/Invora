@@ -13,7 +13,7 @@ from __future__ import annotations
 import logging
 from datetime import datetime
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -203,3 +203,79 @@ async def notify_invoice_expired(
         event_type=EVENT_INVOICE_EXPIRED,
         payload=build_invoice_payload(invoice, address=address),
     )
+
+
+# --- Разбор неудачных доставок ----------------------------------------------
+
+
+class WebhookError(Exception):
+    """Действие с доставкой невозможно. Причина понятна вызывающему."""
+
+
+async def list_deliveries(
+    session: AsyncSession,
+    merchant: Merchant,
+    *,
+    limit: int = 20,
+    status: DeliveryStatus | None = None,
+) -> list[WebhookDelivery]:
+    statement = (
+        select(WebhookDelivery)
+        .where(WebhookDelivery.merchant_id == merchant.id)
+        .order_by(WebhookDelivery.id.desc())
+        .limit(limit)
+    )
+    if status is not None:
+        statement = statement.where(WebhookDelivery.status == status)
+    return list((await session.execute(statement)).scalars().all())
+
+
+async def count_failed_deliveries(session: AsyncSession, merchant: Merchant) -> int:
+    result = await session.execute(
+        select(func.count(WebhookDelivery.id)).where(
+            WebhookDelivery.merchant_id == merchant.id,
+            WebhookDelivery.status == DeliveryStatus.FAILED,
+        )
+    )
+    return int(result.scalar() or 0)
+
+
+async def get_delivery(
+    session: AsyncSession, merchant: Merchant, delivery_id: int
+) -> WebhookDelivery:
+    delivery = await session.get(WebhookDelivery, delivery_id)
+    if delivery is None or delivery.merchant_id != merchant.id:
+        raise WebhookError("доставка не найдена")
+    return delivery
+
+
+async def requeue_delivery(
+    session: AsyncSession,
+    merchant: Merchant,
+    delivery_id: int,
+    *,
+    now: datetime | None = None,
+) -> WebhookDelivery:
+    """Поставить проваленную доставку в очередь заново.
+
+    Существующая строка переиспользуется, а не создаётся новая: уникальный
+    индекс по `(merchant_id, dedup_key)` не дал бы вставить вторую, и событие
+    потерялось бы навсегда. Именно поэтому строка при провале не удаляется.
+
+    Повторять можно только проваленное: доставленное повторять нельзя
+    (мерчант получил бы дубль), а находящееся в работе — незачем.
+    """
+    delivery = await get_delivery(session, merchant, delivery_id)
+    if delivery.status is not DeliveryStatus.FAILED:
+        raise WebhookError(
+            f"повторить можно только проваленную доставку, "
+            f"текущий статус — {delivery.status.value}"
+        )
+    delivery.status = DeliveryStatus.PENDING
+    delivery.attempt = 0
+    delivery.next_attempt_at = now or utcnow()
+    # Ошибка не стирается: она объясняет, почему доставка провалилась,
+    # и будет перезаписана следующей попыткой.
+    await session.flush()
+    logger.info("доставка %s поставлена в очередь заново", delivery.id)
+    return delivery

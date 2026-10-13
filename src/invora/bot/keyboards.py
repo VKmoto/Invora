@@ -6,11 +6,19 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 from aiogram.types import InlineKeyboardMarkup
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from invora.core.assets import assets_for_network
-from invora.db.models import ApiKey, Merchant, UnmatchedTransfer, Wallet
+from invora.db.models import (
+    ApiKey,
+    Merchant,
+    UnmatchedTransfer,
+    Wallet,
+    WebhookDelivery,
+)
 
 
 def main_menu() -> InlineKeyboardMarkup:
@@ -90,7 +98,10 @@ def keys_menu(keys: list[ApiKey]) -> InlineKeyboardMarkup:
     return builder.as_markup()
 
 
-def webhook_menu(merchant: Merchant) -> InlineKeyboardMarkup:
+def webhook_menu(
+    merchant: Merchant, failed: Sequence[WebhookDelivery] = ()
+) -> InlineKeyboardMarkup:
+    """Меню вебхука. Кнопки повтора показываются только для проваленных."""
     builder = InlineKeyboardBuilder()
     if merchant.webhook_url:
         builder.button(text="✏️ Изменить URL", callback_data="hook:set")
@@ -99,6 +110,11 @@ def webhook_menu(merchant: Merchant) -> InlineKeyboardMarkup:
         builder.button(text="🚫 Отключить", callback_data="hook:clear")
     else:
         builder.button(text="✏️ Указать URL", callback_data="hook:set")
+    for delivery in failed:
+        builder.button(
+            text=f"🔁 Повторить #{delivery.id}",
+            callback_data=f"hook:resend:{delivery.id}",
+        )
     builder.button(text="◀️ В меню", callback_data="menu:main")
     builder.adjust(1)
     return builder.as_markup()

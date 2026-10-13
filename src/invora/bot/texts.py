@@ -211,7 +211,10 @@ def webhook_text(merchant: Merchant, *, secret: str | None, delivered: int = 0, 
             "заголовок <code>X-Invora-Signature: t=…,v1=…</code>"
         )
     if failed:
-        lines.append(f"\n⚠️ Не доставлено после всех попыток: <b>{failed}</b>")
+        lines.append(
+            f"\n⚠️ Не доставлено после всех попыток: <b>{failed}</b>\n"
+            "<i>Нажмите «Повторить», чтобы отправить событие заново.</i>"
+        )
     elif delivered:
         lines.append(f"\nДоставлено событий: <b>{delivered}</b>")
     return "\n".join(lines)

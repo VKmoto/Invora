@@ -1,4 +1,4 @@
-"""Настройка вебхука: URL и секрет подписи."""
+"""Настройка вебхука: URL, секрет подписи и повтор проваленных доставок."""
 
 from __future__ import annotations
 
@@ -11,15 +11,23 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from invora.bot import keyboards, texts, ui
 from invora.bot.states import WebhookForm
 from invora.core.security import SecretBox
-from invora.db.models import Merchant
+from invora.db.models import DeliveryStatus, Merchant
 from invora.services.merchants import (
     MerchantError,
     get_webhook_secret,
     rotate_webhook_secret,
     set_webhook,
 )
+from invora.services.webhooks import (
+    WebhookError,
+    list_deliveries,
+    requeue_delivery,
+)
 
 router = Router(name="webhook")
+
+#: Сколько проваленных доставок показывать. Больше — уже не кнопки, а список.
+FAILED_PREVIEW = 5
 
 URL_PROMPT = (
     "Пришлите <b>HTTPS</b>-адрес, на который отправлять события.\n\n"
@@ -30,14 +38,27 @@ URL_PROMPT = (
 )
 
 
+async def _failed_deliveries(session: AsyncSession, merchant: Merchant):
+    if not merchant.webhook_url:
+        return []
+    return await list_deliveries(
+        session, merchant, limit=FAILED_PREVIEW, status=DeliveryStatus.FAILED
+    )
+
+
 async def _render(
-    callback: CallbackQuery, merchant: Merchant, *, secret: str | None = None
+    callback: CallbackQuery,
+    session: AsyncSession,
+    merchant: Merchant,
+    *,
+    secret: str | None = None,
 ) -> None:
+    failed = await _failed_deliveries(session, merchant)
     if callback.message is not None:
         await ui.safe_edit(
             callback.message,
-            texts.webhook_text(merchant, secret=None),
-            keyboards.webhook_menu(merchant),
+            texts.webhook_text(merchant, secret=None, failed=len(failed)),
+            keyboards.webhook_menu(merchant, failed),
         )
         if secret:
             # Секрет отдельным сообщением: он должен остаться в истории.
@@ -46,10 +67,13 @@ async def _render(
 
 @router.callback_query(F.data == "menu:webhook")
 async def show_webhook(
-    callback: CallbackQuery, merchant: Merchant, state: FSMContext
+    callback: CallbackQuery,
+    session: AsyncSession,
+    merchant: Merchant,
+    state: FSMContext,
 ) -> None:
     await state.clear()
-    await _render(callback, merchant)
+    await _render(callback, session, merchant)
     await callback.answer()
 
 
@@ -95,13 +119,16 @@ async def rotate(
     secret_box: SecretBox,
 ) -> None:
     secret = await rotate_webhook_secret(session, merchant, secret_box=secret_box)
-    await _render(callback, merchant, secret=secret)
+    await _render(callback, session, merchant, secret=secret)
     await callback.answer("Секрет сменён — обновите его в своём боте")
 
 
 @router.callback_query(F.data == "hook:show")
 async def show_secret(
-    callback: CallbackQuery, merchant: Merchant, secret_box: SecretBox
+    callback: CallbackQuery,
+    session: AsyncSession,
+    merchant: Merchant,
+    secret_box: SecretBox,
 ) -> None:
     """Показать действующий секрет владельцу.
 
@@ -112,7 +139,7 @@ async def show_secret(
     if secret is None:
         await ui.alert(callback, "Секрет ещё не создан — укажите URL вебхука")
         return
-    await _render(callback, merchant, secret=secret)
+    await _render(callback, session, merchant, secret=secret)
     await callback.answer()
 
 
@@ -124,5 +151,30 @@ async def clear(
     secret_box: SecretBox,
 ) -> None:
     await set_webhook(session, merchant, url=None, secret_box=secret_box)
-    await _render(callback, merchant)
+    await _render(callback, session, merchant)
     await callback.answer("Доставка уведомлений отключена")
+
+
+@router.callback_query(F.data.startswith("hook:resend:"))
+async def resend(
+    callback: CallbackQuery, session: AsyncSession, merchant: Merchant
+) -> None:
+    """Повторить проваленную доставку.
+
+    Без этой кнопки владелец бота узнал бы о сломанном вебхуке, но сделать
+    ничего не смог: идемпотентность не даёт поставить событие заново.
+    """
+    try:
+        delivery_id = int(callback.data.rsplit(":", 1)[1])
+    except (ValueError, IndexError):
+        await ui.alert(callback, "Некорректный номер доставки")
+        return
+
+    try:
+        await requeue_delivery(session, merchant, delivery_id)
+    except WebhookError as exc:
+        await ui.alert(callback, str(exc))
+        return
+
+    await _render(callback, session, merchant)
+    await callback.answer("Доставка поставлена в очередь заново")

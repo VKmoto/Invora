@@ -20,6 +20,7 @@ from fastapi.responses import JSONResponse
 
 from invora.core.config import get_settings
 from invora.core.preflight import Level, collect_issues, errors
+from invora.core.rate_limit import SlidingWindowLimiter
 from invora.db.session import build_engine, build_session_factory, init_models
 
 logger = logging.getLogger(__name__)
@@ -62,7 +63,9 @@ async def lifespan(app: FastAPI):
 
 
 def create_app() -> FastAPI:
-    from invora.api.routes import invoices, stars
+    from invora.api.routes import invoices, stars, webhooks
+
+    settings = get_settings()
 
     app = FastAPI(
         title="Invora API",
@@ -74,6 +77,15 @@ def create_app() -> FastAPI:
             "платежи идут напрямую в кошелёк мерчанта."
         ),
         lifespan=lifespan,
+    )
+
+    # Лимиты создаются здесь, а не в lifespan: так у каждого приложения свой
+    # набор счётчиков, и тесты не влияют друг на друга.
+    app.state.rate_limiter = SlidingWindowLimiter(
+        limit=settings.rate_limit_requests_per_minute
+    )
+    app.state.auth_failure_limiter = SlidingWindowLimiter(
+        limit=settings.rate_limit_auth_failures_per_minute
     )
 
     @app.exception_handler(RequestValidationError)
@@ -114,6 +126,7 @@ def create_app() -> FastAPI:
 
     app.include_router(invoices.router)
     app.include_router(stars.router)
+    app.include_router(webhooks.router)
     return app
 
 

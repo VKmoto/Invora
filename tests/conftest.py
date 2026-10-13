@@ -11,19 +11,28 @@ import pytest
 import pytest_asyncio
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from invora.api.app import create_app
-from invora.chains.base import ChainError, RangeResult, TransferEvent
+# Изоляция от локального .env ДО импорта приложения: `create_app()` читает
+# настройки уже при импорте модуля, и патч, применённый после, опоздает —
+# в тесты попадут боевой DSN и секреты из .env разработчика.
 from invora.core.config import Settings, get_settings
-from invora.core.money import Asset
-from invora.core.security import IssuedApiKey, SecretBox, generate_webhook_secret
-from invora.db.models import ApiKey, Merchant, Plan, Wallet, WalletMode
-from invora.db.session import build_engine, build_session_factory, init_models
 
-# Тесты не должны зависеть от локального .env: там реальные секреты, боевой DSN
-# и тестовая сеть. Иначе результат теста менялся бы от машины к машине,
-# а утечка секретов в отчёт о падении была бы вполне реальной.
 Settings.model_config["env_file"] = None
 get_settings.cache_clear()
+
+from invora.api.app import create_app  # noqa: E402
+from invora.chains.base import ChainError, RangeResult, TransferEvent  # noqa: E402
+from invora.core.money import Asset  # noqa: E402
+from invora.core.security import (  # noqa: E402
+    IssuedApiKey,
+    SecretBox,
+    generate_webhook_secret,
+)
+from invora.db.models import ApiKey, Merchant, Plan, Wallet, WalletMode  # noqa: E402
+from invora.db.session import (  # noqa: E402
+    build_engine,
+    build_session_factory,
+    init_models,
+)
 
 # Канонический контракт USDT TRC20 — одновременно валидный адрес Tron.
 USDT_CONTRACT = "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t"
@@ -208,6 +217,7 @@ class ApiHarness:
     api_key: str
     session_factory: async_sessionmaker[AsyncSession]
     merchant_id: int
+    app: object
 
     @property
     def auth(self) -> dict[str, str]:
@@ -264,6 +274,7 @@ async def api() -> AsyncIterator[ApiHarness]:
                 api_key=issued.full_key,
                 session_factory=factory,
                 merchant_id=merchant_id,
+                app=app,
             )
         finally:
             await engine.dispose()

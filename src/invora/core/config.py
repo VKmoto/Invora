@@ -89,6 +89,13 @@ class Settings(BaseSettings):
     webhook_max_attempts: int = 3
     webhook_response_max_bytes: int = 65536
 
+    # --- Ограничение частоты запросов ---
+    # На один API-ключ. Ограничение в памяти процесса, см. core/rate_limit.py.
+    rate_limit_requests_per_minute: int = 120
+    # Неудачные попытки авторизации с одного IP: перебор ключа должен быть
+    # заметен и бесполезен. Обычный клиент не ошибается ключом постоянно.
+    rate_limit_auth_failures_per_minute: int = 10
+
     @field_validator("admin_telegram_ids", mode="before")
     @classmethod
     def _split_admin_ids(cls, value: object) -> object:

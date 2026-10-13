@@ -17,7 +17,14 @@ from invora.bot.handlers import keys, menu, stats, unmatched, wallets, webhook
 from invora.bot.states import UnmatchedForm, WalletForm, WebhookForm
 from invora.core.config import Settings
 from invora.core.money import Asset, to_raw
-from invora.db.models import Invoice, UnmatchedTransfer, Wallet, utcnow
+from invora.db.models import (
+    DeliveryStatus,
+    Invoice,
+    UnmatchedTransfer,
+    Wallet,
+    WebhookDelivery,
+    utcnow,
+)
 from invora.services.invoices import create_invoice
 from invora.services.merchants import add_wallet, list_api_keys, set_webhook
 from tests.bot_fakes import FakeCallbackQuery, FakeMessage, FakeState, callback_data_of
@@ -287,14 +294,16 @@ class TestWebhookFlow:
         expected = await get_webhook_secret(merchant, secret_box=secret_box)
 
         callback = FakeCallbackQuery(data="hook:show")
-        await webhook.show_secret(callback, merchant, secret_box)
+        await webhook.show_secret(callback, session, merchant, secret_box)
 
         assert expected is not None
         assert expected in callback.message.sent[-1].text
 
-    async def test_show_secret_without_setup_alerts(self, merchant, secret_box) -> None:
+    async def test_show_secret_without_setup_alerts(
+        self, session, merchant, secret_box
+    ) -> None:
         callback = FakeCallbackQuery(data="hook:show")
-        await webhook.show_secret(callback, merchant, secret_box)
+        await webhook.show_secret(callback, session, merchant, secret_box)
         assert "не создан" in (callback.last_answer[0] or "")
 
     async def test_clear_disables_delivery(self, session, merchant, secret_box) -> None:
@@ -305,6 +314,84 @@ class TestWebhookFlow:
 
         assert merchant.webhook_url is None
         assert "не задан" in callback.message.last_edit.text
+
+    async def _seed_failed(self, session, merchant) -> int:
+        delivery = WebhookDelivery(
+            merchant_id=merchant.id,
+            event_type="payment.confirmed",
+            url=PUBLIC_URL,
+            payload={"invoice_id": "abc"},
+            status=DeliveryStatus.FAILED,
+            attempt=3,
+            next_attempt_at=utcnow(),
+            error="получатель ответил 500",
+        )
+        session.add(delivery)
+        await session.flush()
+        return delivery.id
+
+    async def test_screen_shows_failed_delivery_and_resend_button(
+        self, session, merchant, secret_box
+    ) -> None:
+        """Владелец должен не только узнать о провале, но и смочь его исправить."""
+        await set_webhook(session, merchant, url=PUBLIC_URL, secret_box=secret_box)
+        delivery_id = await self._seed_failed(session, merchant)
+
+        callback = FakeCallbackQuery(data="menu:webhook")
+        await webhook.show_webhook(callback, session, merchant, FakeState())
+
+        text = callback.message.last_edit.text
+        assert "Не доставлено" in text
+        assert "Повторить" in text
+        assert f"hook:resend:{delivery_id}" in callback_data_of(
+            callback.message.last_edit.markup
+        )
+
+    async def test_resend_requeues_failed_delivery(
+        self, session, merchant, secret_box
+    ) -> None:
+        await set_webhook(session, merchant, url=PUBLIC_URL, secret_box=secret_box)
+        delivery_id = await self._seed_failed(session, merchant)
+
+        callback = FakeCallbackQuery(data=f"hook:resend:{delivery_id}")
+        await webhook.resend(callback, session, merchant)
+
+        stored = await session.get(WebhookDelivery, delivery_id)
+        assert stored.status is DeliveryStatus.PENDING
+        assert stored.attempt == 0
+        assert callback.last_answer[0] == "Доставка поставлена в очередь заново"
+
+    async def test_resend_of_delivered_shows_alert(
+        self, session, merchant, secret_box
+    ) -> None:
+        """Повторять доставленное нельзя: получатель увидел бы дубль."""
+        await set_webhook(session, merchant, url=PUBLIC_URL, secret_box=secret_box)
+        delivery = WebhookDelivery(
+            merchant_id=merchant.id,
+            event_type="payment.confirmed",
+            url=PUBLIC_URL,
+            payload={"invoice_id": "abc"},
+            status=DeliveryStatus.DELIVERED,
+            attempt=1,
+            next_attempt_at=utcnow(),
+        )
+        session.add(delivery)
+        await session.flush()
+
+        callback = FakeCallbackQuery(data=f"hook:resend:{delivery.id}")
+        await webhook.resend(callback, session, merchant)
+
+        # Состояние доставленного не меняется: повтор дал бы дубль у получателя.
+        assert delivery.status is DeliveryStatus.DELIVERED
+        assert delivery.attempt == 1
+        assert callback.last_answer[1] is True  # показан алерт с причиной
+
+    async def test_resend_with_broken_argument_shows_alert(
+        self, session, merchant
+    ) -> None:
+        callback = FakeCallbackQuery(data="hook:resend:не-число")
+        await webhook.resend(callback, session, merchant)
+        assert callback.last_answer[1] is True
 
 
 class TestStatsFlow:

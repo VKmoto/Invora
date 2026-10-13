@@ -13,7 +13,16 @@ from invora.bot.app import check_settings
 from invora.core.assets import assets_for_network
 from invora.core.config import Settings
 from invora.core.security import SecretBox
-from invora.db.models import ApiKey, Merchant, UnmatchedTransfer, Wallet, WalletMode, utcnow
+from invora.db.models import (
+    ApiKey,
+    DeliveryStatus,
+    Merchant,
+    UnmatchedTransfer,
+    Wallet,
+    WalletMode,
+    WebhookDelivery,
+    utcnow,
+)
 from invora.services.merchants import MerchantStats, VolumeLine
 from tests.bot_fakes import callback_data_of
 
@@ -43,6 +52,7 @@ HANDLED_CALLBACKS = {
     "hook:rotate",
     "hook:show",
     "hook:clear",
+    "hook:resend:1",
     "unm:bind:1",
 }
 
@@ -100,6 +110,21 @@ def sample_transfer(transfer_id: int = 1) -> UnmatchedTransfer:
     )
     transfer.id = transfer_id
     return transfer
+
+
+def sample_delivery(delivery_id: int = 1) -> WebhookDelivery:
+    delivery = WebhookDelivery(
+        merchant_id=1,
+        event_type="payment.confirmed",
+        url="https://a.example/hook",
+        payload={"invoice_id": "abc"},
+        status=DeliveryStatus.FAILED,
+        attempt=3,
+        next_attempt_at=utcnow(),
+        error="получатель ответил 500",
+    )
+    delivery.id = delivery_id
+    return delivery
 
 
 class TestEscaping:
@@ -346,6 +371,12 @@ class TestCallbackConsistency:
         produced |= callback_data_of(keyboards.webhook_menu(sample_merchant()))
         produced |= callback_data_of(
             keyboards.webhook_menu(sample_merchant(webhook_url="https://a.example/hook"))
+        )
+        produced |= callback_data_of(
+            keyboards.webhook_menu(
+                sample_merchant(webhook_url="https://a.example/hook"),
+                [sample_delivery()],
+            )
         )
         produced |= callback_data_of(keyboards.unmatched_menu([sample_transfer()]))
         return produced
