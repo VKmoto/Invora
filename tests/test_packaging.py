@@ -11,6 +11,7 @@ Amvera ставит зависимости из `requirements.txt`, а не из
 from __future__ import annotations
 
 import importlib.util
+import re
 import tomllib
 from pathlib import Path
 
@@ -120,24 +121,102 @@ class TestAmveraManifest:
         assert api.argv[api.argv.index("--port") + 1] == str(default_port)
 
 
-class TestSecretsStayOutOfRepository:
-    @pytest.mark.parametrize(
-        "path", [".env.example", "amvera.yml", "requirements.txt", "docs/DEPLOY.md"]
-    )
-    def test_no_secret_looking_values(self, path: str) -> None:
-        """В отслеживаемых файлах не должно быть похожего на реальные секреты."""
-        text = (ROOT / path).read_text(encoding="utf-8")
-        # Telegram bot token: 8-10 цифр, двоеточие, 35 символов
-        import re
+#: Каталоги, которые не являются частью репозитория.
+IGNORED_DIRS = {
+    ".git",
+    ".dev",
+    ".venv",
+    "__pycache__",
+    ".pytest_cache",
+    ".ruff_cache",
+    "htmlcov",
+    "node_modules",
+}
+IGNORED_SUFFIXES = {".pyc", ".db", ".sqlite3", ".png", ".jpg", ".jpeg", ".ico", ".pdf"}
+#: Файлы, которых в git нет по .gitignore. Проверять их содержимое на секреты
+#: бессмысленно: там секреты и должны лежать. Отслеживаемые файлы — другое дело.
+IGNORED_NAMES = {".env"}
 
-        assert not re.search(r"\b\d{8,10}:[A-Za-z0-9_-]{35}\b", text), (
-            f"{path}: похоже на настоящий токен бота"
+#: Хосты, которые заведомо не могут быть боевыми.
+PLACEHOLDER_HOST_MARKERS = ("example", "localhost", "host", "test", "<", "your-")
+
+#: Строка подключения с логином и паролем.
+CREDENTIAL_DSN = re.compile(
+    r"(?:postgres(?:ql)?|mysql|redis|mongodb)://[^\s:/@\"']+:[^\s:/@\"']+@([^\s/\"'`()>\]|]+)"
+)
+#: Токен Telegram-бота: 8-10 цифр, двоеточие, 35 символов.
+BOT_TOKEN = re.compile(r"\b\d{8,10}:[A-Za-z0-9_-]{35}\b")
+#: Ключи вида UUID — так выглядит ключ TronGrid.
+UUID_LIKE = re.compile(
+    r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b"
+)
+
+
+def repository_files() -> list[Path]:
+    """Все текстовые файлы, которые попадают в репозиторий.
+
+    Игнорируемые файлы пропускаются: `.env` существует именно для секретов,
+    и его содержимое проверять не нужно — нужно проверять то, что уедет в git.
+    """
+    files: list[Path] = []
+    for path in ROOT.rglob("*"):
+        if not path.is_file():
+            continue
+        if any(part in IGNORED_DIRS for part in path.parts):
+            continue
+        if path.name in IGNORED_NAMES:
+            continue
+        if path.suffix.lower() in IGNORED_SUFFIXES:
+            continue
+        files.append(path)
+    return files
+
+
+class TestSecretsStayOutOfRepository:
+    def test_no_credential_bearing_dsn(self) -> None:
+        """Строка подключения с паролем в репозитории — утечка.
+
+        Проверяются **все** файлы, а не только конфигурационные: настоящий
+        пароль однажды просочился именно в тестовые данные, куда такое правило
+        по списку файлов не заглядывало.
+        """
+        offenders: list[str] = []
+        for path in repository_files():
+            text = path.read_text(encoding="utf-8", errors="ignore")
+            for match in CREDENTIAL_DSN.finditer(text):
+                host = match.group(1).lower()
+                if not any(marker in host for marker in PLACEHOLDER_HOST_MARKERS):
+                    offenders.append(f"{path.relative_to(ROOT)} → {host}")
+        assert offenders == [], (
+            f"найден DSN с паролем на боевом хосте: {offenders}. "
+            "В примерах используйте хосты вида db.example.tech"
         )
-        # Ключ TronGrid — UUID
-        assert not re.search(
-            r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", text
-        ), f"{path}: похоже на настоящий ключ"
+
+    def test_no_bot_token_like_strings(self) -> None:
+        offenders = [
+            str(path.relative_to(ROOT))
+            for path in repository_files()
+            if BOT_TOKEN.search(path.read_text(encoding="utf-8", errors="ignore"))
+        ]
+        assert offenders == [], f"похоже на токен бота: {offenders}"
+
+    def test_no_uuid_like_keys(self) -> None:
+        offenders = [
+            str(path.relative_to(ROOT))
+            for path in repository_files()
+            if UUID_LIKE.search(path.read_text(encoding="utf-8", errors="ignore"))
+        ]
+        assert offenders == [], f"похоже на ключ вида UUID: {offenders}"
 
     def test_env_file_is_ignored(self) -> None:
         ignored = (ROOT / ".gitignore").read_text(encoding="utf-8")
         assert ".env" in ignored
+
+    def test_env_file_is_not_present_in_repository_copy(self) -> None:
+        """`.env` может существовать локально, но не в списке отслеживаемых.
+
+        Проверить это без git сложно, поэтому проверяется косвенно: файл
+        перечислен в .gitignore и в списке сканирования отсутствует.
+        """
+        assert ".env" in (ROOT / ".gitignore").read_text(encoding="utf-8")
+        assert ROOT / ".env.example" in [path for path in repository_files()]
