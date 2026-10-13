@@ -16,7 +16,7 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import async_engine_from_config
 
 from invora.core.config import get_settings
-from invora.db.models import Base
+from invora.db.models import Base, RawAmount, UtcDateTime
 
 config = context.config
 if config.config_file_name is not None:
@@ -26,6 +26,25 @@ config.set_main_option("sqlalchemy.url", get_settings().database_url)
 target_metadata = Base.metadata
 
 
+def render_item(type_: str, obj: object, autogen_context) -> str | bool:
+    """Рендерить собственные типы самодостаточно.
+
+    Без этого Alembic пишет ссылку на класс из приложения и добавляет его
+    аргументы (`invora.db.models.RawAmount(precision=38, scale=0)`). Миграция
+    обязана оставаться рабочей после переименования классов в моделях, поэтому
+    типы разворачиваются в выражения на месте.
+
+    Вариант для SQLite здесь не украшение: `NUMERIC` в SQLite имеет числовую
+    близость и перевёл бы 10^19 в REAL, потеряв точность.
+    """
+    if not isinstance(obj, (RawAmount, UtcDateTime)):
+        return False
+    autogen_context.imports.add("import sqlalchemy as sa")
+    if isinstance(obj, RawAmount):
+        return "sa.Numeric(38, 0).with_variant(sa.String(64), 'sqlite')"
+    return "sa.DateTime(timezone=True)"
+
+
 def run_migrations_offline() -> None:
     context.configure(
         url=config.get_main_option("sqlalchemy.url"),
@@ -33,6 +52,7 @@ def run_migrations_offline() -> None:
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
         compare_type=True,
+        render_item=render_item,
         # Иначе SQLite не увидит частичные индексы и Alembic будет
         # предлагать их пересоздать на каждом прогоне.
         render_as_batch=True,
@@ -46,6 +66,7 @@ def do_run_migrations(connection: Connection) -> None:
         connection=connection,
         target_metadata=target_metadata,
         compare_type=True,
+        render_item=render_item,
         render_as_batch=True,
     )
     with context.begin_transaction():

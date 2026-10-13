@@ -20,8 +20,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import selectinload
 
-from invora.chains.base import ChainError
-from invora.chains.tron import TronClient
+from invora.chains.base import BlockReader, ChainError
 from invora.db.models import (
     Invoice,
     Merchant,
@@ -51,13 +50,13 @@ class Confirmer:
         self,
         *,
         session_factory: async_sessionmaker[AsyncSession],
-        client: TronClient,
-        network: str = "tron",
+        client: BlockReader,
+        network: str | None = None,
         reorg_window: int = 20,
     ) -> None:
         self._session_factory = session_factory
         self._client = client
-        self._network = network
+        self._network = network or getattr(client, "network", "tron")
         self._reorg_window = reorg_window
 
     async def _address_for(self, session: AsyncSession, invoice: Invoice) -> str | None:

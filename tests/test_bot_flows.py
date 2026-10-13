@@ -20,7 +20,7 @@ from invora.core.money import Asset, to_raw
 from invora.db.models import Invoice, UnmatchedTransfer, Wallet, utcnow
 from invora.services.invoices import create_invoice
 from invora.services.merchants import add_wallet, list_api_keys, set_webhook
-from tests.bot_fakes import FakeCallbackQuery, FakeMessage, FakeState
+from tests.bot_fakes import FakeCallbackQuery, FakeMessage, FakeState, callback_data_of
 
 USDT_CONTRACT = "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t"
 PAYER = "TXFBqBbqJommqZf7BV8NNYzePh97UmJodJ"
@@ -150,11 +150,25 @@ class TestWalletFlow:
         assert state.clear_calls == 1
 
     async def test_unsupported_network_refused_early(self) -> None:
-        callback = FakeCallbackQuery(data="wallet:net:bsc")
+        """Сеть без нормализатора не должна доходить до шага ввода адреса."""
+        callback = FakeCallbackQuery(data="wallet:net:solana")
         state = FakeState()
         await wallets.choose_network(callback, state)
         assert state.state is None
         assert "не поддерживается" in (callback.last_answer[0] or "")
+
+    async def test_bsc_is_accepted_by_handler_but_not_offered_by_keyboard(self) -> None:
+        """BSC поддержана в коде, но в интерфейсе появится после живой проверки Tron."""
+        from invora.bot.keyboards import network_choices
+
+        offered = callback_data_of(network_choices())
+        assert "wallet:net:bsc" not in offered
+
+        callback = FakeCallbackQuery(data="wallet:net:bsc")
+        state = FakeState()
+        await wallets.choose_network(callback, state)
+        assert state.state is WalletForm.asset
+        assert state.data["network"] == "bsc"
 
     async def test_disable_wallet(self, session, merchant) -> None:
         wallet = await add_wallet(

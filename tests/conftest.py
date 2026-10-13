@@ -8,7 +8,7 @@ from collections.abc import AsyncIterator, Callable
 import pytest
 import pytest_asyncio
 
-from invora.chains.base import ChainError, TransferEvent
+from invora.chains.base import ChainError, RangeResult, TransferEvent
 from invora.core.money import Asset
 from invora.core.security import SecretBox, generate_webhook_secret
 from invora.db.models import Merchant, Wallet, WalletMode
@@ -123,7 +123,13 @@ async def merchant_with_webhook(session, merchant, secret_box, webhook_secret):
 
 
 class FakeTronClient:
-    """Подмена TronClient: без сети, без задержек, с управляемыми сбоями."""
+    """Подмена адаптера Tron: без сети, без задержек, с управляемыми сбоями.
+
+    Повторяет семантику `TronClient.transfers_in_range`: читает блоки по одному
+    и сообщает последний реально прочитанный блок, а не запрошенный.
+    """
+
+    network = "tron"
 
     def __init__(
         self,
@@ -139,6 +145,7 @@ class FakeTronClient:
         self.fail_blocks = fail_blocks or set()
         self.requested_blocks: list[int] = []
         self.requested_hashes: list[int] = []
+        self.requested_addresses: list[set[str]] = []
 
     async def latest_block(self) -> int:
         return self.latest
@@ -149,11 +156,29 @@ class FakeTronClient:
             raise ChainError(f"сбой получения хеша блока {block_number}")
         return self.hashes.get(block_number, f"hash-{block_number}")
 
-    async def transfers_in_block(self, block_number: int) -> list[TransferEvent]:
-        self.requested_blocks.append(block_number)
-        if block_number in self.fail_blocks:
-            raise ChainError(f"сбой чтения блока {block_number}")
-        return list(self.blocks.get(block_number, []))
+    async def transfers_in_range(
+        self, from_block: int, to_block: int, addresses: set[str] | frozenset[str]
+    ) -> RangeResult:
+        self.requested_addresses.append(set(addresses))
+        if not addresses:
+            return RangeResult(last_block=from_block - 1, complete=True)
+
+        events: list[TransferEvent] = []
+        last_block = from_block - 1
+        for number in range(from_block, to_block + 1):
+            self.requested_blocks.append(number)
+            if number in self.fail_blocks:
+                return RangeResult(
+                    events=events,
+                    last_block=last_block,
+                    complete=False,
+                    error=f"сбой чтения блока {number}",
+                )
+            last_block = number
+            events.extend(
+                event for event in self.blocks.get(number, []) if event.to_address in addresses
+            )
+        return RangeResult(events=events, last_block=last_block, complete=True)
 
 
 @pytest.fixture

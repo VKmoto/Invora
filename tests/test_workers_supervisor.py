@@ -17,7 +17,7 @@ class TestBuildPlan:
     def test_delivery_disabled_without_secret_key(self) -> None:
         plan = build_plan(Settings(secret_key=""), session_factory=None)
         names = [name for name, _, _ in plan]
-        assert names == ["matcher", "confirmer", "reaper"]
+        assert names == ["matcher:tron", "confirmer:tron", "reaper"]
 
     def test_delivery_enabled_with_secret_key(self) -> None:
         plan = build_plan(
@@ -25,13 +25,27 @@ class TestBuildPlan:
         )
         names = [name for name, _, _ in plan]
         assert "delivery" in names
-        assert names[:3] == ["matcher", "confirmer", "reaper"]
+        assert names[:3] == ["matcher:tron", "confirmer:tron", "reaper"]
 
     def test_intervals_are_positive(self) -> None:
         plan = build_plan(
             Settings(secret_key=SecretBox.generate_key()), session_factory=None
         )
         assert all(interval > 0 for _, interval, _ in plan)
+
+    def test_bsc_adds_its_own_workers(self) -> None:
+        """Сети независимы: падение чтения BSC не должно останавливать Tron."""
+        settings = Settings(secret_key="", bsc_rpc_urls=["https://bsc.test"])
+        names = [name for name, _, _ in build_plan(settings, session_factory=None)]
+        assert "matcher:bsc" in names
+        assert "confirmer:bsc" in names
+        assert "matcher:tron" in names
+
+    def test_network_can_be_disabled_by_empty_rpc_list(self) -> None:
+        settings = Settings(secret_key="", tron_rpc_urls=[], bsc_rpc_urls=[])
+        names = [name for name, _, _ in build_plan(settings, session_factory=None)]
+        # Сеть без RPC просто не создаётся: остаётся только уборщик.
+        assert names == ["reaper"]
 
 
 class TestRunLoop:

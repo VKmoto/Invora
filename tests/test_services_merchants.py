@@ -215,6 +215,32 @@ class TestWallets:
         disabled = await set_wallet_active(session, merchant, wallet.id, active=False)
         assert disabled.is_active is False
 
+    async def test_adds_evm_wallet_with_lowercased_address(self, session) -> None:
+        """BSC поддержана в коде; в интерфейсе бота появится после проверки Tron."""
+        merchant, _ = await get_or_create_merchant(session, 500_022)
+        mixed_case = "0x55d398326f99059fF775485246999027B3197955"
+        wallet = await add_wallet(
+            session,
+            merchant,
+            network="bsc",
+            asset_symbol="USDT",
+            address=mixed_case,
+        )
+        assert wallet.address_norm == mixed_case.lower()
+        assert wallet.network == "bsc"
+
+    async def test_rejects_tron_address_for_bsc(self, session) -> None:
+        """Адрес из другой сети не должен приниматься молча."""
+        merchant, _ = await get_or_create_merchant(session, 500_023)
+        with pytest.raises(MerchantError, match="адрес не принят"):
+            await add_wallet(
+                session,
+                merchant,
+                network="bsc",
+                asset_symbol="USDT",
+                address=USDT_CONTRACT,
+            )
+
     async def test_wallet_limit(self, session) -> None:
         from invora.services.merchants import MAX_WALLETS_PER_ASSET
 

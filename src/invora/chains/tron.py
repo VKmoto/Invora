@@ -19,7 +19,7 @@ from dataclasses import dataclass
 
 import httpx
 
-from invora.chains.base import ChainError, TransferEvent, UnsupportedAddress
+from invora.chains.base import ChainError, RangeResult, TransferEvent, UnsupportedAddress
 
 # keccak256("Transfer(address,address,uint256)")
 TRC20_TRANSFER_TOPIC = "ddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
@@ -215,6 +215,10 @@ class TronClient:
     самая вероятная точка отказа (см. §8 архитектуры).
     """
 
+    #: Логический идентификатор сети для привязки кошельков и курсора.
+    #: Не путать с `tron_network` (mainnet/nile): в базе сеть всегда "tron".
+    network = "tron"
+
     def __init__(
         self,
         rpc_urls: list[str],
@@ -285,8 +289,36 @@ class TronClient:
             data, block_number=block_number, block_hash=block_hash
         )
 
-    async def fetch_transfers(self, from_block: int, to_block: int) -> list[TransferEvent]:
+    async def transfers_in_range(
+        self,
+        from_block: int,
+        to_block: int,
+        addresses: set[str] | frozenset[str],
+    ) -> RangeResult:
+        """Читает блоки по одному, останавливаясь на первой ошибке.
+
+        Этапность здесь принципиальна: адаптер сообщает последний реально
+        прочитанный блок, иначе матчер сдвинул бы курсор за пределы прочитанного
+        и платежи из пропущенного блока исчезли бы навсегда.
+
+        Контракты не фильтруются: проверка «тот ли это токен» остаётся
+        в матчере, где есть доступ к реестру активов.
+        """
+        if not addresses:
+            return RangeResult(last_block=from_block - 1, complete=True)
+
         events: list[TransferEvent] = []
+        last_block = from_block - 1
         for number in range(from_block, to_block + 1):
-            events.extend(await self.transfers_in_block(number))
-        return events
+            try:
+                block_events = await self.transfers_in_block(number)
+            except ChainError as exc:
+                return RangeResult(
+                    events=events,
+                    last_block=last_block,
+                    complete=False,
+                    error=str(exc),
+                )
+            last_block = number
+            events.extend(event for event in block_events if event.to_address in addresses)
+        return RangeResult(events=events, last_block=last_block, complete=True)

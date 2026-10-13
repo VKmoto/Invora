@@ -9,12 +9,16 @@
 from __future__ import annotations
 
 from invora.chains.base import ChainError, TransferEvent, UnsupportedAddress
+from invora.chains.evm import normalize_address as normalize_evm_address
 from invora.chains.tron import normalize_address as normalize_tron_address
 
 #: Реестр нормализаторов. Сеть без нормализатора не может быть подключена —
 #: молча принимать адрес в неизвестном формате опаснее, чем отказать.
+#: Добавление сети требует и записи здесь, и верифицированного актива
+#: в `core.assets`, иначе кошелёк не пройдёт проверку при добавлении.
 _NORMALIZERS = {
     "tron": normalize_tron_address,
+    "bsc": normalize_evm_address,
 }
 
 

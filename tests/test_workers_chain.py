@@ -17,7 +17,7 @@ from decimal import Decimal
 
 from sqlalchemy import select
 
-from invora.chains.base import TransferEvent
+from invora.chains.base import RangeResult, TransferEvent
 from invora.core.money import Asset, to_raw
 from invora.core.security import generate_webhook_secret
 from invora.db.models import (
@@ -37,7 +37,7 @@ from invora.services.invoices import create_invoice
 from invora.services.webhooks import EVENT_PAYMENT_CONFIRMED, EVENT_PAYMENT_REVERTED
 from invora.workers.confirmer import Confirmer
 from invora.workers.cursor import get_or_init_cursor, next_range
-from invora.workers.matcher import TronMatcher, load_bindings
+from invora.workers.matcher import ChainMatcher, load_bindings
 
 USDT_CONTRACT = "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t"
 PAYER = "TXFBqBbqJommqZf7BV8NNYzePh97UmJodJ"
@@ -177,7 +177,7 @@ class TestMatcher:
         await seed(session_factory)
         invoice_id, amount_raw, _ = await make_invoice(session_factory)
         client = fake_tron(latest=100, blocks={50: [transfer(amount_raw, block_number=50)]})
-        matcher = TronMatcher(
+        matcher = ChainMatcher(
             session_factory=session_factory, client=client, start_lag=1, safe_lag=1
         )
 
@@ -196,7 +196,7 @@ class TestMatcher:
         await seed(session_factory)
         _, amount_raw, _ = await make_invoice(session_factory)
         client = fake_tron(latest=100, blocks={50: [transfer(amount_raw, block_number=50)]})
-        matcher = TronMatcher(
+        matcher = ChainMatcher(
             session_factory=session_factory, client=client, start_lag=1, safe_lag=1
         )
 
@@ -218,7 +218,7 @@ class TestMatcher:
         invoice_id, amount_raw, _ = await make_invoice(session_factory)
         event = transfer(amount_raw, block_number=50)
         client = fake_tron(latest=100, blocks={50: [event]})
-        matcher = TronMatcher(
+        matcher = ChainMatcher(
             session_factory=session_factory, client=client, start_lag=1, safe_lag=1
         )
         await matcher.scan_once()
@@ -236,19 +236,24 @@ class TestMatcher:
             invoice = await session.get(Invoice, invoice_id)
             assert invoice.received_raw == amount_raw
 
-    async def test_transfer_to_unknown_address_ignored(self, session_factory, fake_tron) -> None:
+    async def test_transfer_to_unknown_address_is_filtered_before_matching(
+        self, session_factory, fake_tron
+    ) -> None:
+        """Фильтр по нашим адресам применяется в адаптере, а не в матчере."""
         await seed(session_factory)
         _, amount_raw, _ = await make_invoice(session_factory)
         stranger = dataclasses.replace(transfer(amount_raw, block_number=50), to_address=PAYER)
         client = fake_tron(latest=60, blocks={50: [stranger]})
-        matcher = TronMatcher(
+        matcher = ChainMatcher(
             session_factory=session_factory, client=client, start_lag=1, safe_lag=1
         )
 
         result = await matcher.scan_once()
 
-        assert result.transfers_seen == 1
+        assert result.transfers_seen == 0
         assert result.matched == 0
+        # Матчер не должен просить у сети чужие адреса.
+        assert client.requested_addresses == [{USDT_CONTRACT}]
 
     async def test_foreign_contract_rejected(self, session_factory, fake_tron) -> None:
         """Фейковый «USDT» с другого контракта не должен закрывать инвойс."""
@@ -256,7 +261,7 @@ class TestMatcher:
         invoice_id, amount_raw, _ = await make_invoice(session_factory)
         fake = dataclasses.replace(transfer(amount_raw, block_number=50), contract=PAYER)
         client = fake_tron(latest=60, blocks={50: [fake]})
-        matcher = TronMatcher(
+        matcher = ChainMatcher(
             session_factory=session_factory, client=client, start_lag=1, safe_lag=1
         )
 
@@ -276,7 +281,7 @@ class TestMatcher:
         assert TEN_USDT != second_amount
 
         client = fake_tron(latest=60, blocks={50: [transfer(TEN_USDT, block_number=50)]})
-        matcher = TronMatcher(
+        matcher = ChainMatcher(
             session_factory=session_factory, client=client, start_lag=1, safe_lag=1
         )
 
@@ -296,7 +301,7 @@ class TestMatcher:
         await seed(session_factory)
         await make_invoice(session_factory)
         client = fake_tron(latest=100, blocks={50: []}, fail_blocks={52})
-        matcher = TronMatcher(
+        matcher = ChainMatcher(
             session_factory=session_factory, client=client, start_lag=1, safe_lag=1
         )
 
@@ -311,14 +316,14 @@ class TestMatcher:
         await seed(session_factory)
         invoice_id, amount_raw, _ = await make_invoice(session_factory)
         failing = fake_tron(latest=100, blocks={50: [transfer(amount_raw, block_number=50)]}, fail_blocks={51})
-        matcher = TronMatcher(
+        matcher = ChainMatcher(
             session_factory=session_factory, client=failing, start_lag=1, safe_lag=1
         )
         await matcher.scan_once()
         assert await cursor_of(session_factory) == 50
 
         recovered = fake_tron(latest=100, blocks={50: [transfer(amount_raw, block_number=50)]})
-        matcher = TronMatcher(
+        matcher = ChainMatcher(
             session_factory=session_factory, client=recovered, start_lag=1, safe_lag=1
         )
         await matcher.scan_once()
@@ -331,7 +336,7 @@ class TestMatcher:
 
     async def test_no_wallets_does_no_work(self, session_factory, fake_tron) -> None:
         client = fake_tron(latest=100)
-        matcher = TronMatcher(session_factory=session_factory, client=client)
+        matcher = ChainMatcher(session_factory=session_factory, client=client)
         result = await matcher.scan_once()
         assert result.did_work is False
         assert client.requested_blocks == []
@@ -346,7 +351,7 @@ class TestConfirmer:
             session_factory, confirmations_required=19
         )
         block = transfer(amount_raw, block_number=50, block_hash="hash-50")
-        await TronMatcher(
+        await ChainMatcher(
             session_factory=session_factory,
             client=fake_tron(latest=50, blocks={49: [], 50: [block]}),
             start_lag=1,
@@ -374,7 +379,7 @@ class TestConfirmer:
         await seed(session_factory, cursor_block=94)
         invoice_id, amount_raw, _ = await make_invoice(session_factory, confirmations_required=19)
         block = transfer(amount_raw, block_number=95, block_hash="hash-95")
-        await TronMatcher(
+        await ChainMatcher(
             session_factory=session_factory,
             client=fake_tron(latest=95, blocks={95: [block]}),
             start_lag=1,
@@ -398,7 +403,7 @@ class TestConfirmer:
         await seed(session_factory, secret_box=secret_box, webhook=True)
         invoice_id, amount_raw, _ = await make_invoice(session_factory, confirmations_required=19)
         block = transfer(amount_raw, block_number=50, block_hash="hash-50")
-        await TronMatcher(
+        await ChainMatcher(
             session_factory=session_factory,
             client=fake_tron(latest=50, blocks={49: [], 50: [block]}),
             start_lag=1,
@@ -443,7 +448,7 @@ class TestConfirmer:
         await seed(session_factory, secret_box=secret_box, webhook=True)
         invoice_id, amount_raw, _ = await make_invoice(session_factory, confirmations_required=19)
         block = transfer(amount_raw, block_number=50, block_hash="hash-50")
-        await TronMatcher(
+        await ChainMatcher(
             session_factory=session_factory,
             client=fake_tron(latest=50, blocks={49: [], 50: [block]}),
             start_lag=1,
@@ -470,7 +475,7 @@ class TestConfirmer:
         await seed(session_factory, secret_box=secret_box, webhook=True)
         invoice_id, amount_raw, _ = await make_invoice(session_factory, confirmations_required=19)
         block = transfer(amount_raw, block_number=50, block_hash="hash-50")
-        await TronMatcher(
+        await ChainMatcher(
             session_factory=session_factory,
             client=fake_tron(latest=50, blocks={49: [], 50: [block]}),
             start_lag=1,
@@ -489,3 +494,163 @@ class TestConfirmer:
         async with session_factory() as session:
             invoice = await session.get(Invoice, invoice_id)
             assert invoice.status is InvoiceStatus.PAID
+
+
+# --- Переносимость абстракции на другую сеть ---------------------------------
+
+BSC_USDT = "0x55d398326f99059ff775485246999027b3197955"
+EVM_WALLET = "0x" + "22" * 20
+BSC_ASSET = Asset(network="bsc", symbol="USDT", contract=BSC_USDT, decimals=18)
+
+
+class FakeEvmAdapter:
+    """Адаптер EVM: диапазон читается одним запросом, адреса в нижнем регистре."""
+
+    network = "bsc"
+
+    def __init__(
+        self,
+        *,
+        latest: int,
+        events: list[TransferEvent] | None = None,
+        fail_from_request: int | None = None,
+    ) -> None:
+        self.latest = latest
+        self.events = events or []
+        self.fail_from_request = fail_from_request
+        self.requests: list[tuple[int, int, set[str]]] = []
+
+    async def latest_block(self) -> int:
+        return self.latest
+
+    async def block_hash(self, block_number: int) -> str | None:
+        return "0x" + f"{block_number:064x}"
+
+    async def transfers_in_range(
+        self, from_block: int, to_block: int, addresses: set[str] | frozenset[str]
+    ) -> RangeResult:
+        self.requests.append((from_block, to_block, set(addresses)))
+        if self.fail_from_request is not None and len(self.requests) >= self.fail_from_request:
+            return RangeResult(
+                events=[], last_block=from_block - 1, complete=False, error="лимит RPC"
+            )
+        matched = [
+            event
+            for event in self.events
+            if event.to_address in addresses and from_block <= event.block_number <= to_block
+        ]
+        return RangeResult(events=matched, last_block=to_block, complete=True)
+
+
+async def seed_evm(factory, *, cursor_block: int = 99) -> None:
+    async with factory() as session:
+        merchant = Merchant(telegram_id=900_777, title="BSC бот")
+        session.add(merchant)
+        await session.flush()
+        session.add(
+            Wallet(
+                merchant_id=merchant.id,
+                network="bsc",
+                asset="USDT",
+                address=EVM_WALLET,
+                address_norm=EVM_WALLET,
+                mode=WalletMode.AMOUNT,
+            )
+        )
+        session.add(ChainCursor(network="bsc", last_scanned_block=cursor_block))
+        await session.commit()
+
+
+async def make_evm_invoice(factory, *, confirmations_required: int = 15) -> tuple[int, int]:
+    async with factory() as session:
+        merchant = (
+            await session.execute(select(Merchant).where(Merchant.telegram_id == 900_777))
+        ).scalars().one()
+        wallet = (
+            await session.execute(select(Wallet).where(Wallet.network == "bsc"))
+        ).scalars().one()
+        invoice, _, _ = await create_invoice(
+            session,
+            merchant=merchant,
+            wallet=wallet,
+            asset=BSC_ASSET,
+            # 10 BSC-USD — это 10 * 10^18, а не 10 * 10^6.
+            amount_base_raw=to_raw(Decimal("10"), 18),
+            confirmations_required=confirmations_required,
+            ttl_seconds=1800,
+            tolerance_bps=100,
+        )
+        await session.commit()
+        return invoice.id, invoice.amount_raw
+
+
+class TestGenericAdapter:
+    async def test_matcher_works_with_evm_adapter(self, session_factory) -> None:
+        """Матчер не должен знать, Tron это или EVM."""
+        await seed_evm(session_factory)
+        invoice_id, amount_raw = await make_evm_invoice(session_factory)
+        event = TransferEvent(
+            network="bsc",
+            contract=BSC_USDT,
+            from_address="0x" + "11" * 20,
+            to_address=EVM_WALLET,
+            amount_raw=amount_raw,
+            tx_hash="0x" + "ab" * 32,
+            log_index=0,
+            block_number=120,
+            block_hash="0x" + "cd" * 32,
+        )
+        adapter = FakeEvmAdapter(latest=200, events=[event])
+        matcher = ChainMatcher(
+            session_factory=session_factory,
+            client=adapter,
+            start_lag=1,
+            safe_lag=1,
+            max_blocks_per_pass=2_000,
+        )
+
+        result = await matcher.scan_once()
+
+        assert result.network == "bsc"
+        assert result.matched == 1
+        # Весь диапазон 100..199 прочитан одним запросом — в этом смысл eth_getLogs.
+        assert len(adapter.requests) == 1
+        assert adapter.requests[0][:2] == (100, 199)
+        async with session_factory() as session:
+            invoice = await session.get(Invoice, invoice_id)
+            assert invoice.received_raw == amount_raw
+            assert invoice.status is InvoiceStatus.CONFIRMING
+            assert invoice.decimals == 18
+            cursor = await session.get(ChainCursor, "bsc")
+            assert cursor.last_scanned_block == 199
+
+    async def test_evm_incomplete_range_does_not_advance_cursor(self, session_factory) -> None:
+        """Лимит провайдера не должен выглядеть как прочитанный диапазон."""
+        await seed_evm(session_factory)
+        await make_evm_invoice(session_factory)
+        adapter = FakeEvmAdapter(latest=200, fail_from_request=1)
+        matcher = ChainMatcher(
+            session_factory=session_factory,
+            client=adapter,
+            start_lag=1,
+            safe_lag=1,
+            max_blocks_per_pass=2_000,
+        )
+
+        result = await matcher.scan_once()
+
+        assert result.stopped_early is True
+        assert result.error == "лимит RPC"
+        async with session_factory() as session:
+            cursor = await session.get(ChainCursor, "bsc")
+            assert cursor.last_scanned_block == 99
+
+    async def test_cursors_are_independent_per_network(self, session_factory) -> None:
+        """Прогресс по одной сети не должен влиять на другую."""
+        await seed(session_factory)  # tron, курсор 49
+        await seed_evm(session_factory)  # bsc, курсор 99
+        async with session_factory() as session:
+            tron = await session.get(ChainCursor, "tron")
+            bsc = await session.get(ChainCursor, "bsc")
+        assert tron.last_scanned_block == 49
+        assert bsc.last_scanned_block == 99

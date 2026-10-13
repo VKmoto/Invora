@@ -1,12 +1,13 @@
-"""Воркер-матчер Tron: сканирует блоки и сопоставляет переводы с инвойсами.
+"""Воркер-матчер: сопоставляет входящие переводы с инвойсами.
 
-Сканируются блоки, а не адреса: `gettransactioninfobyblocknum` отдаёт все
-логи блока одним запросом, тогда как опрос «по адресу» требует запроса на
-каждый адрес и упирается в лимиты бесплатных тарифов (см. §8 архитектуры).
+Работает с любым адаптером сети через `transfers_in_range`. Разница между
+Tron и EVM остаётся внутри адаптеров: Tron читает блоки по одному, EVM делает
+один `eth_getLogs` на диапазон. Матчер об этом не знает.
 
-Курсор двигается только после успешно прочитанного блока. Если провайдер
-ответил ошибкой, проход останавливается: лучше задержаться, чем пропустить
-блок с платежом.
+Курсор двигается только до блока, который адаптер подтвердил как прочитанный
+(`RangeResult.last_block`). Если провайдер ответил ошибкой на середине
+диапазона, проход останавливается: лучше задержаться, чем пропустить блок
+с платежом — пропущенное не восстановить.
 """
 
 from __future__ import annotations
@@ -17,16 +18,13 @@ from dataclasses import dataclass
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from invora.chains.base import ChainError
-from invora.chains.tron import TronClient
+from invora.chains.base import ChainAdapter
 from invora.core.assets import UnknownAsset, get_asset, is_verified
 from invora.db.models import Wallet
 from invora.services.matching import MatchKind, record_transfer
 from invora.workers.cursor import get_or_init_cursor, next_range
 
 logger = logging.getLogger(__name__)
-
-NETWORK_TRON = "tron"
 
 
 @dataclass(frozen=True, slots=True)
@@ -39,6 +37,7 @@ class WalletBinding:
 
 @dataclass
 class ScanResult:
+    network: str = ""
     from_block: int | None = None
     to_block: int | None = None
     scanned_blocks: int = 0
@@ -49,6 +48,7 @@ class ScanResult:
     rejected: int = 0
     stopped_early: bool = False
     cursor: int = 0
+    error: str | None = None
 
     @property
     def did_work(self) -> bool:
@@ -82,30 +82,33 @@ async def load_bindings(session: AsyncSession, network: str) -> dict[str, Wallet
     return bindings
 
 
-class TronMatcher:
+class ChainMatcher:
     def __init__(
         self,
         *,
         session_factory: async_sessionmaker[AsyncSession],
-        client: TronClient,
-        network: str = NETWORK_TRON,
+        client: ChainAdapter,
+        network: str | None = None,
         safe_lag: int = 1,
         start_lag: int = 1,
         max_blocks_per_pass: int = 50,
     ) -> None:
         self._session_factory = session_factory
         self._client = client
-        self._network = network
+        # Адаптер знает свою сеть — дублировать её в конфигурации воркера незачем.
+        self._network = network or client.network
         self._safe_lag = safe_lag
         self._start_lag = start_lag
         self._max_blocks_per_pass = max_blocks_per_pass
 
     async def scan_once(self) -> ScanResult:
         async with self._session_factory() as session:
+            result = ScanResult(network=self._network)
             bindings = await load_bindings(session, self._network)
-            result = ScanResult()
             if not bindings:
-                logger.info("нет активных кошельков для %s — сканировать нечего", self._network)
+                logger.info(
+                    "нет активных кошельков для %s — сканировать нечего", self._network
+                )
                 return result
 
             latest = await self._client.latest_block()
@@ -124,47 +127,52 @@ class TronMatcher:
             if to_block < from_block:
                 return result
 
-            last_good = cursor.last_scanned_block
-            for number in range(from_block, to_block + 1):
-                try:
-                    transfers = await self._client.transfers_in_block(number)
-                except ChainError as exc:
-                    # Курсор не двигаем: пропущенный блок = потерянный платёж.
-                    logger.warning("блок %s не прочитан (%s), проход остановлен", number, exc)
-                    result.stopped_early = True
-                    break
+            outcome = await self._client.transfers_in_range(
+                from_block, to_block, set(bindings)
+            )
+            result.stopped_early = not outcome.complete
+            result.error = outcome.error
+            result.to_block = outcome.last_block
+            result.transfers_seen = len(outcome.events)
+            if outcome.last_block >= from_block:
+                result.scanned_blocks = outcome.last_block - from_block + 1
 
-                result.scanned_blocks += 1
-                last_good = number
-                for event in transfers:
-                    result.transfers_seen += 1
-                    binding = bindings.get(event.to_address)
-                    if binding is None:
-                        continue  # перевод не на наш адрес
-                    outcome = await record_transfer(
-                        session,
-                        wallet=binding.wallet,
-                        event=event,
-                        expected_contract=binding.contract,
+            for event in outcome.events:
+                binding = bindings.get(event.to_address)
+                if binding is None:
+                    continue  # перевод не на наш адрес
+                match = await record_transfer(
+                    session,
+                    wallet=binding.wallet,
+                    event=event,
+                    expected_contract=binding.contract,
+                )
+                if match.kind is MatchKind.MATCHED:
+                    result.matched += 1
+                    logger.info(
+                        "платёж найден: инвойс %s, %s raw, tx %s",
+                        match.invoice_id,
+                        event.amount_raw,
+                        event.tx_hash,
                     )
-                    if outcome.kind is MatchKind.MATCHED:
-                        result.matched += 1
-                        logger.info(
-                            "платёж найден: инвойс %s, %s raw, tx %s",
-                            outcome.invoice_id,
-                            event.amount_raw,
-                            event.tx_hash,
-                        )
-                    elif outcome.kind is MatchKind.UNMATCHED:
-                        result.unmatched += 1
-                        logger.warning("несопоставленный перевод: %s", outcome.reason)
-                    elif outcome.kind is MatchKind.DUPLICATE:
-                        result.duplicates += 1
-                    else:
-                        result.rejected += 1
+                elif match.kind is MatchKind.UNMATCHED:
+                    result.unmatched += 1
+                    logger.warning("несопоставленный перевод: %s", match.reason)
+                elif match.kind is MatchKind.DUPLICATE:
+                    result.duplicates += 1
+                else:
+                    result.rejected += 1
 
-            cursor.last_scanned_block = last_good
-            result.to_block = last_good
-            result.cursor = last_good
+            if outcome.last_block >= from_block:
+                cursor.last_scanned_block = outcome.last_block
+                result.cursor = outcome.last_block
+            if not outcome.complete:
+                logger.warning(
+                    "%s: диапазон прочитан не полностью (%s), курсор на %s",
+                    self._network,
+                    outcome.error,
+                    cursor.last_scanned_block,
+                )
+
             await session.commit()
             return result

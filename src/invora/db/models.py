@@ -120,6 +120,42 @@ class Base(DeclarativeBase):
     pass
 
 
+class RawAmount(sa.TypeDecorator):
+    """Целое число в младших единицах токена.
+
+    `BigInteger` здесь не годится, и это не придирка: у BSC-USD 18 знаков,
+    поэтому 10 токенов — это 10^19, что больше предела знакового 64-битного
+    целого (9.22·10^18). На PostgreSQL `BIGINT` упал бы с переполнением,
+    а SQLite молча перевёл бы значение в REAL и потерял точность — то есть
+    деньги поехали бы без единой ошибки в логах.
+
+    Поэтому: на PostgreSQL `NUMERIC(38,0)` (точно), на SQLite — строка
+    (SQLite не умеет ни произвольную точность, ни 128-битные целые).
+    Наружу значение всегда выходит обычным `int`.
+    """
+
+    impl = sa.Numeric(38, 0)
+    cache_ok = True
+
+    def load_dialect_impl(self, dialect: sa.Dialect):
+        if dialect.name == "sqlite":
+            return dialect.type_descriptor(String(64))
+        return dialect.type_descriptor(sa.Numeric(38, 0))
+
+    def process_bind_param(self, value, dialect: sa.Dialect):  # noqa: ARG002
+        if value is None:
+            return None
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise TypeError(f"денежная величина должна быть int, получено {type(value)!r}")
+        # На SQLite строка — единственный способ не потерять точность.
+        return str(value) if dialect.name == "sqlite" else value
+
+    def process_result_value(self, value, dialect: sa.Dialect):  # noqa: ARG002
+        if value is None:
+            return None
+        return int(value)
+
+
 class UtcDateTime(sa.TypeDecorator):
     """DateTime, который всегда возвращает aware-UTC — на любом диалекте.
 
@@ -257,13 +293,13 @@ class Invoice(TimestampMixin, Base):
 
     #: Сумма к оплате = amount_base_raw + tail * tail_unit(decimals).
     #: Именно её видит плательщик. Сравнение идёт ТОЛЬКО по ней.
-    amount_raw: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    amount_raw: Mapped[int] = mapped_column(RawAmount, nullable=False)
     #: Сумма без хвоста — то, что просил мерчант. Нужна для отчётности.
-    amount_base_raw: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    amount_base_raw: Mapped[int] = mapped_column(RawAmount, nullable=False)
     tail: Mapped[int] = mapped_column(Integer, nullable=False)
 
     currency_fiat: Mapped[str | None] = mapped_column(String(8))
-    amount_fiat: Mapped[int | None] = mapped_column(BigInteger)
+    amount_fiat: Mapped[int | None] = mapped_column(RawAmount)
 
     status: Mapped[InvoiceStatus] = mapped_column(
         _enum(InvoiceStatus, "invoice_status"),
@@ -275,8 +311,8 @@ class Invoice(TimestampMixin, Base):
     confirmations_required: Mapped[int] = mapped_column(Integer, default=19, nullable=False)
 
     #: Накоплено по всем связанным переводам.
-    received_raw: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
-    overpaid_raw: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    received_raw: Mapped[int] = mapped_column(RawAmount, default=0, nullable=False)
+    overpaid_raw: Mapped[int] = mapped_column(RawAmount, default=0, nullable=False)
 
     idempotency_key: Mapped[str | None] = mapped_column(String(128))
     expires_at: Mapped[datetime] = mapped_column(UtcDateTime, nullable=False)
@@ -329,7 +365,7 @@ class Transaction(Base):
     from_address: Mapped[str] = mapped_column(String(128), nullable=False)
     to_address: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
     contract: Mapped[str] = mapped_column(String(128), nullable=False)
-    amount_raw: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    amount_raw: Mapped[int] = mapped_column(RawAmount, nullable=False)
 
     confirmations: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     status: Mapped[TransactionStatus] = mapped_column(
@@ -370,7 +406,7 @@ class UnmatchedTransfer(Base):
     from_address: Mapped[str] = mapped_column(String(128), nullable=False)
     to_address: Mapped[str] = mapped_column(String(128), nullable=False)
     contract: Mapped[str] = mapped_column(String(128), nullable=False)
-    amount_raw: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    amount_raw: Mapped[int] = mapped_column(RawAmount, nullable=False)
     resolved_invoice_id: Mapped[int | None] = mapped_column(
         ForeignKey("invoices.id", ondelete="SET NULL")
     )
@@ -472,7 +508,7 @@ class LedgerEntry(Base):
     )
     kind: Mapped[LedgerKind] = mapped_column(_enum(LedgerKind, "ledger_kind"), nullable=False)
     #: Знак задаётся kind: topup положительный, charge отрицательный.
-    amount_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    amount_minor: Mapped[int] = mapped_column(RawAmount, nullable=False)
     currency: Mapped[str] = mapped_column(String(16), nullable=False)
     ref_invoice_id: Mapped[int | None] = mapped_column(
         ForeignKey("invoices.id", ondelete="SET NULL")

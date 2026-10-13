@@ -1,10 +1,8 @@
 """Точка входа фоновых воркеров Invora.
 
-Четыре независимых цикла в одном процессе:
-  * matcher   — читает новые блоки Tron и сопоставляет переводы с инвойсами;
-  * confirmer — считает подтверждения, закрывает инвойсы и ловит реорги;
-  * delivery  — разбирает очередь вебхуков;
-  * reaper    — закрывает просроченные инвойсы, освобождая уникальные суммы.
+На каждую включённую сеть запускаются свои матчер и конфирмер, плюс общие
+уборщик и доставка вебхуков. Сети независимы: падение чтения BSC не должно
+останавливать обработку Tron.
 
 Падение на одном проходе не останавливает воркер: иначе одна сетевая ошибка
 прекратила бы обработку платежей до ручного перезапуска. Ошибка логируется,
@@ -18,14 +16,17 @@ import logging
 import time
 from collections.abc import Awaitable, Callable
 
+from invora.chains.base import ChainAdapter
+from invora.chains.evm import EvmClient
 from invora.chains.tron import TronClient
+from invora.core.assets import assets_for_network
 from invora.core.config import Settings, get_settings
 from invora.core.security import SecretBox
 from invora.db.session import build_engine, build_session_factory
 from invora.webhooks.dispatcher import WebhookDispatcher
 from invora.workers.confirmer import Confirmer
 from invora.workers.delivery import WebhookDeliveryWorker
-from invora.workers.matcher import TronMatcher
+from invora.workers.matcher import ChainMatcher
 from invora.workers.reaper import InvoiceReaper
 
 logger = logging.getLogger(__name__)
@@ -55,35 +56,88 @@ async def run_loop(name: str, interval: float, action: Action, stop: asyncio.Eve
     logger.info("воркер %s остановлен", name)
 
 
+def build_adapters(settings: Settings) -> list[ChainAdapter]:
+    """Создать адаптеры сетей, включённых в конфигурации.
+
+    Сеть без RPC-адресов просто не создаётся — так BSC остаётся выключенной,
+    пока Tron не проверен живым платежом.
+    """
+    timeout = settings.webhook_timeout_seconds * 3
+    adapters: list[ChainAdapter] = []
+
+    if settings.tron_rpc_urls:
+        adapters.append(
+            TronClient(
+                settings.tron_rpc_urls,
+                api_key=settings.trongrid_api_key,
+                timeout=timeout,
+            )
+        )
+
+    if settings.bsc_rpc_urls:
+        contracts = {
+            asset.contract for asset in assets_for_network("bsc") if asset.contract
+        }
+        if not contracts:
+            logger.error(
+                "BSC включена, но в реестре нет верифицированного актива — сеть пропущена"
+            )
+        else:
+            adapters.append(
+                EvmClient(
+                    settings.bsc_rpc_urls,
+                    network="bsc",
+                    contracts=contracts,
+                    timeout=timeout,
+                )
+            )
+
+    if not adapters:
+        logger.error("не включено ни одной сети: проверьте INVORA_TRON_RPC_URLS")
+    return adapters
+
+
+def _scan_params(settings: Settings, network: str) -> tuple[int, int]:
+    """(безопасный отступ от вершины, потолок блоков за проход)."""
+    if network == "tron":
+        return settings.tron_safe_lag, settings.tron_max_blocks_per_pass
+    return settings.evm_safe_lag, settings.evm_max_blocks_per_pass
+
+
 def build_plan(settings: Settings, session_factory) -> list[tuple[str, float, Action]]:
     """Собрать список воркеров под текущую конфигурацию."""
-    client = TronClient(
-        settings.tron_rpc_urls,
-        api_key=settings.trongrid_api_key,
-        timeout=settings.webhook_timeout_seconds * 3,
-    )
-    matcher = TronMatcher(
-        session_factory=session_factory,
-        client=client,
-        safe_lag=settings.tron_safe_lag,
-        start_lag=settings.tron_safe_lag,
-        max_blocks_per_pass=settings.tron_max_blocks_per_pass,
-    )
-    confirmer = Confirmer(
-        session_factory=session_factory,
-        client=client,
-        reorg_window=settings.reorg_window_blocks,
-    )
+    plan: list[tuple[str, float, Action]] = []
+
+    for adapter in build_adapters(settings):
+        network = adapter.network
+        safe_lag, max_blocks = _scan_params(settings, network)
+
+        matcher = ChainMatcher(
+            session_factory=session_factory,
+            client=adapter,
+            network=network,
+            safe_lag=safe_lag,
+            start_lag=safe_lag,
+            max_blocks_per_pass=max_blocks,
+        )
+        confirmer = Confirmer(
+            session_factory=session_factory,
+            client=adapter,
+            network=network,
+            reorg_window=settings.reorg_window_blocks,
+        )
+        plan.append(
+            (f"matcher:{network}", settings.matcher_interval_seconds, matcher.scan_once)
+        )
+        plan.append(
+            (f"confirmer:{network}", settings.confirmer_interval_seconds, confirmer.run_once)
+        )
+
     reaper = InvoiceReaper(
         session_factory=session_factory,
         partial_grace_seconds=settings.partial_grace_seconds,
     )
-
-    plan: list[tuple[str, float, Action]] = [
-        ("matcher", settings.matcher_interval_seconds, matcher.scan_once),
-        ("confirmer", settings.confirmer_interval_seconds, confirmer.run_once),
-        ("reaper", settings.reaper_interval_seconds, reaper.run_once),
-    ]
+    plan.append(("reaper", settings.reaper_interval_seconds, reaper.run_once))
 
     if settings.secret_key:
         dispatcher = WebhookDispatcher(

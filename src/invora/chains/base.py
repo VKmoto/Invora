@@ -3,11 +3,16 @@
 Единица обмена между адаптерами сетей и матчером — `TransferEvent`.
 Адаптер сети отвечает за две вещи: привести адреса к канону и отдать
 нормализованные входящие переводы. Всё остальное сеть не знает.
+
+`RangeResult` существует ради одного свойства: матчер обязан знать, до какого
+блока он **реально** дочитал. Если адаптер вернул бы просто список переводов,
+то при сбое посередине диапазона курсор сдвинулся бы дальше прочитанного,
+и платежи из пропущенных блоков исчезли бы навсегда.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Protocol
 
 
@@ -43,7 +48,33 @@ class TransferEvent:
         return (self.tx_hash, self.log_index)
 
 
-class ChainAdapter(Protocol):
+@dataclass(frozen=True, slots=True)
+class RangeResult:
+    """Результат чтения диапазона блоков."""
+
+    events: list[TransferEvent] = field(default_factory=list)
+    #: Последний блок, который адаптер действительно прочитал.
+    #: При пустом диапазоне или отсутствии адресов остаётся `from_block - 1`:
+    #: курсор не должен двигаться за то, что не прочитано.
+    last_block: int = 0
+    #: Прочитан ли диапазон целиком.
+    complete: bool = True
+    error: str | None = None
+
+
+class BlockReader(Protocol):
+    """Минимум, нужный конфирмеру: вершина цепи и хеш конкретной высоты.
+
+    Отдельный протокол, потому что подтверждения и реорги устроены одинаково
+    во всех поддерживаемых сетях, а чтение переводов — по-разному.
+    """
+
+    async def latest_block(self) -> int: ...
+
+    async def block_hash(self, block_number: int) -> str | None: ...
+
+
+class ChainAdapter(BlockReader, Protocol):
     """Контракт адаптера сети."""
 
     network: str
@@ -54,6 +85,18 @@ class ChainAdapter(Protocol):
 
     async def latest_block(self) -> int: ...
 
-    async def fetch_transfers(self, from_block: int, to_block: int) -> list[TransferEvent]:
-        """Переводы в диапазоне блоков. Диапазон, а не адрес — см. §8 архитектуры."""
+    async def block_hash(self, block_number: int) -> str | None: ...
+
+    async def transfers_in_range(
+        self,
+        from_block: int,
+        to_block: int,
+        addresses: set[str] | frozenset[str],
+    ) -> RangeResult:
+        """Переводы в диапазоне блоков, только на указанные адреса.
+
+        Пустое множество адресов означает «искать нечего»: адаптер не делает
+        запросов и не двигает курсор. Это безопасное поведение по умолчанию —
+        пропустить блок хуже, чем задержаться.
+        """
         ...

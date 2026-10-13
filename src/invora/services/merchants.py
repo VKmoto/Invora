@@ -397,22 +397,29 @@ async def merchant_stats(
         )
     )
 
-    volume_rows = (
+    # Суммы считаются в Python, а не через `SUM` в SQL: на SQLite денежные
+    # величины хранятся строками, и SQL-сумма перевела бы их в REAL, потеряв
+    # точность на 18-значных активах. Объёмы здесь небольшие, так что это
+    # ещё и дешевле, чем риск молчаливой потери копеек.
+    paid_rows = (
         await session.execute(
             select(
                 Invoice.network,
                 Invoice.asset,
                 Invoice.decimals,
-                func.count(Invoice.id),
-                func.coalesce(func.sum(Invoice.received_raw), 0),
-            )
-            .where(
+                Invoice.received_raw,
+            ).where(
                 Invoice.merchant_id == merchant.id,
                 Invoice.status == InvoiceStatus.PAID,
             )
-            .group_by(Invoice.network, Invoice.asset, Invoice.decimals)
         )
     ).all()
+
+    buckets: dict[tuple[str, str, int], list[int]] = {}
+    for network, asset, decimals, received in paid_rows:
+        bucket = buckets.setdefault((network, asset, decimals), [0, 0])
+        bucket[0] += 1
+        bucket[1] += int(received or 0)
 
     wallets_active = await session.scalar(
         select(func.count(Wallet.id)).where(
@@ -444,9 +451,9 @@ async def merchant_stats(
                 asset=asset,
                 decimals=decimals,
                 invoices=count,
-                received_raw=int(total),
+                received_raw=total,
             )
-            for network, asset, decimals, count, total in volume_rows
+            for (network, asset, decimals), (count, total) in sorted(buckets.items())
         ],
     )
 

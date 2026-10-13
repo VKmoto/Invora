@@ -47,6 +47,11 @@ class Settings(BaseSettings):
     tron_usdt_contract: str = TRON_USDT_MAINNET
     tron_confirmations: int = TRON_CONFIRMATIONS_DEFAULT
 
+    # BSC выключена по умолчанию: сеть появится в работе только после того,
+    # как Tron проверен живым платежом. Пустой список = адаптер не создаётся.
+    bsc_rpc_urls: Annotated[list[str], NoDecode] = Field(default_factory=list)
+    bsc_confirmations: int = 15
+
     default_tolerance_bps: int = 100
     invoice_ttl_seconds: int = 1800
 
@@ -59,6 +64,9 @@ class Settings(BaseSettings):
     tron_safe_lag: int = 1
     # Потолок блоков за проход, чтобы догон после простоя не съел лимиты RPC.
     tron_max_blocks_per_pass: int = 50
+    # У EVM чтение идёт пачкой через eth_getLogs, поэтому проход шире.
+    evm_safe_lag: int = 1
+    evm_max_blocks_per_pass: int = 2_000
     # Сколько последних подтверждённых высот проверять на реорг.
     reorg_window_blocks: int = 20
 
@@ -82,11 +90,11 @@ class Settings(BaseSettings):
             return [int(part) for part in value.replace(" ", "").split(",") if part]
         return value
 
-    @field_validator("tron_rpc_urls", mode="before")
+    @field_validator("tron_rpc_urls", "bsc_rpc_urls", mode="before")
     @classmethod
     def _split_rpc_urls(cls, value: object) -> object:
         if value is None or value == "":
-            return ["https://api.trongrid.io"]
+            return []
         if isinstance(value, str):
             return [part.strip() for part in value.split(",") if part.strip()]
         return value
