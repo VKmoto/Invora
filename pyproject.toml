@@ -49,6 +49,8 @@ asyncio_mode = "auto"
 # Пакет лежит в src/ и не обязательно установлен в окружение — этого достаточно,
 # чтобы тесты работали сразу после клонирования.
 pythonpath = ["src"]
+# Кэш держим под .dev/, который уже в .gitignore.
+cache_dir = ".dev/.pytest_cache"
 filterwarnings = ["error::DeprecationWarning:invora.*"]
 
 [tool.ruff]

@@ -8,6 +8,9 @@ dist/
 .venv/
 venv/
 .pytest_cache/
+# pytest создаёт такой каталог, если не смог записать .pytest_cache
+# (например, песочница запретила). В репозиторий он попадать не должен.
+pytest-cache-files-*/
 .ruff_cache/
 .coverage
 htmlcov/
