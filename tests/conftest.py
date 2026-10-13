@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 # Изоляция от локального .env ДО импорта приложения: `create_app()` читает
 # настройки уже при импорте модуля, и патч, применённый после, опоздает —
 # в тесты попадут боевой DSN и секреты из .env разработчика.
-from invora.core.config import Settings, get_settings
+from invora.core.config import Settings, get_settings  # noqa: E402
 
 Settings.model_config["env_file"] = None
 get_settings.cache_clear()
@@ -33,6 +33,29 @@ from invora.db.session import (  # noqa: E402
     build_session_factory,
     init_models,
 )
+
+#: Ключ шифрования для тестов. Генерируется, а не хранится константой:
+#: в репозитории не должно быть даже тестовых секретов, которые легко
+#: скопировать в прод по невнимательности.
+TEST_SECRET_KEY = SecretBox.generate_key()
+
+
+@pytest.fixture(autouse=True)
+def valid_configuration(monkeypatch):
+    """Рабочая конфигурация для всех тестов.
+
+    Приложение отказывается стартовать без ключа шифрования и на SQLite
+    в проде — и это правильно. Но тестам нужен рабочий старт, поэтому
+    минимально валидные значения подставляются всем сразу: иначе каждый
+    тест, поднимающий приложение, пришлось бы обвязывать одинаково.
+
+    База — в памяти, чтобы тесты не оставляли файлов.
+    """
+    monkeypatch.setenv("INVORA_SECRET_KEY", TEST_SECRET_KEY)
+    monkeypatch.setenv("INVORA_DATABASE_URL", "sqlite+aiosqlite:///:memory:")
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
 
 # Канонический контракт USDT TRC20 — одновременно валидный адрес Tron.
 USDT_CONTRACT = "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t"

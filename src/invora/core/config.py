@@ -32,6 +32,12 @@ class Settings(BaseSettings):
     secret_key: str = ""
 
     telegram_bot_token: str = ""
+    #: Имя бота без @ — для кнопки «Подключить» на лендинге.
+    #: Пусто означает, что кнопка не показывается: выдумывать ссылку нельзя.
+    telegram_bot_username: str = ""
+    #: Текст предложения на лендинге. Вынесен в настройку, чтобы менять оффер
+    #: без правки вёрстки и деплоя.
+    landing_note: str = ""
     admin_telegram_ids: Annotated[list[int], NoDecode] = Field(default_factory=list)
 
     public_base_url: str = "http://127.0.0.1:8000"

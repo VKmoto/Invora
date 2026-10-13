@@ -63,6 +63,7 @@ async def lifespan(app: FastAPI):
 
 
 def create_app() -> FastAPI:
+    from invora.api.landing import register_landing
     from invora.api.routes import invoices, stars, webhooks
 
     settings = get_settings()
@@ -127,6 +128,7 @@ def create_app() -> FastAPI:
     app.include_router(invoices.router)
     app.include_router(stars.router)
     app.include_router(webhooks.router)
+    register_landing(app)
     return app
 
 
