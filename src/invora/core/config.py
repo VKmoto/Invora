@@ -40,6 +40,14 @@ class Settings(BaseSettings):
     landing_note: str = ""
     admin_telegram_ids: Annotated[list[int], NoDecode] = Field(default_factory=list)
 
+    #: Наши собственные адреса приёма оплаты за пакеты, через запятую:
+    #: `tron:TX…,bsc:0x…`. Пусто означает, что оплата криптой не предлагается.
+    #:
+    #: Это НЕ кошельки мерчантов: сюда приходят деньги за наш сервис, и
+    #: смешивать их в одном списке нельзя — иначе счёт за пакет и счёт
+    #: за товар клиента оказались бы в одной куче.
+    company_wallets: str = ""
+
     public_base_url: str = "http://127.0.0.1:8000"
 
     tron_network: TronNetwork = "mainnet"
@@ -224,6 +232,26 @@ class Settings(BaseSettings):
     @property
     def is_sqlite(self) -> bool:
         return self.database_url.startswith("sqlite")
+
+    @property
+    def company_wallet_map(self) -> dict[str, str]:
+        """Наши адреса приёма оплаты за пакеты: сеть → адрес.
+
+        Формат настройки — `tron:TX…,bsc:0x…`. Разбор терпим к пробелам и
+        к мусору: одна опечатка в списке не должна ронять запуск сервиса,
+        она должна просто не дать предложить оплату в этой сети.
+        """
+        result: dict[str, str] = {}
+        for chunk in (self.company_wallets or "").split(","):
+            part = chunk.strip()
+            if not part or ":" not in part:
+                continue
+            network, address = part.split(":", 1)
+            network = network.strip().lower()
+            address = address.strip()
+            if network and address:
+                result[network] = address
+        return result
 
     @property
     def tron_primary_rpc(self) -> str:

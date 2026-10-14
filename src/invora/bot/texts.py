@@ -16,6 +16,7 @@ from html import escape
 from invora.chains.base import NATIVE_CONTRACT
 from invora.core.assets import NATIVE_DECIMALS, NATIVE_SYMBOLS
 from invora.core.money import format_raw
+from invora.core.tariffs import CURRENCY, format_amount
 from invora.db.models import ApiKey, Invoice, Merchant, UnmatchedTransfer, Wallet
 from invora.db.models import utcnow
 from invora.services.merchants import MerchantStats
@@ -458,6 +459,175 @@ def invoice_card_text(card, *, now: datetime | None = None) -> str:  # noqa: ANN
     else:
         lines += ["", "<i>Переводов по этому счёту ещё не было.</i>"]
     return "\n".join(lines)
+
+
+def tariff_text(state, movements: list, *, packages) -> str:  # noqa: ANN001
+    """Экран «Тариф и баланс».
+
+    Показывает РОВНО то, что нужно, чтобы решить «платить или нет»: сколько
+    осталось бесплатных, сколько на балансе, сколько стоит счёт дальше и что
+    даёт каждый пакет. Никаких «свяжитесь с нами» вместо цены.
+    """
+    lines = [
+        "💎 <b>Тариф и баланс</b>",
+        "",
+        f"Тариф: <b>{esc(state.plan)}</b>",
+        f"Бесплатных инвойсов в этом месяце: <b>{state.free_left}</b> "
+        f"из {state.free_limit}",
+    ]
+    if state.free_left == 0:
+        lines.append(
+            f"Дальше каждый счёт стоит "
+            f"<b>{format_amount(state.price_per_invoice_minor)} "
+            f"{esc(CURRENCY)}</b>"
+        )
+    lines += [
+        "",
+        f"Баланс: <b>{format_amount(state.balance_minor)} {esc(CURRENCY)}</b>",
+    ]
+
+    if state.blocked:
+        lines += [
+            "",
+            f"⛔️ <b>Выставлять счета нельзя: {esc(state.reason or '')}</b>",
+            "Пополните баланс, чтобы продолжить.",
+        ]
+    elif state.in_grace and state.grace_until is not None:
+        lines += [
+            "",
+            "⚠️ Бесплатные кончились, баланс исчерпан. Сервис продолжает "
+            f"работать до <b>{state.grace_until.strftime('%d.%m %H:%M UTC')}</b>, "
+            "потом счета перестанут создаваться.",
+        ]
+    elif state.beyond_free:
+        lines += [
+            "",
+            f"Сверх бесплатных выставлено счетов: <b>{state.beyond_free}</b>",
+        ]
+
+    if movements:
+        lines += ["", "<b>Движения баланса</b>"]
+        for entry in movements:
+            sign = "+" if entry.amount_minor >= 0 else "−"
+            lines.append(
+                f"· {sign}{format_amount(abs(entry.amount_minor))} "
+                f"{esc(entry.currency)} — {esc((entry.description or '')[:60])}"
+            )
+
+    lines += ["", "<b>Пакеты инвойсов</b>"]
+    for package in packages:
+        per = format_amount(package.per_invoice_minor)
+        stars = f", {package.stars} ⭐" if package.stars else ""
+        lines.append(
+            f"· <b>{esc(package.title)}</b> — {package.invoices} инвойсов за "
+            f"<b>{format_amount(package.price_minor)} {esc(CURRENCY)}</b>{stars}\n"
+            f"   это {per} {esc(CURRENCY)} за инвойс"
+        )
+    lines += ["", "<i>Купленный пакет начисляется на баланс сразу после оплаты.</i>"]
+    return "\n".join(lines)
+
+
+def topup_invoice_text(invoice, package, *, network: str) -> str:  # noqa: ANN001
+    """Счёт на оплату пакета криптой: адрес и ТОЧНАЯ сумма.
+
+    Сумма показывается та же, что в счёте, вместе с «хвостом»: платёж
+    сопоставляется по ней, и округление отправителем оставит деньги
+    неопознанными.
+    """
+    return (
+        f"🧾 <b>Оплата пакета «{esc(package.title)}»</b>\n\n"
+        f"Сумма: <b>{money(invoice.amount_raw, invoice.decimals)} "
+        f"{esc(invoice.asset)}</b>\n"
+        f"Сеть: <b>{esc(network)}</b>\n"
+        f"Счёт: <code>{esc(invoice.public_id)}</code>\n\n"
+        "Отправьте <b>ровно эту сумму</b> — по «хвосту» платёж находит ваш счёт. "
+        "Если округлить, деньги придут, но зачислятся вручную.\n\n"
+        f"<i>Пакет: {package.invoices} инвойсов за "
+        f"{format_amount(package.price_minor)} {esc(CURRENCY)}.</i>"
+    )
+
+
+def package_granted_text(package, *, balance_minor: int) -> str:  # noqa: ANN001
+    return (
+        f"✅ <b>Пакет «{esc(package.title)}» начислен</b>\n\n"
+        f"Инвойсов в пакете: <b>{package.invoices}</b>\n"
+        f"Баланс: <b>{format_amount(balance_minor)} {esc(CURRENCY)}</b>\n\n"
+        "Списание идёт автоматически после исчерпания бесплатных."
+    )
+
+
+def demo_invoice_text(invoice, *, address: str) -> str:  # noqa: ANN001
+    """Тестовый счёт: адрес и точная сумма, чтобы заплатить самому себе.
+
+    Отдельный текст, а не карточка счёта: здесь цель другая — не разобраться
+    в состоянии, а совершить платёж. Поэтому адрес и сумма стоят рядом
+    и крупно, без состояния и подтверждений.
+    """
+    return (
+        "🧪 <b>Тестовый платёж</b>\n\n"
+        "Проверим весь путь целиком: вы отправите минимальную сумму себе же, "
+        "а сервис её найдёт, подтвердит и покажет.\n\n"
+        f"Отправьте ровно <b>{money(invoice.amount_raw, invoice.decimals)} "
+        f"{esc(invoice.asset)}</b>\n"
+        f"на адрес\n<code>{esc(address)}</code>\n\n"
+        f"Счёт: <code>{esc(invoice.public_id)}</code>, "
+        "действует 30 минут.\n\n"
+        "<i>«Хвост» суммы обязателен: именно по нему платёж связывается "
+        "с этим счётом. Округлите — и он попадёт в несопоставленные.</i>\n\n"
+        "После отправки нажмите «Проверить»."
+    )
+
+
+def demo_success_text(invoice) -> str:  # noqa: ANN001
+    """Поздравление после успешной проверки — и что делать дальше."""
+    return (
+        "✅ <b>Платёж прошёл весь путь</b>\n\n"
+        f"Счёт <code>{esc(invoice.public_id)}</code> оплачен, "
+        "подтверждения собраны, событие вебхука поставлено в очередь.\n\n"
+        "Значит, работает: кошелёк принимает, индексер видит, сопоставление "
+        "находит, подтверждения считаются.\n\n"
+        "Дальше — встроить вызов в своего бота. Готовый пример: раздел "
+        "«Помощь» → «Пример кода»."
+    )
+
+
+def code_sample_text(*, base_url: str) -> str:
+    """Пример интеграции под копирование.
+
+    Два варианта, потому что аудитория разная: curl — чтобы проверить
+    из терминала за минуту, aiogram — потому что целевые мерчанты пишут
+    ботов именно на нём.
+    """
+    api = (base_url or "https://ваш-домен").rstrip("/")
+    return (
+        "📋 <b>Пример кода</b>\n\n"
+        "<b>1. Из терминала (проверить за минуту)</b>\n"
+        "<pre>curl -X POST "
+        f"{esc(api)}/v1/invoices \\\n"
+        "  -H \"Authorization: Bearer ВАШ_КЛЮЧ\" \\\n"
+        "  -H \"Content-Type: application/json\" \\\n"
+        "  -d '{\"amount\": \"10.00\", \"asset\": \"USDT\",\n"
+        "       \"network\": \"tron\", \"ttl_seconds\": 1800}'</pre>\n"
+        "В ответе придёт <code>amount</code> с «хвостом» и адрес. Покажите "
+        "эту сумму покупателю — он должен отправить ровно её.\n\n"
+        "<b>2. В боте на aiogram</b>\n"
+        "<pre>import httpx\n\n"
+        "async def create_payment(amount: str) -> dict:\n"
+        "    async with httpx.AsyncClient() as client:\n"
+        "        response = await client.post(\n"
+        f"            \"{esc(api)}/v1/invoices\",\n"
+        "            headers={\"Authorization\": f\"Bearer {API_KEY}\"},\n"
+        "            json={\"amount\": amount, \"asset\": \"USDT\",\n"
+        "                  \"network\": \"tron\"},\n"
+        "            timeout=15,\n"
+        "        )\n"
+        "        response.raise_for_status()\n"
+        "        return response.json()</pre>\n"
+        "<b>3. Событие вебхука</b>\n"
+        "Когда платёж подтверждён, придёт <code>payment.confirmed</code> "
+        "с заголовком <code>X-Invora-Signature</code>. Проверяйте подпись "
+        "и выдавайте товар только по этому событию."
+    )
 
 
 def error_text(message: str) -> str:

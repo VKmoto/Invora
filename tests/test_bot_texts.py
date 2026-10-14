@@ -62,6 +62,20 @@ HANDLED_CALLBACKS = {
     "pay:list:2",
     "pay:card:1",
     "pay:find",
+    # Тариф и баланс. Пакеты перечислены все: список ведётся вручную и служит
+    # спецификацией, поэтому новый пакет обязан здесь появиться.
+    "menu:tariff",
+    "tariff:pay:crypto:start",
+    "tariff:pay:crypto:growth",
+    "tariff:pay:crypto:scale",
+    "tariff:pay:stars:start",
+    "tariff:pay:stars:growth",
+    "tariff:pay:stars:scale",
+    "tariff:check:start",
+    # Тестовый платёж и пример кода.
+    "menu:demo",
+    "demo:check:1",
+    "help:code",
     # Пульт владельца сервиса.
     "admin:main",
     "admin:networks",
@@ -418,6 +432,31 @@ def _payments_callbacks() -> set[str]:
     produced |= callback_data_of(keyboards.payments_menu([row], page=2, pages=3))
     produced |= callback_data_of(keyboards.payments_menu([], page=0, pages=1))
     produced |= callback_data_of(keyboards.invoice_card_menu(invoice_id=1))
+    produced |= _tariff_callbacks()
+    return produced
+
+
+def _tariff_callbacks() -> set[str]:
+    """Кнопки покупки пакетов: обе оплаты и проверка платежа."""
+    from invora.bot import keyboards
+    from invora.core.tariffs import PACKAGES
+
+    produced: set[str] = set()
+    produced |= callback_data_of(
+        keyboards.tariff_menu(
+            packages=PACKAGES, can_pay_crypto=True, can_pay_stars=True
+        )
+    )
+    # Ни один способ оплаты не настроен: кнопок быть не должно, но и падать
+    # от этого экран не должен.
+    produced |= callback_data_of(
+        keyboards.tariff_menu(
+            packages=PACKAGES, can_pay_crypto=False, can_pay_stars=False
+        )
+    )
+    produced |= callback_data_of(keyboards.topup_menu(package_id="start"))
+    produced |= callback_data_of(keyboards.demo_menu(invoice_id=1))
+    produced |= callback_data_of(keyboards.help_menu())
     return produced
 
 

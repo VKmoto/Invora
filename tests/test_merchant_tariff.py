@@ -1,0 +1,537 @@
+"""Тариф, квота, списание и покупка пакетов.
+
+Проверяется то, из-за чего этот модуль вообще появился: сервис должен уметь
+СЧИТАТЬ деньги, а не только принимать их. Три свойства важнее остальных:
+
+  * бесплатные инвойсы не списывают баланс, а платные — списывают;
+  * при исчерпанном балансе счёт не создаётся вовсе (а не создаётся «на потом»);
+  * пакет не начисляется дважды ни при повторном нажатии, ни при повторной
+    доставке платежа от Telegram.
+"""
+
+from __future__ import annotations
+
+from datetime import timedelta
+from decimal import Decimal
+from types import SimpleNamespace
+
+import pytest
+
+from invora.bot import texts
+from invora.bot.handlers import tariff as handler
+from invora.bot.handlers import wallets as wallet_handler
+from invora.core.config import Settings
+from invora.core.money import Asset, to_raw
+from invora.core.tariffs import (
+    CURRENCY,
+    FREE_INVOICES_PER_MONTH,
+    GRACE_DAYS,
+    PACKAGES,
+    PRICE_PER_INVOICE_MINOR,
+    find_package,
+    format_amount,
+)
+from invora.db.models import (
+    Invoice,
+    InvoiceStatus,
+    LedgerEntry,
+    LedgerKind,
+    Merchant,
+    MerchantStatus,
+    utcnow,
+)
+from invora.services import billing
+from invora.services.invoices import create_invoice
+from invora.services.merchants import add_wallet
+from tests.bot_fakes import FakeCallbackQuery, FakeMessage
+
+USDT_CONTRACT = "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t"
+USDT = Asset(network="tron", symbol="USDT", contract=USDT_CONTRACT, decimals=6)
+START = find_package("start")
+COMPANY_ADDRESS = "TF2Hxh3wAqWdQrUp4572DapTypv6G9zANf"
+
+
+async def _wallet(session, merchant):  # noqa: ANN001, ANN202
+    return await add_wallet(
+        session, merchant, network="tron", asset_symbol="USDT", address=USDT_CONTRACT
+    )
+
+
+async def _spend_free_quota(session, merchant, wallet, *, count=None):  # noqa: ANN001
+    """Израсходовать бесплатные инвойсы месяца."""
+    limit = FREE_INVOICES_PER_MONTH if count is None else count
+    for _ in range(limit):
+        await create_invoice(
+            session,
+            merchant=merchant,
+            wallet=wallet,
+            asset=USDT,
+            amount_base_raw=to_raw(Decimal("10"), 6),
+            confirmations_required=19,
+            ttl_seconds=1800,
+            tolerance_bps=100,
+        )
+    await session.flush()
+
+
+class TestQuota:
+    async def test_fresh_merchant_has_the_full_free_quota(self, session, merchant) -> None:
+        state = await billing.quota_state(session, merchant)
+
+        assert state.free_limit == FREE_INVOICES_PER_MONTH
+        assert state.free_left == FREE_INVOICES_PER_MONTH
+        assert state.balance_minor == 0
+        assert not state.blocked, "новый мерчант заблокирован без причины"
+
+    async def test_free_invoices_are_not_charged(self, session, merchant) -> None:
+        wallet = await _wallet(session, merchant)
+        await _spend_free_quota(session, merchant, wallet, count=3)
+
+        state = await billing.quota_state(session, merchant)
+
+        assert state.used_this_month == 3
+        assert state.beyond_free == 0
+        assert await billing.balance_minor(session, merchant.id) == 0
+        charges = (
+            await session.execute(
+                LedgerEntry.__table__.select().where(
+                    LedgerEntry.kind == LedgerKind.CHARGE
+                )
+            )
+        ).all()
+        assert charges == [], "за бесплатные инвойсы списали деньги"
+
+    async def test_invoice_beyond_the_quota_charges_the_balance(self, session, merchant) -> None:
+        """Сверх лимита счёт стоит денег — и это видно в журнале."""
+        wallet = await _wallet(session, merchant)
+        await billing.grant_package(
+            session, merchant, START, description="проверка"
+        )
+        await _spend_free_quota(session, merchant, wallet)
+
+        invoice, _allocation, created = await create_invoice(
+            session,
+            merchant=merchant,
+            wallet=wallet,
+            asset=USDT,
+            amount_base_raw=to_raw(Decimal("10"), 6),
+            confirmations_required=19,
+            ttl_seconds=1800,
+            tolerance_bps=100,
+        )
+        await session.flush()
+
+        assert created
+        assert await billing.balance_minor(session, merchant.id) == (
+            START.price_minor - PRICE_PER_INVOICE_MINOR
+        )
+        charge = await session.scalar(
+            LedgerEntry.__table__.select().where(LedgerEntry.ref_invoice_id == invoice.id)
+        )
+        assert charge is not None, "списание не записано"
+
+    async def test_no_balance_blocks_new_invoices(self, session, merchant) -> None:
+        """Счёт не создаётся вовсе: занять адрес и сумму впустую нельзя."""
+        wallet = await _wallet(session, merchant)
+        await _spend_free_quota(session, merchant, wallet)
+
+        with pytest.raises(Exception, match="бесплатные инвойсы исчерпаны"):
+            await create_invoice(
+                session,
+                merchant=merchant,
+                wallet=wallet,
+                asset=USDT,
+                amount_base_raw=to_raw(Decimal("10"), 6),
+                confirmations_required=19,
+                ttl_seconds=1800,
+                tolerance_bps=100,
+            )
+
+        state = await billing.quota_state(session, merchant)
+        assert state.blocked
+        assert state.free_left == 0
+
+    async def test_grace_period_keeps_working_after_the_balance_runs_out(
+        self, session, merchant
+    ) -> None:
+        """Мерчант, который платил и исчерпал, получает время на пополнение."""
+        wallet = await _wallet(session, merchant)
+        await billing.grant_package(session, merchant, START, description="было")
+        await _spend_free_quota(session, merchant, wallet)
+        # Тратим весь баланс: списаний ровно на сумму пакета.
+        spends = START.price_minor // PRICE_PER_INVOICE_MINOR
+        for _ in range(spends):
+            await create_invoice(
+                session,
+                merchant=merchant,
+                wallet=wallet,
+                asset=USDT,
+                amount_base_raw=to_raw(Decimal("10"), 6),
+                confirmations_required=19,
+                ttl_seconds=1800,
+                tolerance_bps=100,
+            )
+        await session.flush()
+
+        state = await billing.quota_state(session, merchant)
+
+        assert state.balance_minor == 0
+        assert not state.blocked, "грейс-период не сработал сразу после исчерпания"
+        assert state.in_grace
+        assert state.grace_until is not None
+
+    async def test_grace_expires(self, session, merchant) -> None:
+        """По истечении грейса работа останавливается, и причина названа."""
+        wallet = await _wallet(session, merchant)
+        await billing.grant_package(session, merchant, START, description="было")
+        await _spend_free_quota(session, merchant, wallet)
+        spends = START.price_minor // PRICE_PER_INVOICE_MINOR
+        for _ in range(spends):
+            await create_invoice(
+                session,
+                merchant=merchant,
+                wallet=wallet,
+                asset=USDT,
+                amount_base_raw=to_raw(Decimal("10"), 6),
+                confirmations_required=19,
+                ttl_seconds=1800,
+                tolerance_bps=100,
+            )
+        await session.flush()
+
+        later = utcnow() + timedelta(days=GRACE_DAYS + 1)
+        state = await billing.quota_state(session, merchant, now=later)
+
+        assert state.blocked
+        assert "срок пополнения вышел" in (state.reason or "")
+
+    async def test_suspended_merchant_is_blocked_regardless_of_balance(
+        self, session, merchant
+    ) -> None:
+        wallet = await _wallet(session, merchant)
+        await billing.grant_package(session, merchant, START, description="есть")
+        await _spend_free_quota(session, merchant, wallet)
+        merchant.status = MerchantStatus.SUSPENDED
+
+        state = await billing.quota_state(session, merchant)
+
+        assert state.blocked
+        assert "приостановлен" in (state.reason or "")
+
+    async def test_service_merchant_is_not_billed(self, session, settings) -> None:
+        """Наши собственные счета на пополнение тарифицировать нечем."""
+        service = await billing.service_merchant(session, settings)
+        assert service.telegram_id == billing.SERVICE_TELEGRAM_ID
+        state = await billing.quota_state(session, service)
+        assert state.used_this_month == 0
+
+
+class TestPackages:
+    async def test_grant_increases_the_balance(self, session, merchant) -> None:
+        await billing.grant_package(session, merchant, START, description="тест")
+        await session.flush()
+
+        assert await billing.balance_minor(session, merchant.id) == START.price_minor
+
+    async def test_movements_are_visible(self, session, merchant) -> None:
+        await billing.grant_package(session, merchant, START, description="пакет")
+        await session.flush()
+
+        movements = await billing.ledger_movements(session, merchant.id)
+
+        assert len(movements) == 1
+        assert movements[0].kind is LedgerKind.TOPUP
+        assert movements[0].currency == CURRENCY
+
+    def test_catalog_prices_per_invoice_drop(self) -> None:
+        """Больший пакет обязан быть выгоднее — иначе его незачем покупать."""
+        per_invoice = [item.per_invoice_minor for item in PACKAGES]
+        assert per_invoice == sorted(per_invoice, reverse=True)
+        assert all(item.price_minor > 0 and item.stars > 0 for item in PACKAGES)
+
+    def test_unknown_package_is_none(self) -> None:
+        assert find_package("нет-такого") is None
+        assert find_package("") is None
+
+
+class TestCryptoTopUp:
+    async def test_topup_invoice_uses_our_address_and_names_the_buyer(
+        self, session, merchant, settings
+    ) -> None:
+        settings.company_wallets = f"tron:{COMPANY_ADDRESS}"
+
+        invoice, created = await billing.create_topup_invoice(
+            session, settings, merchant, START
+        )
+        await session.flush()
+
+        assert created
+        assert invoice.amount_base_raw == START.price_minor
+        assert invoice.idempotency_key == billing.topup_key(merchant.id, START.id)
+        parsed = await billing.package_from_topup_key(invoice.idempotency_key)
+        assert parsed is not None
+        assert parsed[0] == merchant.id
+        assert parsed[1].id == START.id
+
+    async def test_second_request_returns_the_same_invoice(
+        self, session, merchant, settings
+    ) -> None:
+        """Повторное нажатие не должно создавать второй счёт."""
+        settings.company_wallets = f"tron:{COMPANY_ADDRESS}"
+        first, _ = await billing.create_topup_invoice(session, settings, merchant, START)
+        await session.flush()
+        second, created = await billing.create_topup_invoice(
+            session, settings, merchant, START
+        )
+
+        assert not created
+        assert second.id == first.id
+
+    async def test_unpaid_invoice_does_not_grant(self, session, merchant, settings) -> None:
+        settings.company_wallets = f"tron:{COMPANY_ADDRESS}"
+        await billing.create_topup_invoice(session, settings, merchant, START)
+        await session.flush()
+
+        with pytest.raises(billing.BillingError, match="не подтверждена"):
+            await billing.confirm_topup(session, merchant, START)
+
+        assert await billing.balance_minor(session, merchant.id) == 0
+
+    async def test_paid_invoice_grants_exactly_once(self, session, merchant, settings) -> None:
+        """Повторная проверка не должна начислять пакет второй раз."""
+        settings.company_wallets = f"tron:{COMPANY_ADDRESS}"
+        invoice, _ = await billing.create_topup_invoice(session, settings, merchant, START)
+        invoice.status = InvoiceStatus.PAID
+        await session.flush()
+
+        await billing.confirm_topup(session, merchant, START)
+        await session.flush()
+        assert await billing.balance_minor(session, merchant.id) == START.price_minor
+
+        with pytest.raises(billing.BillingError, match="уже начислен"):
+            await billing.confirm_topup(session, merchant, START)
+
+        assert await billing.balance_minor(session, merchant.id) == START.price_minor
+
+    async def test_unconfigured_network_is_refused(self, session, merchant, settings) -> None:
+        settings.company_wallets = ""
+        with pytest.raises(billing.BillingError, match="не настроена"):
+            await billing.create_topup_invoice(session, settings, merchant, START)
+
+
+class TestStarsTopUp:
+    async def test_stars_payment_grants_the_package(self, session, merchant) -> None:
+        await billing.grant_by_stars(session, merchant, START, charge_id="111")
+        await session.flush()
+
+        assert await billing.balance_minor(session, merchant.id) == START.price_minor
+
+    async def test_repeated_delivery_does_not_grant_twice(self, session, merchant) -> None:
+        """Telegram доставляет платёж повторно — пакет обязан начислиться раз."""
+        await billing.grant_by_stars(session, merchant, START, charge_id="111")
+        await session.flush()
+
+        with pytest.raises(billing.BillingError, match="уже начислен"):
+            await billing.grant_by_stars(session, merchant, START, charge_id="111")
+
+        assert await billing.balance_minor(session, merchant.id) == START.price_minor
+
+    async def test_similar_charge_ids_are_not_confused(self, session, merchant) -> None:
+        """Платёж 123 и платёж 9123 — разные платежи.
+
+        Поиск по вхождению подстроки счёл бы второй повторным и отказал бы
+        в законной покупке.
+        """
+        await billing.grant_by_stars(session, merchant, START, charge_id="123")
+        await session.flush()
+        await billing.grant_by_stars(session, merchant, START, charge_id="9123")
+        await session.flush()
+
+        assert await billing.balance_minor(session, merchant.id) == 2 * START.price_minor
+
+
+class TestTariffScreen:
+    async def test_screen_shows_quota_balance_and_prices(self, session, merchant) -> None:
+        state = await billing.quota_state(session, merchant)
+        movements = await billing.ledger_movements(session, merchant.id)
+
+        text = texts.tariff_text(state, movements, packages=PACKAGES)
+
+        assert f"из {FREE_INVOICES_PER_MONTH}" in text
+        assert format_amount(PACKAGES[0].price_minor) in text
+        assert "за инвойс" in text
+
+    async def test_blocked_reason_is_shown(self, session, merchant) -> None:
+        wallet = await _wallet(session, merchant)
+        await _spend_free_quota(session, merchant, wallet)
+        state = await billing.quota_state(session, merchant)
+
+        text = texts.tariff_text(state, [], packages=PACKAGES)
+
+        assert "нельзя" in text
+        assert "исчерпаны" in text
+
+    async def test_grace_deadline_is_shown(self, session, merchant) -> None:
+        from dataclasses import replace
+
+        state = await billing.quota_state(session, merchant)
+        state = replace(state, grace_until=utcnow() + timedelta(days=2))
+
+        text = texts.tariff_text(state, [], packages=PACKAGES)
+
+        assert "продолжает" in text
+
+    async def test_screen_opens_and_offers_both_payments(self, session, merchant) -> None:
+        callback = FakeCallbackQuery(data="menu:tariff", message=FakeMessage())
+        settings = Settings(
+            secret_key="",
+            telegram_bot_token="123:abc",
+            company_wallets=f"tron:{COMPANY_ADDRESS}",
+        )
+
+        await handler.show_tariff(callback, session, merchant, settings)
+
+        text = callback.message.last_edit.text
+        assert "Тариф и баланс" in text
+        markup = str(callback.message.last_edit.markup)
+        assert "tariff:pay:crypto:start" in markup
+        assert "tariff:pay:stars:start" in markup
+
+    async def test_no_payment_methods_means_no_buttons(self, session, merchant) -> None:
+        """Кнопка оплаты, которая ведёт в отказ, хуже её отсутствия."""
+        callback = FakeCallbackQuery(data="menu:tariff", message=FakeMessage())
+        settings = Settings(secret_key="", telegram_bot_token="", company_wallets="")
+
+        await handler.show_tariff(callback, session, merchant, settings)
+
+        markup = str(callback.message.last_edit.markup)
+        assert "tariff:pay:crypto" not in markup
+        assert "tariff:pay:stars" not in markup
+
+    async def test_crypto_button_shows_the_invoice(self, session, merchant) -> None:
+        callback = FakeCallbackQuery(
+            data="tariff:pay:crypto:start", message=FakeMessage()
+        )
+        settings = Settings(secret_key="", company_wallets=f"tron:{COMPANY_ADDRESS}")
+
+        await handler.pay_crypto(callback, session, merchant, settings)
+
+        text = callback.message.last_edit.text
+        assert "Оплата пакета" in text
+        assert "ровно эту сумму" in text
+        assert COMPANY_ADDRESS not in text, "адрес должен быть в счёте, а не в подписи"
+
+    async def test_check_before_payment_answers_without_granting(
+        self, session, merchant, settings
+    ) -> None:
+        settings.company_wallets = f"tron:{COMPANY_ADDRESS}"
+        await billing.create_topup_invoice(session, settings, merchant, START)
+        await session.flush()
+        callback = FakeCallbackQuery(data="tariff:check:start", message=FakeMessage())
+
+        await handler.check_crypto(callback, session, merchant)
+
+        assert await billing.balance_minor(session, merchant.id) == 0
+        assert callback.last_answer[0], "бот промолчал вместо объяснения"
+
+    async def test_check_after_payment_grants_and_reports(
+        self, session, merchant, settings
+    ) -> None:
+        settings.company_wallets = f"tron:{COMPANY_ADDRESS}"
+        invoice, _ = await billing.create_topup_invoice(session, settings, merchant, START)
+        invoice.status = InvoiceStatus.PAID
+        await session.flush()
+        callback = FakeCallbackQuery(data="tariff:check:start", message=FakeMessage())
+
+        await handler.check_crypto(callback, session, merchant)
+
+        assert await billing.balance_minor(session, merchant.id) == START.price_minor
+        assert "начислен" in callback.message.last_sent.text
+
+
+class TestStarsFlow:
+    async def test_stars_invoice_names_the_buyer(self, session, merchant) -> None:
+        callback = FakeCallbackQuery(data="tariff:pay:stars:start", message=FakeMessage())
+        settings = Settings(secret_key="", telegram_bot_token="123:abc")
+
+        await handler.pay_stars(callback, merchant, settings)
+
+        chat_id, payload, currency, amount = callback.bot.invoices[-1]
+        assert currency == "XTR"
+        assert amount == START.stars
+        assert payload == f"pkg:{START.id}:{merchant.id}"
+
+    async def test_stars_not_configured_is_refused(self, session, merchant) -> None:
+        callback = FakeCallbackQuery(data="tariff:pay:stars:start", message=FakeMessage())
+        settings = Settings(secret_key="", telegram_bot_token="")
+
+        await handler.pay_stars(callback, merchant, settings)
+
+        assert callback.bot.invoices == []
+        assert callback.last_answer[1] is True, "отказ должен быть видимым"
+
+    async def test_successful_payment_grants(self, session, merchant) -> None:
+        message = FakeMessage()
+        message.successful_payment = SimpleNamespace(
+            invoice_payload=f"pkg:{START.id}:{merchant.id}",
+            telegram_payment_charge_id="555",
+        )
+
+        await handler.stars_paid(message, session, merchant)
+
+        assert await billing.balance_minor(session, merchant.id) == START.price_minor
+        assert "начислен" in message.last_sent.text
+
+    async def test_payment_for_another_merchant_is_ignored(self, session, merchant) -> None:
+        """Чужой платёж нельзя начислить себе."""
+        other = Merchant(telegram_id=888_777, title="Другой")
+        session.add(other)
+        await session.flush()
+        message = FakeMessage()
+        message.successful_payment = SimpleNamespace(
+            invoice_payload=f"pkg:{START.id}:{other.id}",
+            telegram_payment_charge_id="556",
+        )
+
+        await handler.stars_paid(message, session, merchant)
+
+        assert await billing.balance_minor(session, merchant.id) == 0
+        assert await billing.balance_minor(session, other.id) == 0
+
+    async def test_repeated_successful_payment_does_not_double(self, session, merchant) -> None:
+        message = FakeMessage()
+        message.successful_payment = SimpleNamespace(
+            invoice_payload=f"pkg:{START.id}:{merchant.id}",
+            telegram_payment_charge_id="557",
+        )
+
+        await handler.stars_paid(message, session, merchant)
+        await handler.stars_paid(message, session, merchant)
+
+        assert await billing.balance_minor(session, merchant.id) == START.price_minor
+
+    async def test_pre_checkout_rejects_an_unknown_package(self) -> None:
+        answers: list[dict] = []
+
+        class Query:
+            invoice_payload = "pkg:исчез:1"
+
+            async def answer(self, **kwargs):  # noqa: ANN003, ANN202
+                answers.append(kwargs)
+
+        await handler.pre_checkout(Query(), Settings(secret_key=""))
+
+        assert answers == [{"ok": False, "error_message": "Этот пакет больше не продаётся"}]
+
+    async def test_pre_checkout_accepts_a_real_package(self) -> None:
+        answers: list[dict] = []
+
+        class Query:
+            invoice_payload = f"pkg:{START.id}:1"
+
+            async def answer(self, **kwargs):  # noqa: ANN003, ANN202
+                answers.append(kwargs)
+
+        await handler.pre_checkout(Query(), Settings(secret_key=""))
+
+        assert answers == [{"ok": True}]

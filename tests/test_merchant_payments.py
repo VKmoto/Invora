@@ -11,10 +11,12 @@ from datetime import timedelta
 from decimal import Decimal
 
 import pytest
+from sqlalchemy import select
 
 from invora.bot import texts
 from invora.bot.handlers import payments as handler
 from invora.bot.states import InvoiceForm
+from invora.core.config import Settings
 from invora.core.money import Asset, to_raw
 from invora.db.models import (
     Invoice,
@@ -343,3 +345,93 @@ class TestSearch:
 
         assert state.state == InvoiceForm.search
         assert "Поиск счёта" in callback.message.last_edit.text
+
+
+class TestDemoPayment:
+    """Тестовый платёж: путь «подключился → увидел платёж» целиком."""
+
+    async def test_without_a_wallet_it_says_what_to_do(self, session, merchant) -> None:
+        callback = FakeCallbackQuery(data="menu:demo", message=FakeMessage())
+
+        await handler.start_demo(callback, session, merchant, Settings(secret_key=""))
+
+        assert "Добавьте кошелёк" in callback.message.last_edit.text
+
+    async def test_creates_a_real_invoice_at_the_merchants_own_address(
+        self, session, merchant
+    ) -> None:
+        """Счёт настоящий: его видно в базе, а не только на экране."""
+        wallet = await _wallet(session, merchant)
+        callback = FakeCallbackQuery(data="menu:demo", message=FakeMessage())
+
+        await handler.start_demo(callback, session, merchant, Settings(secret_key=""))
+
+        invoice = await session.scalar(
+            select(Invoice).where(Invoice.merchant_id == merchant.id)
+        )
+        assert invoice is not None, "счёт не создан"
+        assert invoice.wallet_id == wallet.id
+        text = callback.message.last_edit.text
+        assert wallet.address_norm in text, "адрес не показан — платить некуда"
+        assert texts.money(invoice.amount_raw, invoice.decimals) in text
+
+    async def test_check_before_payment_does_not_claim_success(
+        self, session, merchant
+    ) -> None:
+        wallet = await _wallet(session, merchant)
+        invoice = await _invoice(session, merchant, wallet)
+        callback = FakeCallbackQuery(
+            data=f"demo:check:{invoice.id}", message=FakeMessage()
+        )
+
+        await handler.check_demo(callback, session, merchant)
+
+        assert "прошёл весь путь" not in callback.message.last_edit.text
+        assert "не оплачен" in callback.last_answer[0]
+
+    async def test_check_after_payment_confirms_the_whole_path(
+        self, session, merchant
+    ) -> None:
+        wallet = await _wallet(session, merchant)
+        invoice = await _invoice(session, merchant, wallet)
+        invoice.status = InvoiceStatus.PAID
+        await session.flush()
+        callback = FakeCallbackQuery(
+            data=f"demo:check:{invoice.id}", message=FakeMessage()
+        )
+
+        await handler.check_demo(callback, session, merchant)
+
+        assert "прошёл весь путь" in callback.message.last_edit.text
+
+    async def test_demo_invoice_belongs_to_the_merchant(self, session, merchant) -> None:
+        """Чужой счёт по кнопке «Проверить» тоже не должен открываться."""
+        other = Merchant(telegram_id=999_555, title="Чужой")
+        session.add(other)
+        await session.flush()
+        other_wallet = await _wallet(session, other)
+        other_invoice = await _invoice(session, other, other_wallet)
+        callback = FakeCallbackQuery(
+            data=f"demo:check:{other_invoice.id}", message=FakeMessage()
+        )
+
+        await handler.check_demo(callback, session, merchant)
+
+        assert callback.message.edits == []
+        assert "не найден" in callback.last_answer[0]
+
+
+class TestCodeSample:
+    async def test_sample_has_both_variants_and_the_real_base_url(self) -> None:
+        """Пример без пропусков: угадывание формата и есть причина бросить."""
+        callback = FakeCallbackQuery(data="help:code", message=FakeMessage())
+        settings = Settings(secret_key="", public_base_url="https://api.invora.example")
+
+        await handler.show_code(callback, settings)
+
+        text = callback.message.last_edit.text
+        assert "https://api.invora.example/v1/invoices" in text
+        assert "curl" in text
+        assert "httpx" in text, "нет примера для бота"
+        assert "X-Invora-Signature" in text
+        assert "здесь ваш код" not in text.lower()

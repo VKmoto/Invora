@@ -74,7 +74,7 @@ async def show_main(
 @router.callback_query(F.data == "menu:help")
 async def show_help(callback: CallbackQuery) -> None:
     if callback.message is not None:
-        await ui.safe_edit(callback.message, texts.help_text(), keyboards.back_to_menu())
+        await ui.safe_edit(callback.message, texts.help_text(), keyboards.help_menu())
     await callback.answer()
 
 

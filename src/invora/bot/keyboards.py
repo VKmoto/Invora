@@ -29,8 +29,65 @@ def main_menu() -> InlineKeyboardMarkup:
     builder.button(text="🔑 API-ключи", callback_data="menu:keys")
     builder.button(text="🔔 Вебхук", callback_data="menu:webhook")
     builder.button(text="⚠️ Несопоставленные", callback_data="menu:unmatched")
+    builder.button(text="💎 Тариф и баланс", callback_data="menu:tariff")
+    builder.button(text="🧪 Тестовый платёж", callback_data="menu:demo")
     builder.button(text="❓ Помощь", callback_data="menu:help")
-    builder.adjust(2, 2, 2, 1)
+    builder.adjust(2, 2, 2, 1, 1, 1)
+    return builder.as_markup()
+
+
+def help_menu() -> InlineKeyboardMarkup:
+    """Помощь: пример кода рядом с объяснением, а не в другом разделе."""
+    builder = InlineKeyboardBuilder()
+    builder.button(text="📋 Пример кода", callback_data="help:code")
+    builder.button(text="🏠 В меню", callback_data="menu:main")
+    builder.adjust(1)
+    return builder.as_markup()
+
+
+def demo_menu(*, invoice_id: int) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    builder.button(
+        text="✅ Проверить", callback_data=f"demo:check:{invoice_id}"
+    )
+    builder.button(text="🏠 В меню", callback_data="menu:main")
+    builder.adjust(1)
+    return builder.as_markup()
+
+
+def tariff_menu(
+    *, packages, can_pay_crypto: bool, can_pay_stars: bool
+) -> InlineKeyboardMarkup:
+    """Кнопки покупки пакетов.
+
+    Способ оплаты показывается только тот, который действительно доступен:
+    кнопка «оплатить криптой» при незаданных наших адресах вела бы в отказ,
+    а это хуже, чем её отсутствие.
+    """
+    builder = InlineKeyboardBuilder()
+    for package in packages:
+        if can_pay_crypto:
+            builder.button(
+                text=f"💳 {package.title} · {package.invoices} — криптой",
+                callback_data=f"tariff:pay:crypto:{package.id}",
+            )
+        if can_pay_stars and package.stars:
+            builder.button(
+                text=f"⭐ {package.title} · {package.invoices} — {package.stars} звёзд",
+                callback_data=f"tariff:pay:stars:{package.id}",
+            )
+    builder.adjust(1)
+    builder.button(text="🏠 В меню", callback_data="menu:main")
+    return builder.as_markup()
+
+
+def topup_menu(*, package_id: str) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    builder.button(
+        text="✅ Я оплатил — проверить", callback_data=f"tariff:check:{package_id}"
+    )
+    builder.button(text="🏠 В меню", callback_data="menu:main")
+    builder.adjust(1)
     return builder.as_markup()
 
 

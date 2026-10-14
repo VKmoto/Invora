@@ -1,4 +1,4 @@
-﻿"""Платежи и счета: список, поиск по номеру, карточка счёта.
+"""Платежи и счета: список, поиск по номеру, карточка счёта.
 
 Раздел отвечает на два вопроса мерчанта, которые до него негде было задать:
 «дошли ли деньги» и «что с конкретным заказом». Первый закрывается списком
@@ -11,6 +11,8 @@
 
 from __future__ import annotations
 
+from decimal import Decimal
+
 from aiogram import F, Router
 from aiogram.filters import StateFilter
 from aiogram.fsm.context import FSMContext
@@ -19,11 +21,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from invora.bot import keyboards, texts, ui
 from invora.bot.states import InvoiceForm
-from invora.db.models import Merchant
+from invora.core.assets import UnknownAsset, get_asset
+from invora.core.config import Settings
+from invora.core.money import to_raw
+from invora.db.models import InvoiceStatus, Merchant
+from invora.services.invoices import create_invoice
 from invora.services.merchants import (
     MerchantError,
     invoice_card,
     invoice_card_by_public_id,
+    list_wallets,
     payments_count,
     recent_payments,
 )
@@ -33,6 +40,13 @@ router = Router(name="payments")
 #: Сколько платежей на странице. Восемь — чтобы список читался на телефоне
 #: без прокрутки и при этом не превращался в простыню.
 PER_PAGE = 8
+
+#: Сумма тестового платежа. Минимальная осмысленная: проверка стоит денег
+#: самого мерчанта, и она не должна быть обременительной.
+DEMO_AMOUNT = Decimal("0.01")
+
+#: Срок жизни тестового счёта: полчаса, чтобы успеть оплатить и увидеть.
+DEMO_TTL_SECONDS = 1800
 
 
 @router.callback_query(F.data == "menu:payments")
@@ -123,6 +137,111 @@ async def receive_number(
         texts.invoice_card_text(card),
         reply_markup=keyboards.invoice_card_menu(invoice_id=card.invoice.id),
     )
+
+
+@router.callback_query(F.data == "menu:demo")
+async def start_demo(
+    callback: CallbackQuery,
+    session: AsyncSession,
+    merchant: Merchant,
+    settings: Settings,
+) -> None:
+    """Провести мерчанта через живой платёж целиком.
+
+    Зачем это в боте: увидеть цикл своими глазами — единственный способ
+    поверить, что интеграция соберётся. До этого мерчант должен был сначала
+    написать код, чтобы узнать, работает ли сервис. Счёт настоящий, на
+    минимальную сумму, и платит он сам себе — на свой же адрес.
+    """
+    if callback.message is None:
+        await callback.answer("Недоступно", show_alert=True)
+        return
+    wallets = await list_wallets(session, merchant)
+    if not wallets:
+        await callback.answer("Сначала добавьте кошелёк", show_alert=True)
+        await ui.safe_edit(
+            callback.message,
+            "🧪 <b>Тестовый платёж</b>\n\n"
+            "Для проверки нужен кошелёк: платить вы будете сами себе, на свой "
+            "адрес. Добавьте кошелёк и вернитесь сюда.",
+            keyboards.back_to_menu(),
+        )
+        return
+
+    wallet = wallets[0]
+    try:
+        asset = get_asset(wallet.network, wallet.asset)
+    except UnknownAsset as exc:
+        await callback.answer(str(exc)[: ui.ALERT_LIMIT], show_alert=True)
+        return
+
+    invoice, allocation, _created = await create_invoice(
+        session,
+        merchant=merchant,
+        wallet=wallet,
+        asset=asset,
+        amount_base_raw=to_raw(DEMO_AMOUNT, asset.decimals),
+        confirmations_required=1,
+        ttl_seconds=DEMO_TTL_SECONDS,
+        tolerance_bps=100,
+    )
+    # Фиксация до показа: счёт обязан существовать в базе к моменту, когда
+    # мерчант увидит сумму. Иначе он заплатит по счёту, которого нет.
+    await session.commit()
+    await ui.safe_edit(
+        callback.message,
+        texts.demo_invoice_text(invoice, address=allocation.address),
+        keyboards.demo_menu(invoice_id=invoice.id),
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("demo:check:"))
+async def check_demo(
+    callback: CallbackQuery, session: AsyncSession, merchant: Merchant
+) -> None:
+    """Показать, что произошло с тестовым счётом.
+
+    Читается из базы, а не из цепи: сопоставление и подтверждения — работа
+    воркеров, и повторять её здесь значило бы проверять не то, что работает
+    у клиента, а собственную копию логики.
+    """
+    invoice_id = _id_of(callback.data.rsplit(":", 1)[1])
+    try:
+        card = await invoice_card(session, merchant, invoice_id=invoice_id)
+    except MerchantError as exc:
+        await callback.answer(str(exc)[: ui.ALERT_LIMIT], show_alert=True)
+        return
+    if card.invoice.status is InvoiceStatus.PAID:
+        await ui.safe_edit(
+            callback.message,
+            texts.demo_success_text(card.invoice),
+            keyboards.back_to_menu(),
+        )
+        await callback.answer("Оплачено")
+        return
+    await ui.safe_edit(
+        callback.message,
+        texts.invoice_card_text(card),
+        keyboards.demo_menu(invoice_id=invoice_id),
+    )
+    await callback.answer("Пока не оплачен")
+
+
+@router.callback_query(F.data == "help:code")
+async def show_code(callback: CallbackQuery, settings: Settings) -> None:
+    """Готовый пример вызова — под копирование.
+
+    Сниппет отдаётся целиком, без «здесь ваш код»: пример с пропусками
+    заставляет угадывать формат, а угадывание — это и есть та причина,
+    по которой интеграция не доходит до первого платежа.
+    """
+    await ui.safe_edit(
+        callback.message,
+        texts.code_sample_text(base_url=settings.public_base_url),
+        keyboards.back_to_menu(),
+    )
+    await callback.answer()
 
 
 async def _render_page(

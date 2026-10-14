@@ -40,6 +40,7 @@ from invora.db.models import (
     WebhookDelivery,
     utcnow,
 )
+from invora.core.tariffs import CURRENCY
 from invora.services.matching import bind_unmatched_transfer
 from invora.services.webhooks import requeue_delivery
 
@@ -422,16 +423,13 @@ async def merchant_page(
 async def balance_minor(session: AsyncSession, merchant_id: int) -> int:
     """Предоплаченный баланс мерчанта.
 
-    Считается по движениям, а не хранится отдельным полем: одно место правды
-    надёжнее кэша, который может разойтись с журналом. На нынешних объёмах
-    это дешёвая сумма по нескольким строкам.
+    Логика живёт в биллинге: там же, где начисления и списания. Две
+    реализации одного денежного запроса рано или поздно разошлись бы,
+    и панель показывала бы не тот баланс, по которому списывают.
     """
-    total = await session.scalar(
-        select(func.sum(LedgerEntry.amount_minor)).where(
-            LedgerEntry.merchant_id == merchant_id
-        )
-    )
-    return int(total or 0)
+    from invora.services.billing import balance_minor as _balance
+
+    return await _balance(session, merchant_id)
 
 
 async def merchant_card(session: AsyncSession, merchant_id: int) -> MerchantCard | None:
@@ -542,7 +540,7 @@ async def credit_package(
         merchant_id=merchant.id,
         kind=LedgerKind.TOPUP,
         amount_minor=amount_minor,
-        currency="RUB",
+        currency=CURRENCY,
         description=description,
     )
     session.add(entry)
