@@ -18,6 +18,7 @@ from collections.abc import Awaitable, Callable
 
 from invora.chains.base import ChainAdapter
 from invora.chains.evm import EvmClient
+from invora.chains.solana import SolanaClient
 from invora.chains.ton import TonClient
 from invora.chains.tron import TronClient
 from invora.core.assets import assets_for_network
@@ -117,6 +118,24 @@ def build_adapters(settings: Settings) -> list[ChainAdapter]:
                 )
             )
 
+    if settings.solana_rpc_urls:
+        mints = {
+            asset.contract for asset in assets_for_network("solana") if asset.contract
+        }
+        if not mints:
+            logger.error(
+                "Solana включена, но в реестре нет верифицированного актива — сеть пропущена"
+            )
+        else:
+            adapters.append(
+                SolanaClient(
+                    settings.solana_rpc_urls,
+                    mints=mints,
+                    timeout=timeout,
+                    overlap_slots=settings.solana_overlap_slots,
+                )
+            )
+
     if not adapters:
         logger.error("не включено ни одной сети: проверьте INVORA_TRON_RPC_URLS")
     return adapters
@@ -126,13 +145,16 @@ def _scan_params(settings: Settings, network: str) -> tuple[int, int]:
     """(безопасный отступ от вершины, потолок за проход).
 
     Единицы измерения у сетей разные, и путать их нельзя. У Tron и EVM это
-    блоки, у TON — СЕКУНДЫ времени мастерчейн-блока: перебирать блоки шарда
-    в TON бессмысленно, переводы запрашиваются за интервал времени.
+    блоки, у TON — СЕКУНДЫ времени мастерчейн-блока, у Solana — СЛОТЫ.
+    Перепутать легко, а последствие тяжёлое: «отступ 30» для Tron означает
+    30 блоков, для TON — 30 секунд, для Solana — 30 слотов (около 12 секунд).
     """
     if network == "tron":
         return settings.tron_safe_lag, settings.tron_max_blocks_per_pass
     if network == "ton":
         return settings.ton_safe_lag, settings.ton_max_seconds_per_pass
+    if network == "solana":
+        return settings.solana_safe_lag, settings.solana_max_slots_per_pass
     return settings.evm_safe_lag, settings.evm_max_blocks_per_pass
 
 

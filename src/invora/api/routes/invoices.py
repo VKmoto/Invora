@@ -120,7 +120,13 @@ async def create_invoice_endpoint(
             # об этом нигде.
             settings.ton_confirmations_seconds
             if asset.network == "ton"
-            else TRON_DEFAULT_CONFIRMATIONS
+            else (
+                # У Solana — СЛОТЫ: слот это примерно 400 мс, а список подписей
+                # отдаётся только по финализированным транзакциям.
+                settings.solana_confirmations
+                if asset.network == "solana"
+                else TRON_DEFAULT_CONFIRMATIONS
+            )
         )
     )
 

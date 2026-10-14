@@ -86,6 +86,19 @@ class TestBuildPlan:
             workers_main.assets_for_network = original  # type: ignore[assignment]
         assert "matcher:ton" not in names
 
+    def test_solana_is_off_until_its_rpc_is_set(self) -> None:
+        settings = Settings(secret_key="")
+        names = [name for name, _, _ in build_plan(settings, session_factory=None)]
+        assert "matcher:solana" not in names
+
+    def test_solana_adds_its_own_workers(self) -> None:
+        settings = Settings(
+            secret_key="", solana_rpc_urls=["https://solana.test"]
+        )
+        names = [name for name, _, _ in build_plan(settings, session_factory=None)]
+        assert "matcher:solana" in names
+        assert "confirmer:solana" in names
+
     def test_scan_units_differ_per_network(self) -> None:
         """У TON единица измерения — секунды, у Tron и EVM — блоки.
 
@@ -99,13 +112,16 @@ class TestBuildPlan:
             secret_key="",
             tron_safe_lag=1,
             ton_safe_lag=30,
+            solana_safe_lag=2,
             evm_safe_lag=2,
             tron_max_blocks_per_pass=50,
             ton_max_seconds_per_pass=3_600,
+            solana_max_slots_per_pass=9_000,
             evm_max_blocks_per_pass=2_000,
         )
         assert _scan_params(settings, "tron") == (1, 50)
         assert _scan_params(settings, "ton") == (30, 3_600)
+        assert _scan_params(settings, "solana") == (2, 9_000)
         assert _scan_params(settings, "bsc") == (2, 2_000)
 
 
