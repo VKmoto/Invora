@@ -106,6 +106,58 @@ class TestSmokeTestGuard:
             assert production_refusal(settings) is None, env
 
 
+class TestSendToolGuards:
+    """Инструмент отправки умеет подписывать настоящие переводы.
+
+    Ошибка в его защите означала бы отправку реальных денег, поэтому проверки
+    вынесены в функции и покрыты тестами, а не условиями посреди кода.
+    """
+
+    def test_refuses_on_mainnet(self) -> None:
+        from scripts.send_test_usdt import network_refusal
+
+        settings = Settings(secret_key="x" * 44, tron_network="mainnet")
+        refusal = network_refusal(settings)
+        assert refusal is not None
+        assert "mainnet" in refusal
+
+    def test_allows_nile(self) -> None:
+        from scripts.send_test_usdt import network_refusal
+
+        settings = Settings(secret_key="x" * 44, tron_network="nile")
+        assert network_refusal(settings) is None
+
+    def test_decodes_hex_message_from_node(self) -> None:
+        """Узел присылает текст ошибки в hex — без расшифровки он нечитаем."""
+        from scripts.send_test_usdt import decode_node_message
+
+        hexed = "436f6e74726163742076616c6964617465206572726f72"  # "Contract validate error"
+        assert decode_node_message(hexed) == "Contract validate error"
+
+    def test_decodes_real_node_error(self) -> None:
+        """Настоящий ответ узла про несуществующий аккаунт."""
+        from scripts.send_test_usdt import decode_node_message
+
+        hexed = (
+            "436f6e74726163742076616c6964617465206572726f72203a206163636f756e7420"
+            "5b54447665465165655359364272686b6a613971536b6d42487265757a565856327132"
+            "5d20646f6573206e6f74206578697374"
+        )
+        decoded = decode_node_message(hexed)
+        assert "does not exist" in decoded
+        assert "TDveFQeeSY6Brhkja9qSkmBHreuzVXV2q2" in decoded
+
+    def test_non_hex_message_passes_through(self) -> None:
+        from scripts.send_test_usdt import decode_node_message
+
+        assert decode_node_message("обычный текст") == "обычный текст"
+
+    def test_empty_message(self) -> None:
+        from scripts.send_test_usdt import decode_node_message
+
+        assert decode_node_message("") == ""
+
+
 class TestCriticalIndexes:
     def test_list_covers_correctness_not_speed(self) -> None:
         """В списке — индексы, без которых ломается смысл, а не быстродействие."""
