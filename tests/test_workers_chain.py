@@ -342,6 +342,137 @@ class TestMatcher:
         assert client.requested_blocks == []
 
 
+class TestFreshCursor:
+    """Путь «курсора ещё нет» — единственный, который бывает при первом запуске.
+
+    Все прочие тесты заводили курсор заранее (см. `seed(cursor_block=49)`),
+    и именно поэтому не видели дефекта: матчер создавал курсор заново в каждом
+    проходе, ставил его ровно на границу подтверждений, получал пустой диапазон
+    и не читал **ни одного блока**. В проде это означало бы ноль найденных
+    платежей при полностью зелёном наборе тестов.
+
+    Нашлось при первом запуске воркера на живой цепи. Тесты ниже закрывают
+    ровно эту дыру.
+    """
+
+    async def test_first_pass_persists_cursor(
+        self, session_factory, fake_tron
+    ) -> None:
+        """Первый проход может не читать блоки, но курсор обязан сохраниться."""
+        await seed(session_factory, cursor_block=None)
+        client = fake_tron(latest=100)
+        matcher = ChainMatcher(
+            session_factory=session_factory, client=client, start_lag=1, safe_lag=1
+        )
+
+        result = await matcher.scan_once()
+
+        assert await cursor_of(session_factory) is not None, (
+            "курсор не сохранён: следующий проход создаст его заново и снова "
+            "ничего не прочитает"
+        )
+        assert result.error is None
+
+    async def test_second_pass_actually_reads_blocks(
+        self, session_factory, fake_tron
+    ) -> None:
+        """Сканирование обязано начаться со второго прохода.
+
+        Именно это и было сломано: курсор не сохранялся, поэтому каждый проход
+        повторял первый и не читал ничего.
+        """
+        await seed(session_factory, cursor_block=None)
+        client = fake_tron(latest=100)
+        matcher = ChainMatcher(
+            session_factory=session_factory, client=client, start_lag=1, safe_lag=1
+        )
+
+        first = await matcher.scan_once()
+        client.latest = 110
+        second = await matcher.scan_once()
+
+        assert second.scanned_blocks > 0, "матчер не прочитал ни одного блока"
+        assert client.requested_blocks, "ни одного запроса к цепи"
+        assert second.cursor > first.cursor, "курсор не двигается"
+
+    async def test_payment_is_found_after_fresh_start(
+        self, session_factory, fake_tron
+    ) -> None:
+        """Главное следствие дефекта: платёж не находился вообще."""
+        await seed(session_factory, cursor_block=None)
+        invoice_id, amount_raw, _ = await make_invoice(session_factory)
+        client = fake_tron(latest=100, blocks={105: [transfer(amount_raw, block_number=105)]})
+        matcher = ChainMatcher(
+            session_factory=session_factory, client=client, start_lag=1, safe_lag=1
+        )
+
+        await matcher.scan_once()  # заводит курсор на границе
+        client.latest = 110  # цепь ушла вперёд, блок с платежом стал доступен
+        result = await matcher.scan_once()
+
+        assert result.matched == 1, "платёж не найден после чистого старта"
+        assert result.transfers_seen == 1
+        async with session_factory() as session:
+            invoice = await session.get(Invoice, invoice_id)
+            assert invoice.received_raw == amount_raw
+
+    async def test_no_db_transaction_spans_chain_calls(
+        self, session_factory, fake_tron
+    ) -> None:
+        """Во время сетевых вызовов соединение с базой не удерживается.
+
+        Проверяется прямо: в момент чтения цепи не должно быть открыто ни одной
+        сессии. Иначе управляемая база за пулером закрывает простаивающее
+        соединение, и проход падает с «connection is closed» посреди работы —
+        это воспроизвелось на живой базе Amvera.
+        """
+        await seed(session_factory, cursor_block=None)
+        client = fake_tron(latest=100, blocks={})
+
+        open_sessions: list[object] = []
+        observed: list[int] = []
+        real_factory = session_factory
+
+        class TrackingSession:
+            """Обёртка, которая помнит, открыта ли сессия прямо сейчас."""
+
+            def __init__(self) -> None:
+                self._inner = real_factory()
+
+            async def __aenter__(self):
+                session = await self._inner.__aenter__()
+                open_sessions.append(self)
+                return session
+
+            async def __aexit__(self, *exc):
+                if self in open_sessions:
+                    open_sessions.remove(self)
+                return await self._inner.__aexit__(*exc)
+
+        original = client.transfers_in_range
+
+        async def spy(from_block, to_block, addresses):
+            observed.append(len(open_sessions))
+            return await original(from_block, to_block, addresses)
+
+        client.transfers_in_range = spy  # type: ignore[method-assign]
+        matcher = ChainMatcher(
+            session_factory=TrackingSession,
+            client=client,
+            start_lag=1,
+            safe_lag=1,
+        )
+
+        await matcher.scan_once()
+        client.latest = 120
+        await matcher.scan_once()
+
+        assert observed, "чтение цепи не выполнялось"
+        assert all(count == 0 for count in observed), (
+            f"во время чтения цепи открыто сессий: {observed}"
+        )
+
+
 class TestConfirmer:
     async def test_promotes_to_paid_and_queues_webhook(
         self, session_factory, secret_box, fake_tron

@@ -18,10 +18,17 @@ from invora.db.models import Base
 
 
 def build_engine(url: str | None = None, *, echo: bool = False) -> AsyncEngine:
-    """Создать движок с учётом особенностей SQLite.
+    """Создать движок с учётом особенностей SQLite и удалённого PostgreSQL.
 
     Для in-memory SQLite обязателен StaticPool: иначе каждое соединение получает
     собственную пустую базу, и тесты молча проверяют ничего.
+
+    Для удалённой базы включается проверка соединения перед выдачей. Это не
+    украшение: управляемый PostgreSQL (тем более через пулер) закрывает
+    простаивающие соединения, а воркеры спят между проходами по 15–60 секунд.
+    Без проверки первый же запрос после паузы падает с «connection is closed»,
+    и проход теряется — причём молча, если ошибку не заметить. Проверено на
+    живой базе Amvera.
     """
     resolved = url or get_settings().database_url
     kwargs: dict = {"echo": echo, "future": True}
@@ -29,6 +36,11 @@ def build_engine(url: str | None = None, *, echo: bool = False) -> AsyncEngine:
         kwargs["connect_args"] = {"check_same_thread": False}
         if ":memory:" in resolved or resolved.endswith("mode=memory"):
             kwargs["poolclass"] = StaticPool
+    else:
+        kwargs["pool_pre_ping"] = True
+        # Страховка на случай, когда проверка не спасает: соединение рвётся
+        # уже во время запроса. Тогда лучше пересоздать его заранее.
+        kwargs["pool_recycle"] = 900
     return create_async_engine(resolved, **kwargs)
 
 

@@ -20,7 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from invora.chains.base import ChainAdapter
 from invora.core.assets import UnknownAsset, get_asset, is_verified
-from invora.db.models import Wallet
+from invora.db.models import ChainCursor, Wallet
 from invora.services.matching import MatchKind, record_transfer
 from invora.workers.cursor import get_or_init_cursor, next_range
 
@@ -102,41 +102,68 @@ class ChainMatcher:
         self._max_blocks_per_pass = max_blocks_per_pass
 
     async def scan_once(self) -> ScanResult:
-        async with self._session_factory() as session:
-            result = ScanResult(network=self._network)
-            bindings = await load_bindings(session, self._network)
-            if not bindings:
-                logger.info(
-                    "нет активных кошельков для %s — сканировать нечего", self._network
-                )
-                return result
+        """Один проход: прочитать цепь и записать найденное.
 
-            latest = await self._client.latest_block()
+        Транзакции к базе намеренно короткие, и внутри них **нет сетевых
+        вызовов к цепи**. Иначе получается так: транзакция открыта, пока
+        воркер читает блоки (секунды, а на медленном канале — десятки секунд),
+        и всё это время соединение простаивает. Управляемая база за пулером
+        такое соединение закрывает, и проход падает с «connection is closed»
+        уже посреди работы. Проверено на живой цепи: ошибка воспроизвелась
+        дважды, причём один раз — уже после того, как матчер нашёл платёж.
+
+        Побочная польза не меньше: длинная транзакция держит снимок и мешает
+        очистке в PostgreSQL. Короткие транзакции здесь — не оптимизация,
+        а условие работоспособности.
+        """
+        result = ScanResult(network=self._network)
+
+        # 1. Привязки. Короткая транзакция, сеть не участвует.
+        async with self._session_factory() as session:
+            bindings = await load_bindings(session, self._network)
+        if not bindings:
+            logger.info(
+                "нет активных кошельков для %s — сканировать нечего", self._network
+            )
+            return result
+
+        # 2. Вершина цепи. Соединение с базой не удерживается.
+        latest = await self._client.latest_block()
+
+        # 3. Курсор и диапазон. Курсор сохраняется всегда — иначе он
+        # создавался бы заново в каждом проходе и всегда вставал бы на границу
+        # подтверждений, то есть сканирование не началось бы никогда.
+        async with self._session_factory() as session:
             cursor = await get_or_init_cursor(
                 session, self._network, latest, start_lag=self._start_lag
             )
+            cursor_block = cursor.last_scanned_block
             from_block, to_block = next_range(
-                cursor.last_scanned_block,
+                cursor_block,
                 latest,
                 safe_lag=self._safe_lag,
                 max_blocks=self._max_blocks_per_pass,
             )
-            result.from_block = from_block
-            result.cursor = cursor.last_scanned_block
+            await session.commit()
 
-            if to_block < from_block:
-                return result
+        result.from_block = from_block
+        result.cursor = cursor_block
+        if to_block < from_block:
+            return result
 
-            outcome = await self._client.transfers_in_range(
-                from_block, to_block, set(bindings)
-            )
-            result.stopped_early = not outcome.complete
-            result.error = outcome.error
-            result.to_block = outcome.last_block
-            result.transfers_seen = len(outcome.events)
-            if outcome.last_block >= from_block:
-                result.scanned_blocks = outcome.last_block - from_block + 1
+        # 4. Чтение цепи. База не участвует вовсе.
+        outcome = await self._client.transfers_in_range(
+            from_block, to_block, set(bindings)
+        )
+        result.stopped_early = not outcome.complete
+        result.error = outcome.error
+        result.to_block = outcome.last_block
+        result.transfers_seen = len(outcome.events)
+        if outcome.last_block >= from_block:
+            result.scanned_blocks = outcome.last_block - from_block + 1
 
+        # 5. Запись найденного. Снова короткая транзакция.
+        async with self._session_factory() as session:
             for event in outcome.events:
                 binding = bindings.get(event.to_address)
                 if binding is None:
@@ -164,15 +191,17 @@ class ChainMatcher:
                     result.rejected += 1
 
             if outcome.last_block >= from_block:
-                cursor.last_scanned_block = outcome.last_block
+                stored = await session.get(ChainCursor, self._network)
+                if stored is not None:
+                    stored.last_scanned_block = outcome.last_block
                 result.cursor = outcome.last_block
-            if not outcome.complete:
-                logger.warning(
-                    "%s: диапазон прочитан не полностью (%s), курсор на %s",
-                    self._network,
-                    outcome.error,
-                    cursor.last_scanned_block,
-                )
-
             await session.commit()
-            return result
+
+        if not outcome.complete:
+            logger.warning(
+                "%s: диапазон прочитан не полностью (%s), курсор на %s",
+                self._network,
+                outcome.error,
+                result.cursor,
+            )
+        return result
