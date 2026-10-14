@@ -8,8 +8,11 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
+from invora.chains.tron import normalize_address
 from invora.core.assets import (
     TRON_USDT,
     UnknownAsset,
@@ -23,6 +26,43 @@ from invora.core.security import SecretBox
 
 NILE_TOKEN = "TXFBqBbqJommqZf7BV8NNYzePh97UmJodJ"
 VALID_SECRET = SecretBox.generate_key()
+
+#: Официальный тестовый USDT в Nile. Параметры получены вызовом на цепи,
+#: а разбор переводов проверен на живых блоках (scripts/verify_tron.py).
+NILE_USDT = "TXYZopYRdj2D9XRtbG411XZZ3kM5VkAeBf"
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class TestDocumentedNileToken:
+    """Адрес в документации и в примере настроек должен быть одним и тем же.
+
+    Опечатка здесь дала бы худший вид отказа: сервис работает, инвойсы
+    создаются, а платежей нет — потому что сканер ищет несуществующий токен.
+    """
+
+    def test_address_is_valid_tron_address(self) -> None:
+        assert normalize_address(NILE_USDT) == NILE_USDT
+
+    def test_env_example_matches_documentation(self) -> None:
+        text = (ROOT / ".env.example").read_text(encoding="utf-8")
+        assert f"INVORA_TRON_TEST_TOKEN_CONTRACT={NILE_USDT}" in text
+
+    def test_guide_matches_documentation(self) -> None:
+        text = (ROOT / "docs" / "NILE_TOKEN_GUIDE.md").read_text(encoding="utf-8")
+        assert NILE_USDT in text
+
+    def test_testnet_doc_matches_documentation(self) -> None:
+        text = (ROOT / "docs" / "TESTNET.md").read_text(encoding="utf-8")
+        assert NILE_USDT in text
+
+    def test_decimals_documented_as_six(self) -> None:
+        """Шесть знаков — как у настоящего USDT: иначе репетиция врёт."""
+        text = (ROOT / ".env.example").read_text(encoding="utf-8")
+        assert "INVORA_TRON_TEST_TOKEN_DECIMALS=6" in text
+
+    def test_mainnet_contract_is_different(self) -> None:
+        """Тестовый токен не должен совпасть с боевым контрактом."""
+        assert NILE_USDT != TRON_USDT.contract
 
 
 @pytest.fixture
