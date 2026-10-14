@@ -255,6 +255,16 @@ def parse_block_transaction_infos(
     return events
 
 
+class TronV1Unsupported(ChainError):
+    """Узел не поддерживает TronGrid v1 (`/v1/...`).
+
+    Отделено от прочих ошибок намеренно: это единственная причина, по которой
+    стоит навсегда отказаться от чтения по адресам. Временный сбой сети или
+    узла — не причина: иначе один неудачный запрос переводил бы адаптер на
+    медленный режим до перезапуска.
+    """
+
+
 class TronClient:
     """Минимальный async-клиент Tron.
 
@@ -266,9 +276,16 @@ class TronClient:
     #: Не путать с `tron_network` (mainnet/nile): в базе сеть всегда "tron".
     network = "tron"
 
-    #: Сколько блоков читать одновременно. Восемь — компромисс: заметно быстрее
-    #: последовательного чтения и не злит публичные узлы пачкой запросов.
+    #: Сколько блоков читать одновременно в запасном режиме. Восемь —
+    #: компромисс: заметно быстрее последовательного чтения и не злит публичные
+    #: узлы пачкой запросов. Помогает не всегда: узел сам ограничивает частоту.
     DEFAULT_CONCURRENCY = 8
+    #: Режимы чтения переводов: по адресам (дешевле) и по блокам (запасной).
+    SCAN_ADDRESS = "address"
+    SCAN_BLOCK = "block"
+    #: Потолок кэшей блоков и транзакций. Блоки и транзакции неизменяемы,
+    #: поэтому кэш безопасен; потолок нужен, чтобы он не рос бесконечно.
+    DEFAULT_CACHE_LIMIT = 5_000
 
     def __init__(
         self,
@@ -278,6 +295,9 @@ class TronClient:
         timeout: float = 15.0,
         transport: httpx.AsyncBaseTransport | None = None,
         concurrency: int = DEFAULT_CONCURRENCY,
+        scan_mode: str = SCAN_ADDRESS,
+        v1_page_size: int = 200,
+        cache_limit: int = DEFAULT_CACHE_LIMIT,
     ) -> None:
         if not rpc_urls:
             raise ChainError("не задано ни одного Tron RPC")
@@ -286,7 +306,21 @@ class TronClient:
         self._timeout = timeout
         self._transport = transport
         self._concurrency = max(1, concurrency)
+        self._scan_mode = (
+            scan_mode if scan_mode in (self.SCAN_ADDRESS, self.SCAN_BLOCK)
+            else self.SCAN_ADDRESS
+        )
+        self._v1_page_size = max(1, min(v1_page_size, 200))
+        self._blocks_cache_limit = max(1, cache_limit)
+        self._transactions_cache_limit = max(1, cache_limit)
+        self._blocks: dict[int, tuple[int, str | None]] = {}
+        self._transactions: dict[str, dict | None] = {}
         self._preferred = 0
+
+    @property
+    def scan_mode(self) -> str:
+        """Действующий режим чтения. Может смениться сам при недоступности v1."""
+        return self._scan_mode
 
     def _headers(self) -> dict[str, str]:
         headers = {"Content-Type": "application/json"}
@@ -348,41 +382,101 @@ class TronClient:
         to_block: int,
         addresses: set[str] | frozenset[str],
     ) -> RangeResult:
-        """Читает блоки пачками по несколько одновременно.
+        """Переводы на указанные адреса за диапазон блоков.
 
-        Этапность здесь принципиальна: адаптер сообщает последний **непрерывно**
-        прочитанный блок, иначе матчер сдвинул бы курсор за пределы прочитанного
-        и платежи из пропущенного блока исчезли бы навсегда. Блок после ошибки
-        не засчитывается, даже если успел прочитаться.
+        Два режима чтения, и по умолчанию используется тот, что дешевле.
 
-        Почему пачками, а не по одному. Tron делает блок каждые 3 секунды,
-        а один запрос `gettransactioninfobyblocknum` из медленной сети идёт
-        секунды. Последовательное чтение вполне может оказаться медленнее
-        самой цепи: тогда курсор отстаёт всё сильнее и не догоняет никогда,
-        а платежи не находятся. Проверено на живой сети: перевод пролежал
-        ненайденным 9 минут.
+        **По адресам** (`address`, по умолчанию). Спрашиваем у TronGrid v1
+        переводы каждого адреса за интервал времени: один запрос на мерчанта
+        вместо запроса на каждый блок. Это принципиально, потому что при
+        чтении по блокам запросов столько же, сколько блоков: при малой
+        задержке терпимо, при большой — не работает вовсе (проверено на живой
+        сети: платёж пролежал ненайденным 9 минут). Режим требует TronGrid:
+        `/v1/...` есть не у всякого узла.
 
-        Честно о том, что даёт параллельность. Замеры разошлись: в одном
-        прогоне восемь одновременных запросов дали 1.04 блока в секунду против
-        0.19 при последовательном чтении, в другом — 0.21 против 0.19, то есть
-        почти ничего. Причина понятна: узел сам ограничивает частоту, и когда
-        он это делает, параллельность бесполезна. Вывод из этого не «пачками
-        быстрее», а более неприятный: **чтение по блоку на запрос плохо
-        масштабируется по определению**, потому что запросов столько же,
-        сколько блоков. При небольшой задержке это терпимо, при большой —
-        не работает вовсе. Правильное решение — спрашивать переводы по адресам
-        (TronGrid v1 `/v1/accounts/{address}/transactions/trc20`: один запрос
-        на мерчанта вместо запроса на блок). Оно запланировано, а пачки
-        оставлены как улучшение, не как решение.
+        **По блокам** (`block`). Исходный режим: читаем блоки пачками.
+        Остаётся запасным — если узел не поддерживает v1, адаптер сам
+        переключается на него и больше не пробует.
 
-        Контракты не фильтруются: проверка «тот ли это токен» остаётся
-        в матчере, где есть доступ к реестру активов.
+        Что бы ни было источником **списка** транзакций, сами данные о переводе
+        берутся из логов транзакции (`gettransactioninfobyid`) и разбираются
+        нашим же кодом. Так разбор остаётся одним и тем же в обоих режимах,
+        и индекс не решает за нас ни сумму, ни получателя.
         """
         if not addresses:
             return RangeResult(last_block=from_block - 1, complete=True)
         if to_block < from_block:
             return RangeResult(last_block=from_block - 1, complete=True)
 
+        if self._scan_mode == self.SCAN_ADDRESS:
+            try:
+                return await self._transfers_by_address(from_block, to_block, addresses)
+            except TronV1Unsupported as exc:
+                # Узел без v1 — не повод не работать. Переключаемся один раз
+                # и навсегда, чтобы не платить за попытку в каждом проходе.
+                logger.warning(
+                    "чтение по адресам недоступно (%s); перехожу на чтение "
+                    "по блокам — оно медленнее и может не успевать за цепью",
+                    exc,
+                )
+                self._scan_mode = self.SCAN_BLOCK
+            except ChainError as exc:
+                # Временный сбой: режим НЕ меняем, иначе одна неудачная попытка
+                # перевела бы адаптер на медленный путь до перезапуска.
+                logger.warning(
+                    "чтение по адресам не удалось (%s); этот проход читаю "
+                    "по блокам, режим сохранён",
+                    exc,
+                )
+
+        return await self._transfers_by_block(from_block, to_block, addresses)
+
+    async def _transfers_by_address(
+        self,
+        from_block: int,
+        to_block: int,
+        addresses: set[str] | frozenset[str],
+    ) -> RangeResult:
+        """Переводы по адресам: запрос на адрес вместо запроса на блок."""
+        start_ts = await self._block_timestamp(from_block)
+        end_ts = await self._block_timestamp(to_block)
+
+        events: list[TransferEvent] = []
+        seen: set[tuple[str, int]] = set()
+        for address in sorted(addresses):
+            rows = await self._v1_trc20(address, start_ts, end_ts)
+            for row in rows:
+                tx_id = str(row.get("transaction_id") or "")
+                if not tx_id:
+                    continue
+                info = await self._transaction_info(tx_id)
+                if not isinstance(info, dict):
+                    continue
+                block_number = int(info.get("blockNumber") or 0)
+                # Фильтр по времени нестрогий и может захватить соседние блоки,
+                # поэтому диапазон проверяется ещё раз по номеру блока.
+                if not from_block <= block_number <= to_block:
+                    continue
+                block_hash = (await self._block_info(block_number))[1]
+                for event in parse_block_transaction_infos(
+                    [info], block_number=block_number, block_hash=block_hash
+                ):
+                    if event.to_address != address:
+                        continue
+                    if event.dedup_key in seen:
+                        continue
+                    seen.add(event.dedup_key)
+                    events.append(event)
+
+        return RangeResult(events=events, last_block=to_block, complete=True)
+
+    async def _transfers_by_block(
+        self,
+        from_block: int,
+        to_block: int,
+        addresses: set[str] | frozenset[str],
+    ) -> RangeResult:
+        """Запасной режим: перебор блоков пачками."""
         events: list[TransferEvent] = []
         last_block = from_block - 1
         semaphore = asyncio.Semaphore(self._concurrency)
@@ -422,3 +516,97 @@ class TronClient:
                     event for event in outcome if event.to_address in addresses
                 )
         return RangeResult(events=events, last_block=last_block, complete=True)
+
+    # --- Вспомогательное для чтения по адресам ---
+
+    async def _get(self, path: str, params: dict) -> object:
+        """GET к TronGrid v1: другой API и другой формат ответа, чем у узла."""
+        last_error: Exception | None = None
+        unsupported = 0
+        for offset in range(len(self._urls)):
+            index = (self._preferred + offset) % len(self._urls)
+            url = self._urls[index].rstrip("/") + path
+            try:
+                async with httpx.AsyncClient(
+                    timeout=self._timeout, transport=self._transport
+                ) as client:
+                    response = await client.get(
+                        url, params=params, headers=self._headers()
+                    )
+                    if response.status_code in (404, 405, 501):
+                        # Не «сломалось», а «здесь такого нет»: это признак
+                        # узла без v1, а не сбоя.
+                        last_error = TronV1Unsupported(f"{url} не поддерживает {path}")
+                        unsupported += 1
+                        continue
+                    response.raise_for_status()
+                    body = response.json()
+            except ValueError as exc:
+                # HTML вместо JSON — тоже узел без v1.
+                last_error = TronV1Unsupported(f"{url} ответил не JSON")
+                unsupported += 1
+                continue
+            except httpx.HTTPError as exc:
+                last_error = exc
+                continue
+            if isinstance(body, dict) and body.get("success") is False:
+                last_error = ChainError(f"v1 ответил неуспехом: {str(body)[:160]}")
+                continue
+            self._preferred = index
+            return body
+
+        if unsupported and unsupported == len(self._urls):
+            raise TronV1Unsupported(f"ни один узел не поддерживает v1: {last_error}")
+        raise ChainError(f"TronGrid v1 недоступен: {last_error}") from last_error
+
+    async def _v1_trc20(
+        self, address: str, min_timestamp: int, max_timestamp: int
+    ) -> list[dict]:
+        """Переводы TRC20 на адрес за интервал времени (миллисекунды)."""
+        body = await self._get(
+            f"/v1/accounts/{address}/transactions/trc20",
+            {
+                "only_to": "true",
+                "only_confirmed": "true",
+                "min_timestamp": min_timestamp,
+                "max_timestamp": max_timestamp,
+                "limit": self._v1_page_size,
+            },
+        )
+        rows = body.get("data") if isinstance(body, dict) else None
+        return [row for row in (rows or []) if isinstance(row, dict)]
+
+    async def _block_info(self, block_number: int) -> tuple[int, str | None]:
+        """Отметка времени блока (мс) и его хеш. Кэшируется: блоки не меняются."""
+        cached = self._blocks.get(block_number)
+        if cached is not None:
+            return cached
+        data = await self._call("/wallet/getblockbynum", {"num": block_number})
+        if not isinstance(data, dict):
+            raise ChainError(f"getblockbynum не вернул блок {block_number}")
+        raw = (data.get("block_header") or {}).get("raw_data") or {}
+        stamp = raw.get("timestamp")
+        if stamp is None:
+            raise ChainError(f"в блоке {block_number} нет отметки времени")
+        block_id = data.get("blockID")
+        info = (int(stamp), str(block_id) if block_id else None)
+        if len(self._blocks) < self._blocks_cache_limit:
+            self._blocks[block_number] = info
+        return info
+
+    async def _block_timestamp(self, block_number: int) -> int:
+        return (await self._block_info(block_number))[0]
+
+    async def _transaction_info(self, tx_id: str) -> dict | None:
+        """Информация о транзакции по её хешу, с кэшем.
+
+        Именно отсюда берутся логи перевода: индекс говорит лишь о том, какие
+        транзакции стоит посмотреть, а сумму и получателя определяем сами.
+        """
+        if tx_id in self._transactions:
+            return self._transactions[tx_id]
+        data = await self._call("/wallet/gettransactioninfobyid", {"value": tx_id})
+        info = data if isinstance(data, dict) else None
+        if len(self._transactions) < self._transactions_cache_limit:
+            self._transactions[tx_id] = info
+        return info

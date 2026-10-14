@@ -123,6 +123,11 @@ USDT в Tron, поэтому репетиция проверяет тот же �
 INVORA_ENV=local
 INVORA_TRON_NETWORK=nile
 INVORA_TRON_RPC_URLS=https://nile.trongrid.io
+# Режим чтения: "address" спрашивает переводы по адресам (один запрос
+# на мерчанта), "block" перебирает блоки. Оставьте "address": при переборе
+# блоков запросов столько же, сколько блоков, и на медленном канале чтение
+# не успевает за цепью — платёж может пролежать ненайденным десятки минут.
+INVORA_TRON_SCAN_MODE=address
 INVORA_TRONGRID_API_KEY=<тот же ключ, что для mainnet>
 INVORA_TRON_TEST_TOKEN_CONTRACT=TXYZopYRdj2D9XRtbG411XZZ3kM5VkAeBf
 INVORA_TRON_TEST_TOKEN_DECIMALS=6

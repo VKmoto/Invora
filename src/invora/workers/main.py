@@ -74,6 +74,7 @@ def build_adapters(settings: Settings) -> list[ChainAdapter]:
                 api_key=settings.trongrid_api_key,
                 timeout=timeout,
                 concurrency=settings.tron_concurrency,
+                scan_mode=settings.tron_scan_mode,
             )
         )
 

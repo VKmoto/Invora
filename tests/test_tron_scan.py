@@ -37,10 +37,19 @@ def event(block: int, to_address: str = TARGET, amount: int = 1) -> TransferEven
 
 
 class FakeChainClient(TronClient):
-    """Клиент с подменённым чтением блока: сеть в тестах не нужна."""
+    """Клиент с подменённым чтением блока: сеть в тестах не нужна.
+
+    Режим чтения задан явно как `block`: этот файл проверяет именно перебор
+    блоков, а не чтение по адресам. Иначе тесты уходили бы в сеть первым
+    же вызовом и проходили бы по запасному пути, ничего не проверяя.
+    """
 
     def __init__(self, *, concurrency: int = 4) -> None:
-        super().__init__(["https://rpc.example.tech"], concurrency=concurrency)
+        super().__init__(
+            ["https://rpc.example.tech"],
+            concurrency=concurrency,
+            scan_mode=TronClient.SCAN_BLOCK,
+        )
         self.requested: list[int] = []
         self.in_flight = 0
         self.max_in_flight = 0

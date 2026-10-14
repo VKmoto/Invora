@@ -178,6 +178,76 @@ def repository_files() -> list[Path]:
     return files
 
 
+class TestExampleEnvironmentFile:
+    """Пример настроек должен оставаться синтаксически целым.
+
+    За сессию я трижды ломал файлы правкой, у которой образец заканчивался
+    переводом строки: она съедала соседнюю строку, и две переменные
+    оказывались в одной. В `.env.example` это выглядит безобидно, но человек
+    копирует файл в `.env` и получает переменную с мусором в значении.
+    """
+
+    def test_every_line_is_a_single_assignment(self) -> None:
+        """Склейка строк ловится по двум признакам.
+
+        Первая версия этой проверки считала признаки присваивания по словам
+        с «=» и склейку пропустила: при `KEY=значение# Комментарий` часть
+        со знаком равенства ровно одна. Поэтому проверяются сами значения:
+        второе равенство в значении и приклеенный комментарий — оба признака
+        того, что строки съехали.
+        """
+        text = (ROOT / ".env.example").read_text(encoding="utf-8")
+        for index, line in enumerate(text.splitlines(), 1):
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            key, separator, value = stripped.partition("=")
+            assert separator, f"строка {index}: нет знака равенства: {stripped[:80]!r}"
+            # Законный комментарий отделяется пробелом; всё остальное — мусор.
+            code = value.split(" #", 1)[0]
+            assert "=" not in code, (
+                f"строка {index}: в значении второе присваивание — "
+                f"похоже на склейку строк: {stripped[:80]!r}"
+            )
+            assert "#" not in code, (
+                f"строка {index}: комментарий приклеен к значению — "
+                f"похоже на склейку строк: {stripped[:80]!r}"
+            )
+            assert key.strip(), f"строка {index}: пустое имя переменной"
+
+    def test_variable_names_are_well_formed(self) -> None:
+        import re
+
+        pattern = re.compile(r"^INVORA_[A-Z0-9_]+=")
+        for index, line in enumerate(
+            (ROOT / ".env.example").read_text(encoding="utf-8").splitlines(), 1
+        ):
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            assert pattern.match(stripped), f"строка {index}: {stripped[:80]!r}"
+
+    def test_documented_keys_exist_in_settings(self) -> None:
+        """Переменная, которой нет в настройках, — это ложный след.
+
+        Ровно так было с INVORA_TRON_USDT_CONTRACT: переменная есть,
+        а ничего её не читает.
+        """
+        from invora.core.config import Settings
+
+        known = {name.upper() for name in Settings.model_fields}
+        for index, line in enumerate(
+            (ROOT / ".env.example").read_text(encoding="utf-8").splitlines(), 1
+        ):
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            key = stripped.split("=", 1)[0].strip()
+            assert key.removeprefix("INVORA_") in known, (
+                f"строка {index}: {key} не читается настройками"
+            )
+
+
 class TestSecretsStayOutOfRepository:
     def test_no_credential_bearing_dsn(self) -> None:
         """Строка подключения с паролем в репозитории — утечка.
