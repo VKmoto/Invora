@@ -111,6 +111,19 @@ def create_app() -> FastAPI:
     async def healthz() -> dict[str, str]:
         return {"status": "ok"}
 
+    @app.get("/version", tags=["service"], summary="Какая версия кода работает")
+    async def version() -> dict[str, str]:
+        """Отпечаток кода и номер коммита, если он задан окружением.
+
+        Нужен ровно для одного вопроса: «на сервере точно тот код, который
+        я отправил?». На него нельзя ответить по панели хостинга — она знает
+        про сборку, а не про её содержимое. Отпечаток считается по файлам,
+        поэтому его можно посчитать и в своей рабочей копии, и сравнить.
+        """
+        from invora.core.version import version_info
+
+        return version_info().as_dict()
+
     @app.get("/readyz", tags=["service"], summary="Готов принимать трафик")
     async def readyz(request: Request) -> JSONResponse:
         """Проверяет и БД, не только факт запуска процесса."""
