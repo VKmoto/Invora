@@ -35,16 +35,20 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 import httpx
 
 from invora.chains.base import (
+    AddressBalance,
+    Balance,
     ChainError,
     RangeResult,
     TransferEvent,
     UnsupportedAddress,
 )
+from invora.core.assets import NATIVE_DECIMALS, NATIVE_SYMBOLS
 
 logger = logging.getLogger(__name__)
 
@@ -384,6 +388,100 @@ class SolanaClient:
         if len(self._transactions) < self._cache_limit:
             self._transactions[signature] = parsed
         return parsed
+
+    async def balances(
+        self,
+        addresses: set[str] | frozenset[str],
+        tokens: Sequence[tuple[str, str, int]] = (),
+    ) -> list[AddressBalance]:
+        """Балансы адресов: монета сети и указанные SPL-токены.
+
+        Монета сети показывается всегда, даже когда на счету ноль: без SOL
+        адрес не оплатит комиссию. Токены с нулём не показываются.
+        """
+        result: list[AddressBalance] = []
+        for raw in sorted(addresses):
+            try:
+                address = normalize_address(str(raw))
+            except UnsupportedAddress as exc:
+                result.append(
+                    AddressBalance(network=self.network, address=str(raw), error=str(exc))
+                )
+                continue
+
+            balances: list[Balance] = []
+            errors: list[str] = []
+            try:
+                lamports = await self._call("getBalance", [address])
+                amount = int(lamports) if isinstance(lamports, int) else 0
+                balances.append(
+                    Balance(
+                        contract="",
+                        amount_raw=amount,
+                        decimals=NATIVE_DECIMALS.get(self.network, 9),
+                        symbol=NATIVE_SYMBOLS.get(self.network, "?"),
+                    )
+                )
+            except ChainError as exc:
+                errors.append(f"монета сети: {exc}")
+
+            for contract, symbol, decimals in tokens:
+                try:
+                    amount = await self._token_balance(address, contract)
+                except ChainError as exc:
+                    errors.append(f"{symbol}: {exc}")
+                    continue
+                if amount:
+                    balances.append(
+                        Balance(
+                            contract=contract,
+                            amount_raw=amount,
+                            decimals=decimals,
+                            symbol=symbol,
+                        )
+                    )
+
+            result.append(
+                AddressBalance(
+                    network=self.network,
+                    address=address,
+                    balances=balances,
+                    error="; ".join(errors) if errors else None,
+                )
+            )
+        return result
+
+    async def _token_balance(self, address: str, mint: str) -> int:
+        """Баланс SPL-токена у владельца.
+
+        Спрашиваются именно счета владельца по конкретной монете: у одного
+        адреса их бывает несколько (разные токены), и складывать их нельзя.
+        Если счетов нет — это ноль, а не ошибка: токен могли не заводить.
+        """
+        result = await self._call(
+            "getTokenAccountsByOwner",
+            [address, {"mint": normalize_address(mint)}, {"encoding": "jsonParsed"}],
+        )
+        if result is None:
+            return 0
+        if not isinstance(result, dict):
+            raise ChainError("неожиданный ответ getTokenAccountsByOwner")
+        accounts = result.get("value")
+        if accounts is None:
+            raise ChainError("в ответе нет списка счетов")
+        total = 0
+        for account in accounts or []:
+            amount = (
+                ((account.get("account") or {}).get("data") or {})
+                .get("parsed", {})
+                .get("info", {})
+                .get("tokenAmount", {})
+                .get("amount")
+            )
+            if amount is None:
+                continue
+            total += int(amount)
+        return total
 
     async def transfers_in_range(
         self,

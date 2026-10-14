@@ -15,9 +15,39 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 import httpx
 
-from invora.chains.base import ChainError, RangeResult, TransferEvent, UnsupportedAddress
+from invora.chains.base import (
+    AddressBalance,
+    Balance,
+    ChainError,
+    RangeResult,
+    TransferEvent,
+    UnsupportedAddress,
+)
+from invora.core.assets import NATIVE_DECIMALS, NATIVE_SYMBOLS
+
+#: Селектор вызова `balanceOf(address)`.
+TOKEN_BALANCE_SELECTOR = "0x70a08231"
+
+
+def _hex_to_int(value: object, *, what: str) -> int:
+    """Перевести hex-ответ узла в число.
+
+    Пустой ответ означает ноль (у адреса ещё нет аккаунта), а вот мусор —
+    это ошибка чтения, и молча вернуть ноль вместо неё нельзя: пустой счёт
+    и сломанный узел выглядели бы одинаково.
+    """
+    if value is None or value == "0x":
+        return 0
+    if not isinstance(value, str) or not value.startswith("0x"):
+        raise ChainError(f"{what}: неожиданный ответ {value!r}")
+    try:
+        return int(value, 16)
+    except ValueError as exc:
+        raise ChainError(f"{what}: не разобран {value!r}") from exc
 
 # keccak256("Transfer(address,address,uint256)") — тот же, что у TRC20.
 TRANSFER_TOPIC = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
@@ -190,6 +220,88 @@ class EvmClient:
             return None
         block_hash = result.get("hash")
         return str(block_hash).lower() if block_hash else None
+
+    async def balances(
+        self,
+        addresses: set[str] | frozenset[str],
+        tokens: Sequence[tuple[str, str, int]] = (),
+    ) -> list[AddressBalance]:
+        """Балансы адресов: монета сети и указанные токены.
+
+        Монета сети показывается всегда, даже когда на счету ноль: без BNB
+        адрес не оплатит комиссию, и «0 BNB» — это предупреждение, а не
+        пустая строка. Токены с нулём не показываются.
+        """
+        result: list[AddressBalance] = []
+        for raw in sorted(addresses):
+            try:
+                address = normalize_address(str(raw))
+            except UnsupportedAddress as exc:
+                result.append(
+                    AddressBalance(network=self.network, address=str(raw), error=str(exc))
+                )
+                continue
+
+            balances: list[Balance] = []
+            errors: list[str] = []
+            try:
+                amount = await self._native_balance(address)
+                balances.append(
+                    Balance(
+                        contract="",
+                        amount_raw=amount,
+                        decimals=NATIVE_DECIMALS.get(self.network, 18),
+                        symbol=NATIVE_SYMBOLS.get(self.network, "?"),
+                    )
+                )
+            except ChainError as exc:
+                errors.append(f"монета сети: {exc}")
+
+            for contract, symbol, decimals in tokens:
+                try:
+                    amount = await self._token_balance(address, contract)
+                except ChainError as exc:
+                    errors.append(f"{symbol}: {exc}")
+                    continue
+                if amount:
+                    balances.append(
+                        Balance(
+                            contract=contract,
+                            amount_raw=amount,
+                            decimals=decimals,
+                            symbol=symbol,
+                        )
+                    )
+
+            result.append(
+                AddressBalance(
+                    network=self.network,
+                    address=address,
+                    balances=balances,
+                    error="; ".join(errors) if errors else None,
+                )
+            )
+        return result
+
+    async def _native_balance(self, address: str) -> int:
+        """Баланс монеты сети в wei."""
+        result = await self._call("eth_getBalance", [address, "latest"])
+        return _hex_to_int(result, what="баланс монеты сети")
+
+    async def _token_balance(self, address: str, contract: str) -> int:
+        """Баланс токена: вызов balanceOf через eth_call.
+
+        Селектор `0x70a08231` — это `balanceOf(address)`, аргумент дополняется
+        нулями до 32 байт. Значение читается из ответа целиком: контракты
+        возвращают ровно 32 байта, и обрезать его нельзя — у 18-значных активов
+        сумма не влезает в младшие 8 байт.
+        """
+        body = normalize_address(address)
+        data = TOKEN_BALANCE_SELECTOR + body[2:].rjust(64, "0")
+        result = await self._call(
+            "eth_call", [{"to": normalize_address(contract), "data": data}, "latest"]
+        )
+        return _hex_to_int(result, what="баланс токена")
 
     async def _get_logs(
         self, from_block: int, to_block: int, addresses: list[str]

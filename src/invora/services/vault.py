@@ -1,0 +1,411 @@
+"""Прямой доступ к деньгам бизнеса: адреса, балансы, переводы, учёт.
+
+ЧТО ЭТО И ЗАЧЕМ. До сих пор сервис знал только о деньгах, которые идут
+мерчантам. Деньги самого бизнеса — оплата пакетов, монеты сети на комиссии —
+жили вне системы: их смотрели в блок-обозревателе, а сошлось ли полученное
+с ожидаемым, проверяли глазами. Этот модуль закрывает разрыв.
+
+ГРАНИЦА, КОТОРУЮ НЕЛЬЗЯ ПЕРЕХОДИТЬ. Здесь НЕТ отправки средств. Сервис
+некастодиальный: ключей от чужих адресов у него нет и не будет, а собственные
+средства бизнеса тратить из бота — значит превратить панель наблюдения
+в горячий кошелёк с одним паролем от Telegram. Всё, что здесь есть, — чтение
+и учёт. Это осознанное ограничение, а не недоделка.
+
+ПОЧЕМУ АДРЕСА ХРАНЯТСЯ. Адрес приёма собственных платежей, кошелёк для газа,
+адрес мерчанта при разборе. Строки длинные, их вставляют руками, и однажды
+вставят не ту. Память об адресах — это не удобство, а защита от такой ошибки.
+"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass, replace
+from datetime import datetime, timedelta
+
+from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from invora.chains.base import AddressBalance, Balance, ChainError, UnsupportedAddress
+from invora.core.assets import assets_for_network
+from invora.db.models import (
+    Invoice,
+    LedgerEntry,
+    LedgerKind,
+    Merchant,
+    Wallet,
+    WatchedAddress,
+    WatchedKind,
+    utcnow,
+)
+from invora.services.admin import AdminError, record_action
+
+logger = logging.getLogger(__name__)
+
+#: Сколько последних блоков (или секунд, или слотов) считать «недавним».
+#:
+#: Единицы у сетей разные, и перепутать их нельзя: 1200 для Tron — это час,
+#: а 1200 для TON — двадцать минут, потому что там единица измерения секунда.
+#: Значения подобраны как «примерно час» в каждой сети.
+RECENT_WINDOW = {
+    "tron": 1_200,       # блоки, ~3 с каждый
+    "bsc": 1_200,        # блоки, ~3 с каждый
+    "ton": 3_600,        # СЕКУНДЫ мастерчейн-блока
+    "solana": 9_000,     # слоты, ~400 мс каждый
+}
+
+#: Сколько последних переводов показывать на экране адреса.
+RECENT_LIMIT = 8
+
+
+@dataclass(frozen=True, slots=True)
+class WatchedRow:
+    """Адрес в памяти сервиса, вместе с его балансом."""
+
+    id: int
+    network: str
+    address: str
+    label: str
+    kind: str
+    is_active: bool
+    created_at: datetime | None
+    balances: list[Balance] | None = None
+    error: str | None = None
+
+    @property
+    def title(self) -> str:
+        return self.label or f"{self.network}: {self.address[:16]}…"
+
+
+async def normalize_for(network: str, address: str) -> str:
+    """Привести адрес к канонической форме для указанной сети.
+
+    Проверка идёт тем же кодом, что и при добавлении кошелька мерчантом:
+    отдельная «панельная» проверка рано или поздно разошлась бы с рабочей,
+    и в памяти сервиса оказался бы адрес, которого не понимает воркер.
+    """
+    key = (network or "").strip().lower()
+    if key == "tron":
+        from invora.chains.tron import normalize_address as tron_normalize
+
+        return tron_normalize(address)
+    if key == "bsc":
+        from invora.chains.evm import normalize_address as evm_normalize
+
+        return evm_normalize(address)
+    if key == "ton":
+        from invora.chains.ton import normalize_address as ton_normalize
+
+        return ton_normalize(address)
+    if key == "solana":
+        from invora.chains.solana import normalize_address as solana_normalize
+
+        return solana_normalize(address)
+    raise AdminError(f"сеть {network!r} не поддерживается")
+
+
+async def remember_address(
+    session: AsyncSession,
+    *,
+    network: str,
+    address: str,
+    label: str,
+    kind: WatchedKind,
+    admin_id: int,
+) -> WatchedAddress:
+    """Запомнить адрес. Повторное добавление того же адреса — не ошибка."""
+    try:
+        normalized = await normalize_for(network, address)
+    except UnsupportedAddress as exc:
+        raise AdminError(f"адрес не разобран: {exc}") from exc
+
+    existing = await session.scalar(
+        select(WatchedAddress).where(
+            WatchedAddress.network == network.strip().lower(),
+            WatchedAddress.address_norm == normalized,
+        )
+    )
+    if existing is not None:
+        # Адрес уже в памяти. Обновляем подпись, если её уточнили: это
+        # ожидаемое поведение, а не повод для отказа.
+        if label:
+            existing.label = label
+        existing.is_active = True
+        await session.flush()
+        return existing
+
+    entry = WatchedAddress(
+        network=network.strip().lower(),
+        address=address.strip(),
+        address_norm=normalized,
+        label=label.strip()[:255],
+        kind=kind,
+    )
+    session.add(entry)
+    try:
+        await session.flush()
+    except IntegrityError as exc:
+        # Гонка двух нажатий: строку успел вставить кто-то другой.
+        raise AdminError("адрес уже добавлен") from exc
+    await record_action(
+        session,
+        admin_id=admin_id,
+        action="vault.remember",
+        target=f"watched:{entry.id}",
+        details=f"{network} {normalized[:24]}… ({kind.value})",
+    )
+    logger.warning("владелец %s запомнил адрес %s в сети %s", admin_id, normalized, network)
+    return entry
+
+
+async def forget_address(
+    session: AsyncSession, *, address_id: int, admin_id: int
+) -> WatchedAddress:
+    """Убрать адрес из памяти.
+
+    Строка удаляется, а не помечается неактивной: это память об адресе,
+    а не история операций, и мусор в списке мешает ровно так же, как мусор
+    в переписке. История действий при этом остаётся в журнале пульта.
+    """
+    entry = await session.get(WatchedAddress, address_id)
+    if entry is None:
+        raise AdminError("адрес не найден")
+    await record_action(
+        session,
+        admin_id=admin_id,
+        action="vault.forget",
+        target=f"watched:{entry.id}",
+        details=f"{entry.network} {entry.address_norm[:24]}…",
+    )
+    await session.delete(entry)
+    await session.flush()
+    return entry
+
+
+async def list_addresses(
+    session: AsyncSession, *, only_ours: bool = False
+) -> list[WatchedRow]:
+    query = select(WatchedAddress).order_by(WatchedAddress.network, WatchedAddress.id)
+    if only_ours:
+        query = query.where(WatchedAddress.kind == WatchedKind.OURS)
+    rows = (await session.execute(query)).scalars()
+    return [
+        WatchedRow(
+            id=row.id,
+            network=row.network,
+            address=row.address,
+            label=row.label,
+            kind=getattr(row.kind, "value", str(row.kind)),
+            is_active=row.is_active,
+            created_at=row.created_at,
+        )
+        for row in rows
+    ]
+
+
+async def read_balances(settings, rows: list[WatchedRow]) -> list[WatchedRow]:  # noqa: ANN001
+    """Прочитать балансы всех запомненных адресов с живых сетей.
+
+    Живой запрос, а не кэш: смысл экрана — показать, что на адресах СЕЙЧАС.
+    Если сеть недоступна, её адреса получают ошибку, а остальные всё равно
+    показываются: недоступность одного провайдера не должна скрывать балансы
+    в других сетях.
+    """
+    from invora.workers.main import build_adapters
+
+    if not rows:
+        return rows
+    try:
+        adapters = {adapter.network: adapter for adapter in build_adapters(settings)}
+    except Exception as exc:  # noqa: BLE001 — неверная конфигурация сетей
+        logger.error("адаптеры сетей не собрались: %s", exc)
+        return [
+            replace(row, error=f"сети не собрались: {exc}") for row in rows
+        ]
+
+    by_network: dict[str, list[WatchedRow]] = {}
+    for row in rows:
+        by_network.setdefault(row.network, []).append(row)
+
+    results: dict[int, WatchedRow] = {}
+    for network, group in by_network.items():
+        adapter = adapters.get(network)
+        if adapter is None:
+            for row in group:
+                results[row.id] = _with_error(row, "сеть не включена в конфигурации")
+            continue
+        tokens = [
+            (asset.contract, asset.symbol, asset.decimals)
+            for asset in assets_for_network(network)
+        ]
+        addresses = {row.address for row in group}
+        try:
+            balances = await adapter.balances(addresses, tokens)
+        except Exception as exc:  # noqa: BLE001 — сеть недоступна, это и показываем
+            for row in group:
+                results[row.id] = _with_error(row, f"{type(exc).__name__}: {exc}")
+            continue
+        index = {item.address: item for item in balances}
+        for row in group:
+            balance: AddressBalance | None = index.get(row.address)
+            if balance is None:
+                # Адрес не совпал по канонической форме: адаптер вернул свою.
+                balance = next(
+                    (item for item in balances if item.address == row.address), None
+                )
+            if balance is None:
+                results[row.id] = _with_error(row, "адрес не вернулся в ответе сети")
+            else:
+                results[row.id] = replace(
+                    row, balances=balance.balances, error=balance.error
+                )
+    return [results.get(row.id, row) for row in rows]
+
+
+def _with_error(row: WatchedRow, error: str) -> WatchedRow:
+    return replace(row, error=error)
+
+
+async def read_recent_transfers(
+    settings, row: WatchedRow, *, limit: int = RECENT_LIMIT  # noqa: ANN001
+) -> tuple[list, str | None]:
+    """Переводы на запомненный адрес за последний час.
+
+    Окно задаётся в единицах сети (см. `RECENT_WINDOW`). Читается тем же
+    методом, которым пользуются воркеры: отдельная «панельная» реализация
+    разошлась бы с рабочей, и пульт показывал бы одно, а матчер видел другое.
+    """
+    from invora.workers.main import build_adapters
+
+    try:
+        adapters = {adapter.network: adapter for adapter in build_adapters(settings)}
+    except Exception as exc:  # noqa: BLE001
+        return [], f"сети не собрались: {exc}"
+    adapter = adapters.get(row.network)
+    if adapter is None:
+        return [], "сеть не включена в конфигурации"
+
+    window = RECENT_WINDOW.get(row.network, 1_000)
+    try:
+        latest = await adapter.latest_block()
+    except ChainError as exc:
+        return [], f"вершина цепи не получена: {exc}"
+    try:
+        result = await adapter.transfers_in_range(
+            max(0, latest - window), latest, {row.address}
+        )
+    except Exception as exc:  # noqa: BLE001
+        return [], f"{type(exc).__name__}: {exc}"
+    events = sorted(result.events, key=lambda item: item.block_number, reverse=True)
+    if result.error:
+        return events[:limit], result.error
+    return events[:limit], None
+
+
+async def credit_transfer(
+    session: AsyncSession,
+    *,
+    event,  # noqa: ANN001 — TransferEvent
+    label: str,
+    admin_id: int,
+) -> LedgerEntry:
+    """Засчитать пришедший перевод в доход бизнеса.
+
+    Учёт ведётся В ТОЙ МОНЕТЕ, в которой пришли деньги, а не в рублях:
+    пересчёт по курсу потребовал бы источника курса и решения о моменте
+    пересчёта, а это уже бухгалтерия, а не панель. Сказать «пришло 500 USDT»
+    честнее, чем показать рублёвую сумму, посчитанную неизвестно когда.
+
+    Повторное зачисление одного и того же перевода не создаёт вторую запись:
+    ключ идемпотентности — пара (хеш транзакции, индекс лога).
+    """
+    reference = f"{event.tx_hash}:{event.log_index}"
+    existing = await session.scalar(
+        select(LedgerEntry).where(LedgerEntry.description.like(f"%{reference}%"))
+    )
+    if existing is not None:
+        raise AdminError("этот перевод уже зачислен")
+
+    entry = LedgerEntry(
+        # Деньги бизнеса: мерчанта у них нет. Именно ради этого случая
+        # колонка стала необязательной — иначе записать доход было некуда.
+        merchant_id=None,
+        kind=LedgerKind.TOPUP,
+        amount_minor=event.amount_raw,
+        currency=symbol_of(event.contract),
+        description=f"{label or event.network}: перевод {reference}",
+    )
+    session.add(entry)
+    await session.flush()
+    await record_action(
+        session,
+        admin_id=admin_id,
+        action="vault.credit",
+        target=f"ledger:{entry.id}",
+        details=f"{event.amount_raw} {entry.currency} ({reference[:24]}…)",
+    )
+    return entry
+
+
+def symbol_of(contract: str) -> str:
+    """Символ актива по контракту, из реестра. Пустой контракт — монета сети.
+
+    Открытая функция, а не закрытая: пульт показывает пришедшие переводы
+    и должен называть монету так же, как её называет учёт.
+    """
+    if not contract:
+        return "NATIVE"
+    for network in ("tron", "bsc", "ton", "solana"):
+        for asset in assets_for_network(network):
+            if asset.contract == contract:
+                return asset.symbol
+    return "UNKNOWN"
+
+
+async def business_balance(session: AsyncSession) -> list[tuple[str, int]]:
+    """Сколько доходов бизнеса записано в учёте, по монетам.
+
+    Считается по движениям, а не хранится отдельным полем: одно место правды
+    надёжнее кэша, который может разойтись с журналом.
+    """
+    rows = (
+        await session.execute(
+            select(
+                LedgerEntry.currency,
+                func.sum(LedgerEntry.amount_minor),
+            )
+            # Деньги бизнеса — записи без мерчанта: у мерчантских движений
+            # свой баланс, и складывать их в один итог нельзя.
+            .where(LedgerEntry.merchant_id.is_(None))
+            .group_by(LedgerEntry.currency)
+            .order_by(func.sum(LedgerEntry.amount_minor).desc())
+        )
+    ).all()
+    return [(currency, int(total or 0)) for currency, total in rows]
+
+
+async def merchant_addresses(session: AsyncSession) -> list[WatchedRow]:
+    """Адреса кошельков мерчантов — для быстрого добавления в память.
+
+    Не копии: показываем то, что уже есть в базе, чтобы владелец сервиса
+    не вставлял адрес руками и не ошибся в нём.
+    """
+    rows = (
+        await session.execute(
+            select(Wallet, Merchant)
+            .join(Merchant, Merchant.id == Wallet.merchant_id)
+            .order_by(Wallet.id)
+        )
+    ).all()
+    return [
+        WatchedRow(
+            id=wallet.id,
+            network=wallet.network,
+            address=wallet.address,
+            label=f"{merchant.title or merchant.telegram_id} · {wallet.asset}",
+            kind=WatchedKind.MERCHANT.value,
+            is_active=wallet.is_active,
+            created_at=wallet.created_at if hasattr(wallet, "created_at") else None,
+        )
+        for wallet, merchant in rows
+    ]

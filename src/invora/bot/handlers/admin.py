@@ -29,8 +29,9 @@ from invora.bot import admin_texts as texts
 from invora.bot import ui
 from invora.bot.states import AdminForm
 from invora.core.config import Settings
-from invora.db.models import Merchant, MerchantStatus
+from invora.db.models import Merchant, MerchantStatus, WatchedKind
 from invora.services import admin as service
+from invora.services import vault as service_vault
 
 logger = logging.getLogger(__name__)
 
@@ -103,6 +104,8 @@ async def check_chains(
         return
     await callback.answer("Опрашиваю сети…")
     states = await service.network_states(session)
+    # Транзакция закрывается до опроса сетей: см. пояснение в show_vault.
+    await session.commit()
     heads = await service.chain_heads(settings)
     await ui.safe_edit(
         callback.message,
@@ -438,6 +441,284 @@ async def requeue(
     state = await service.queue_state(session)
     await ui.safe_edit(
         callback.message, texts.queue_text(state), keyboards.queue(state)
+    )
+
+
+@router.callback_query(F.data == "admin:vault")
+async def show_vault(
+    callback: CallbackQuery, session: AsyncSession, is_admin: bool, settings: Settings
+) -> None:
+    """Запомненные адреса с живыми балансами.
+
+    Балансы читаются у сети при каждом открытии экрана: смысл этого экрана —
+    показать, что на адресах СЕЙЧАС, а не что было при прошлом запуске.
+    """
+    if not is_admin or callback.message is None:
+        await callback.answer("Опрашиваю сети…")
+        return
+    await callback.answer("Опрашиваю сети…")
+    rows = await service_vault.list_addresses(session)
+    business = await service_vault.business_balance(session)
+    # Закрываем транзакцию ДО обращения к сети. Иначе соединение с базой
+    # простаивает, пока читаются четыре сети, и управляемая база успевает его
+    # закрыть: следующая запись падает с «connection is closed». Проверено
+    # на живой базе — именно так и произошло.
+    await session.commit()
+    rows = await service_vault.read_balances(settings, rows)
+    await ui.safe_edit(
+        callback.message,
+        texts.vault_text(rows, business),
+        keyboards.vault_list(rows),
+    )
+
+
+@router.callback_query(F.data == "admin:vault_add")
+async def vault_choose_network(
+    callback: CallbackQuery, state: FSMContext, is_admin: bool
+) -> None:
+    if not is_admin or callback.message is None:
+        await callback.answer("Недоступно", show_alert=True)
+        return
+    await state.set_state(AdminForm.vault_network)
+    await ui.safe_edit(
+        callback.message,
+        "➕ <b>Запомнить адрес</b>\n\nВыберите сеть.",
+        keyboards.vault_networks(),
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("admin:vault_net:"))
+async def vault_ask_address(
+    callback: CallbackQuery, state: FSMContext, is_admin: bool
+) -> None:
+    if not is_admin or callback.message is None:
+        await callback.answer("Недоступно", show_alert=True)
+        return
+    network = callback.data.rsplit(":", 1)[1]
+    await state.update_data(vault_network=network)
+    await state.set_state(AdminForm.vault_address)
+    await ui.safe_edit(
+        callback.message, texts.vault_ask_address(network), keyboards.vault_kind_prompt(network=network)
+    )
+    await callback.answer()
+
+
+@router.message(StateFilter(AdminForm.vault_address), F.text, ~F.text.startswith("/"))
+async def vault_receive_address(
+    message: Message, state: FSMContext, is_admin: bool
+) -> None:
+    """Принять адрес и СРАЗУ проверить его.
+
+    Проверка тем же кодом, что и при добавлении кошелька мерчантом: адрес,
+    которого не понимает воркер, в памяти бесполезен, и лучше узнать об этом
+    сразу, а не при первом запросе баланса.
+    """
+    await ui.drop_incoming(message)
+    if not is_admin:
+        await state.clear()
+        return
+    data = await state.get_data()
+    network = data.get("vault_network")
+    if not network:
+        await state.clear()
+        await ui.say(
+            message, "Сессия устарела, откройте раздел заново.",
+            reply_markup=keyboards.back_to_admin(),
+        )
+        return
+    try:
+        normalized = await service_vault.normalize_for(network, message.text or "")
+    except (service_vault.AdminError, Exception) as exc:  # noqa: BLE001
+        # Состояние не сбрасываем: адрес можно прислать другой.
+        await ui.say(
+            message,
+            f"⚠️ Адрес не принят: {texts.esc(str(exc)[:200])}\n\n"
+            "Пришлите другой адрес или нажмите «Отмена».",
+            reply_markup=keyboards.vault_kind_prompt(network=network),
+        )
+        return
+    await state.update_data(vault_address=normalized)
+    await state.set_state(AdminForm.vault_label)
+    await ui.say(message, texts.vault_ask_label(network, normalized))
+
+
+@router.message(StateFilter(AdminForm.vault_label), F.text, ~F.text.startswith("/"))
+async def vault_receive_label(
+    message: Message, state: FSMContext, session: AsyncSession, is_admin: bool
+) -> None:
+    await ui.drop_incoming(message)
+    if not is_admin:
+        await state.clear()
+        return
+    data = await state.get_data()
+    network = data.get("vault_network")
+    address = data.get("vault_address")
+    if not network or not address:
+        await state.clear()
+        await ui.say(
+            message, "Сессия устарела, откройте раздел заново.",
+            reply_markup=keyboards.back_to_admin(),
+        )
+        return
+    label = (message.text or "").strip()[:120]
+    try:
+        entry = await service_vault.remember_address(
+            session,
+            network=network,
+            address=address,
+            label=label,
+            # По умолчанию адрес считается нашим: чаще всего добавляют
+            # именно адрес приёма своих платежей. Уточнить вид можно
+            # следующей правкой, а вот забыть про деньги бизнеса — дороже.
+            kind=WatchedKind.OURS,
+            admin_id=_admin_id(message),
+        )
+    except service_vault.AdminError as exc:
+        await ui.say(
+            message, f"⚠️ {texts.esc(str(exc))}",
+            reply_markup=keyboards.back_to_admin(),
+        )
+        await state.clear()
+        return
+    await state.clear()
+    await ui.say(
+        message,
+        f"✅ Адрес запомнен: <b>{texts.esc(label or address[:20])}</b>\n"
+        f"<code>{texts.esc(entry.address_norm)}</code>\n\n"
+        "Баланс появится на экране «Наши адреса».",
+        reply_markup=keyboards.back_to_admin(),
+    )
+
+
+@router.callback_query(F.data.startswith("admin:vault_card:"))
+async def vault_card(
+    callback: CallbackQuery,
+    session: AsyncSession,
+    state: FSMContext,
+    is_admin: bool,
+    settings: Settings,
+) -> None:
+    """Карточка адреса: баланс и переводы за последний час.
+
+    Переводы читаются у сети и запоминаются в состоянии диалога: зачисление
+    в доход идёт по нажатию кнопки, и перечитывать цепь ради этого незачем.
+    """
+    if not is_admin or callback.message is None:
+        await callback.answer("Недоступно", show_alert=True)
+        return
+    address_id = _page_of(callback.data.rsplit(":", 1)[1])
+    rows = await service_vault.list_addresses(session)
+    row = next((item for item in rows if item.id == address_id), None)
+    if row is None:
+        await callback.answer("Адрес не найден", show_alert=True)
+        return
+    await callback.answer("Читаю цепь…")
+
+    # Транзакция закрывается до чтения цепи: см. пояснение в show_vault.
+    await session.commit()
+    with_balance = (await service_vault.read_balances(settings, [row]))[0]
+    events, error = await service_vault.read_recent_transfers(settings, with_balance)
+    # В состоянии хранится только то, что нужно для зачисления: хеш, индекс
+    # и сумма. Целиком события хранить незачем — они крупные.
+    await state.update_data(
+        vault_events=[
+            {
+                "tx_hash": event.tx_hash,
+                "log_index": event.log_index,
+                "amount_raw": event.amount_raw,
+                "contract": event.contract,
+                "network": event.network,
+            }
+            for event in events
+        ]
+    )
+    await ui.safe_edit(
+        callback.message,
+        texts.vault_card_text(with_balance, events, error),
+        keyboards.vault_card(
+            address_id=row.id,
+            transfers=len(events),
+            is_ours=row.kind == WatchedKind.OURS.value,
+        ),
+    )
+
+
+@router.callback_query(F.data.startswith("admin:vault_credit:"))
+async def vault_credit(
+    callback: CallbackQuery,
+    session: AsyncSession,
+    state: FSMContext,
+    is_admin: bool,
+) -> None:
+    """Засчитать пришедший перевод в доход бизнеса."""
+    if not is_admin or callback.message is None:
+        await callback.answer("Недоступно", show_alert=True)
+        return
+    parts = callback.data.split(":")
+    if len(parts) != 4:
+        await callback.answer("Некорректное действие")
+        return
+    _, _, raw_id, raw_index = parts
+    data = await state.get_data()
+    stored = data.get("vault_events") or []
+    try:
+        event_data = stored[int(raw_index)]
+    except (ValueError, IndexError):
+        await callback.answer("Список переводов устарел, откройте адрес заново")
+        return
+
+    from invora.chains.base import TransferEvent
+
+    event = TransferEvent(
+        network=event_data["network"],
+        contract=event_data["contract"],
+        from_address="",
+        to_address="",
+        amount_raw=int(event_data["amount_raw"]),
+        tx_hash=event_data["tx_hash"],
+        log_index=int(event_data["log_index"]),
+        block_number=0,
+    )
+    try:
+        entry = await service_vault.credit_transfer(
+            session,
+            event=event,
+            label=event_data["network"],
+            admin_id=_admin_id(callback),
+        )
+    except service_vault.AdminError as exc:
+        await callback.answer(str(exc)[: ui.ALERT_LIMIT])
+        return
+    await callback.answer("Зачислено")
+    await ui.say(
+        callback.message,
+        f"💳 В доход бизнеса зачислено "
+        f"<b>{entry.amount_minor} {texts.esc(entry.currency)}</b>.",
+        reply_markup=keyboards.back_to_admin(),
+    )
+
+
+@router.callback_query(F.data.startswith("admin:vault_forget:"))
+async def vault_forget(
+    callback: CallbackQuery, session: AsyncSession, is_admin: bool
+) -> None:
+    if not is_admin or callback.message is None:
+        await callback.answer("Недоступно", show_alert=True)
+        return
+    address_id = _page_of(callback.data.rsplit(":", 1)[1])
+    try:
+        entry = await service_vault.forget_address(
+            session, address_id=address_id, admin_id=_admin_id(callback)
+        )
+    except service_vault.AdminError as exc:
+        await callback.answer(str(exc)[: ui.ALERT_LIMIT])
+        return
+    await callback.answer("Убрано из памяти")
+    await ui.say(
+        callback.message,
+        f"🗑 Адрес <code>{texts.esc(entry.address_norm[:28])}</code> убран из памяти.",
+        reply_markup=keyboards.back_to_admin(),
     )
 
 

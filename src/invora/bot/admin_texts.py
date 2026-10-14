@@ -321,6 +321,110 @@ def queue_text(state: QueueState) -> str:
     return "\n".join(lines)
 
 
+def vault_text(rows: list, business: list[tuple[str, int]]) -> str:  # noqa: ANN001
+    """Экран «наши адреса»: что помним и сколько на этом лежит."""
+    lines = ["💼 <b>Наши адреса</b>", ""]
+    if business:
+        lines.append("<b>Учтённый доход бизнеса</b>")
+        for currency, amount in business:
+            lines.append(f"   • {amount} {esc(currency)}")
+        lines.append("")
+    if not rows:
+        lines.append(
+            "Пока ни одного адреса. Добавьте адрес приёма своих платежей — "
+            "и баланс будет виден здесь, а не в блок-обозревателе."
+        )
+        return "\n".join(lines)
+
+    for row in rows:
+        mark = {"ours": "💼", "merchant": "👤", "other": "👁"}.get(row.kind, "•")
+        lines.append(f"{mark} <b>{esc(row.title)}</b>")
+        lines.append(f"   <code>{esc(row.address)}</code>")
+        if row.balances:
+            for balance in row.balances:
+                amount = format_raw(balance.amount_raw, balance.decimals)
+                lines.append(f"   💰 {esc(amount)} {esc(balance.symbol)}")
+        elif not row.error:
+            lines.append("   💰 пусто")
+        if row.error:
+            lines.append(f"   ⚠️ {esc(row.error[:160])}")
+    lines += [
+        "",
+        "<i>Балансы читаются у сети при каждом открытии экрана. "
+        "Отправлять средства сервис не умеет: ключей от адресов у него нет.</i>",
+    ]
+    return "\n".join(lines)
+
+
+def vault_card_text(row, events: list, error: str | None) -> str:  # noqa: ANN001
+    """Адрес подробно: что на нём и что приходило за последний час."""
+    lines = [
+        f"💼 <b>{esc(row.title)}</b>",
+        f"Сеть: {esc(row.network)}",
+        f"Адрес: <code>{esc(row.address)}</code>",
+        "",
+    ]
+    if row.balances:
+        lines.append("<b>Сейчас на адресе</b>")
+        for balance in row.balances:
+            amount = format_raw(balance.amount_raw, balance.decimals)
+            lines.append(f"   💰 {esc(amount)} {esc(balance.symbol)}")
+    else:
+        lines.append("Баланс прочитать не удалось.")
+    if row.error:
+        lines.append(f"⚠️ {esc(row.error[:200])}")
+
+    lines += ["", "<b>Переводы за последний час</b>"]
+    if error:
+        lines.append(f"⚠️ {esc(error[:200])}")
+    elif not events:
+        lines.append("Ничего не приходило.")
+    else:
+        for index, event in enumerate(events, start=1):
+            amount = event.amount_raw
+            symbol = vault_symbol_of(event.contract)
+            lines.append(
+                f"   {index}. {esc(str(amount))} {esc(symbol)} "
+                f"· блок {event.block_number}\n"
+                f"      от <code>{esc(short_hash(event.from_address or '?', 16))}</code>"
+            )
+    return "\n".join(lines)
+
+
+def vault_symbol_of(contract: str) -> str:
+    """Символ актива по контракту. Логика живёт в сервисе, здесь только вызов."""
+    from invora.services.vault import symbol_of
+
+    return symbol_of(contract)
+
+
+def vault_ask_address(network: str) -> str:
+    return (
+        f"➕ <b>Запоминаю адрес в сети {esc(network.upper())}</b>\n\n"
+        "Пришлите адрес. Он будет проверен тем же кодом, что и кошелёк "
+        "мерчанта: адрес, которого не понимает воркер, в памяти бесполезен."
+    )
+
+
+def vault_ask_label(network: str, address: str) -> str:
+    return (
+        "🏷 <b>Как подписать адрес?</b>\n\n"
+        f"Сеть: {esc(network.upper())}\n"
+        f"Адрес: <code>{esc(address)}</code>\n\n"
+        "Подпись нужна, чтобы через месяц не разбираться, что это за адрес. "
+        "Например: «Приём оплат за пакеты»."
+    )
+
+
+def vault_ask_kind(network: str) -> str:
+    return (
+        f"❓ <b>Чей это адрес?</b>\n\n"
+        f"Сеть: {esc(network.upper())}\n\n"
+        "От ответа зависит, можно ли зачислять пришедшее в доход бизнеса: "
+        "переводы на адрес мерчанта — не наш доход."
+    )
+
+
 def journal_text(actions: list) -> str:  # noqa: ANN001 — строки журнала
     if not actions:
         return "🕓 <b>Журнал действий</b>\n\nПусто: в пульте ещё ничего не делали."

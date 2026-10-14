@@ -78,6 +78,16 @@ HANDLED_CALLBACKS = {
     "admin:queue",
     "admin:requeue:1",
     "admin:journal",
+    # Наши адреса и деньги бизнеса.
+    "admin:vault",
+    "admin:vault_add",
+    "admin:vault_net:tron",
+    "admin:vault_net:bsc",
+    "admin:vault_net:ton",
+    "admin:vault_net:solana",
+    "admin:vault_card:1",
+    "admin:vault_credit:1:0",
+    "admin:vault_forget:1",
 }
 
 #: Telegram отклоняет кнопку с callback_data длиннее 64 байт.
@@ -476,6 +486,35 @@ def _admin_callbacks() -> set[str]:
     produced |= callback_data_of(admin_keyboards.unmatched_card(transfer_id=1))
     produced |= callback_data_of(admin_keyboards.bind_prompt(transfer_id=1))
     produced |= callback_data_of(admin_keyboards.queue(queue))
+    produced |= _vault_callbacks()
+    return produced
+
+
+def _vault_callbacks() -> set[str]:
+    """Кнопки раздела «наши адреса»: тоже обязаны иметь обработчики."""
+    from invora.bot import admin_keyboards
+    from invora.services.vault import WatchedRow
+
+    row = WatchedRow(
+        id=1,
+        network="tron",
+        address=USDT,
+        label="Приём оплат",
+        kind="ours",
+        is_active=True,
+        created_at=utcnow(),
+    )
+    produced: set[str] = set()
+    produced |= callback_data_of(admin_keyboards.vault_list([row]))
+    produced |= callback_data_of(admin_keyboards.vault_list([]))
+    produced |= callback_data_of(admin_keyboards.vault_networks())
+    produced |= callback_data_of(
+        admin_keyboards.vault_card(address_id=1, transfers=1, is_ours=True)
+    )
+    produced |= callback_data_of(
+        admin_keyboards.vault_card(address_id=1, transfers=0, is_ours=False)
+    )
+    produced |= callback_data_of(admin_keyboards.vault_kind_prompt(network="tron"))
     return produced
 
 
