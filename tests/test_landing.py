@@ -19,11 +19,12 @@ from invora.api.landing import DEFAULT_NOTE, PLACEHOLDERS, render_landing, stati
 from invora.core.config import Settings
 
 KEY_PHRASES = (
-    "Некастодиальный",
-    "не храним приватные ключи",
-    "Нет KYC",
-    "Как подключить",
-    "Частые вопросы",
+    "не держим ваши средства",
+    "Деньги идут сразу",
+    "Комиссии с оборота нет",
+    "Как это выглядит для вашего клиента",
+    "Чего мы не делаем",
+    "Вопросы, которые задают первыми",
 )
 
 
@@ -63,11 +64,95 @@ class TestPageOpens:
     def test_mentions_reorg_event(self, client: TestClient) -> None:
         assert "payment.reverted" in client.get("/").text
 
-    def test_does_not_overpromise_unfinished_networks(self, client: TestClient) -> None:
-        """TON и Solana помечены как «в разработке», а не как готовые."""
+    def test_admits_what_we_do_not_do(self, client: TestClient) -> None:
+        """Честный блок экономит время и нам, и клиенту.
+
+        Технический покупатель устал от «всё поддерживается». Прямо сказанное
+        «мы этого не делаем» читается как признак того, что и остальному можно
+        верить.
+        """
         body = client.get("/").text
-        assert "в разработке" in body
-        assert "идёт проверка" in body
+        assert "Не принимаем звёзды Telegram за вас" in body
+        assert "Не проводим фиат" in body
+        assert "Не делаем возвратов" in body
+
+    def test_does_not_overpromise_unfinished_networks(self, client: TestClient) -> None:
+        """Непроверенные сети помечены честно, а не как готовые.
+
+        Tron проверен живыми платежами, остальные — только чтением цепи.
+        Разница названа прямо: обещать «поддерживается» там, где платежей
+        не проводили, значит обещать чужую работу.
+        """
+        body = client.get("/").text
+        assert "проверена живыми платежами" in body
+        assert "живых платежей не проводили" in body
+        assert "не проводим" in body
+
+
+class TestContentComesFromCode:
+    """Цены и состояния сетей обязаны приходить из кода, а не из вёрстки.
+
+    Вписанное руками число на витрине расходится с реальностью молча,
+    и человек узнаёт об этом уже при оплате.
+    """
+
+    def test_package_prices_come_from_the_catalog(self, monkeypatch) -> None:
+        from invora.core import tariffs
+
+        monkeypatch.setattr(
+            tariffs,
+            "PACKAGES",
+            (
+                tariffs.Package(
+                    id="probe", title="Проверка", invoices=7, price_minor=1_234_000
+                ),
+            ),
+        )
+        rendered = render_landing("{{ packages }}", Settings())
+
+        assert "Проверка" in rendered
+        assert "1.234000 USDT" in rendered
+        assert "7 счетов" in rendered
+
+    def test_free_quota_comes_from_config(self) -> None:
+        from invora.core.tariffs import FREE_INVOICES_PER_MONTH, format_amount
+        from invora.core.tariffs import PRICE_PER_INVOICE_MINOR
+
+        rendered = render_landing(
+            "{{ free_invoices }}|{{ price_per_invoice }}", Settings()
+        )
+
+        assert rendered == (
+            f"{FREE_INVOICES_PER_MONTH}|{format_amount(PRICE_PER_INVOICE_MINOR)}"
+        )
+
+    def test_network_state_reflects_settings(self) -> None:
+        off = render_landing("{{ networks }}", Settings(bsc_rpc_urls=[]))
+        on = render_landing(
+            "{{ networks }}", Settings(bsc_rpc_urls=["https://bsc.publicnode.com"])
+        )
+
+        assert off.count("выключена") >= 1
+        assert "BSC" in off
+        # С настроенным RPC та же строка становится включённой.
+        assert on.count("включена") >= 2  # Tron + BSC
+        assert "выключена" in off and "выключена" in on  # TON и Solana не заданы
+
+    def test_no_external_resources(self, client: TestClient) -> None:
+        """Ни одного внешнего ресурса: ни шрифтов, ни картинок, ни скриптов.
+
+        Причины две, и обе важные: страница должна открываться быстро при
+        плохом соединении, а обращение к чужому CDN — это ещё и утечка того,
+        кто её открыл третей стороне. Плюс шрифты с CDN могут быть просто
+        недоступны из России.
+        """
+        import re
+
+        body = client.get("/").text
+        external = re.findall(r'(?:src|href)="(https?://[^"]+)"', body)
+        # Единственная допустимая внешняя ссылка — на нашего бота.
+        assert all("t.me/" in link for link in external), external
+        assert "<script" not in body.lower()
 
 
 class TestStatic:
@@ -145,6 +230,74 @@ class TestNote:
     def test_whitespace_note_falls_back_to_default(self) -> None:
         rendered = render_landing("{{ beta_note }}", Settings(landing_note="   "))
         assert DEFAULT_NOTE in rendered
+
+
+class TestMarkupIsSound:
+    """Проверки вёрстки без браузера.
+
+    Браузера на машине сборки нет, и запускать его ради одной страницы
+    незачем. Но два класса ошибок ловятся и так, и оба заметны только
+    глазами в браузере: незакрытый тег ломает всю страницу, а опечатка
+    в имени класса оставляет блок без оформления — и то и другое
+    на глаз в исходнике не видно.
+    """
+
+    def test_all_tags_are_closed(self, client: TestClient) -> None:
+        from html.parser import HTMLParser
+
+        void = {
+            "area", "base", "br", "col", "embed", "hr", "img", "input",
+            "link", "meta", "param", "source", "track", "wbr",
+        }
+
+        class Checker(HTMLParser):
+            def __init__(self) -> None:
+                super().__init__()
+                self.stack: list[str] = []
+                self.problems: list[str] = []
+
+            def handle_starttag(self, tag, attrs):  # noqa: ANN001
+                if tag not in void:
+                    self.stack.append(tag)
+
+            def handle_endtag(self, tag):  # noqa: ANN001
+                if tag in void:
+                    return
+                if not self.stack:
+                    self.problems.append(f"закрыт тег {tag} без открытия")
+                    return
+                opened = self.stack.pop()
+                if opened != tag:
+                    self.problems.append(f"ожидался </{opened}>, а закрыт </{tag}>")
+
+        checker = Checker()
+        checker.feed(client.get("/").text)
+        assert checker.problems == [], checker.problems
+        assert checker.stack == [], f"не закрыты теги: {checker.stack}"
+
+    def test_every_class_used_in_html_is_styled(self, client: TestClient) -> None:
+        """Опечатка в имени класса оставляет блок без оформления."""
+        import re
+
+        body = client.get("/").text
+        css = (static_dir() / "style.css").read_text(encoding="utf-8")
+        used = {
+            name
+            for attr in re.findall(r'class="([^"]+)"', body)
+            for name in attr.split()
+        }
+        styled = set(re.findall(r"\.([A-Za-z][\w-]*)", css))
+        missing = sorted(used - styled)
+        assert missing == [], f"классы без стилей: {missing}"
+
+    def test_css_braces_are_balanced(self) -> None:
+        css = (static_dir() / "style.css").read_text(encoding="utf-8")
+        assert css.count("{") == css.count("}"), "несбалансированные скобки в CSS"
+
+    def test_css_has_no_external_imports(self) -> None:
+        css = (static_dir() / "style.css").read_text(encoding="utf-8")
+        assert "@import" not in css
+        assert "url(http" not in css
 
 
 class TestApiUnaffected:

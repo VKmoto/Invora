@@ -27,13 +27,20 @@ from invora.core.config import Settings
 logger = logging.getLogger(__name__)
 
 DEFAULT_NOTE = (
-    "Сейчас сервис бесплатен: мы набираем первых клиентов и дорабатываем "
-    "по обратной связи. Платные тарифы появятся позже, и действующие "
-    "подключения останутся бесплатными."
+    "Первым подключившимся — пакет «Старт» в подарок: 500 счетов. "
+    "Просим взамен одно: сказать, что не работает."
 )
 
 #: Плейсхолдеры, которые обязаны быть подставлены все до одного.
-PLACEHOLDERS = ("{{ bot_url }}", "{{ bot_attrs }}", "{{ beta_note }}")
+PLACEHOLDERS = (
+    "{{ bot_url }}",
+    "{{ bot_attrs }}",
+    "{{ beta_note }}",
+    "{{ free_invoices }}",
+    "{{ price_per_invoice }}",
+    "{{ packages }}",
+    "{{ networks }}",
+)
 
 
 def static_dir() -> Path:
@@ -41,8 +48,89 @@ def static_dir() -> Path:
     return Path(__file__).resolve().parent.parent / "static"
 
 
+def render_packages() -> str:
+    """Карточки пакетов из каталога тарифов.
+
+    Цены берутся из того же места, откуда их берёт биллинг. Вписанные руками
+    числа на витрине расходятся с реальностью молча — и человек узнаёт
+    о расхождении уже при оплате.
+    """
+    from invora.core.tariffs import PACKAGES, format_amount
+
+    cards = []
+    for package in PACKAGES:
+        stars = (
+            f'<span class="package-alt">или {package.stars} ⭐</span>'
+            if package.stars
+            else ""
+        )
+        cards.append(
+            '<li class="package">'
+            f'<p class="package-name">{escape(package.title)}</p>'
+            f'<p class="package-size">{package.invoices} счетов</p>'
+            f'<p class="package-price">{escape(format_amount(package.price_minor))} '
+            f"USDT {stars}</p>"
+            f'<p class="package-note">'
+            f"{escape(format_amount(package.per_invoice_minor))} USDT за счёт</p>"
+            "</li>"
+        )
+    return "\n".join(cards)
+
+
+def render_networks(settings: Settings) -> str:
+    """Строки таблицы сетей с честными состояниями.
+
+    Состояние «включена» означает, что сеть настроена в этом экземпляре
+    сервиса, а не что мы её «поддерживаем» вообще. Разница существенная:
+    обещать поддержку сети, которая у нас выключена, значит обещать чужую
+    работу.
+    """
+    rows = [
+        ("Tron", "USDT (TRC20)", True, "проверена живыми платежами"),
+        (
+            "BSC",
+            "USDT (BEP20)",
+            bool(settings.bsc_rpc_urls),
+            "код готов, живых платежей не проводили",
+        ),
+        (
+            "TON",
+            "USDT (jetton)",
+            bool(settings.ton_api_url),
+            "код готов, живых платежей не проводили",
+        ),
+        (
+            "Solana",
+            "USDT, USDC (SPL)",
+            bool(settings.solana_rpc_urls),
+            "код готов, живых платежей не проводили",
+        ),
+    ]
+    lines = []
+    for network, asset, enabled, note in rows:
+        if enabled:
+            lines.append(
+                f"<tr><th>{escape(network)}</th><td>{escape(asset)}</td>"
+                f'<td class="ok">включена <span class="muted">— {escape(note)}</span></td></tr>'
+            )
+        else:
+            lines.append(
+                f"<tr><th>{escape(network)}</th><td>{escape(asset)}</td>"
+                f'<td class="off">выключена <span class="muted">— {escape(note)}</span></td></tr>'
+            )
+    lines.append(
+        "<tr><th>Telegram</th><td>Stars</td>"
+        '<td class="off">не проводим <span class="muted">— звёзды принимает ваш бот, '
+        "а мы их учитываем</span></td></tr>"
+    )
+    return "\n".join(lines)
+
+
 def render_landing(template: str, settings: Settings) -> str:
     """Подставить значения в шаблон лендинга."""
+    from invora.core.tariffs import FREE_INVOICES_PER_MONTH, format_amount
+    from invora.core.tariffs import PRICE_PER_INVOICE_MINOR
+
     username = settings.telegram_bot_username.strip().lstrip("@")
     if username:
         bot_url = f"https://t.me/{escape(username, quote=True)}"
@@ -59,6 +147,10 @@ def render_landing(template: str, settings: Settings) -> str:
         ("{{ bot_url }}", bot_url),
         ("{{ bot_attrs }}", bot_attrs),
         ("{{ beta_note }}", html.escape(note, quote=False)),
+        ("{{ free_invoices }}", str(FREE_INVOICES_PER_MONTH)),
+        ("{{ price_per_invoice }}", html.escape(format_amount(PRICE_PER_INVOICE_MINOR))),
+        ("{{ packages }}", render_packages()),
+        ("{{ networks }}", render_networks(settings)),
     ):
         rendered = rendered.replace(placeholder, value)
     return rendered
