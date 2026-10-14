@@ -11,6 +11,8 @@ from pathlib import Path
 
 import pytest
 
+from invora.core.config import Settings
+from invora.core.security import SecretBox
 from scripts.run_all import PROJECT_ROOT, Role, Supervisor, build_roles
 
 
@@ -60,6 +62,46 @@ class TestBuildRoles:
         """PYTHONPATH считается от корня репозитория, а не от cwd."""
         assert (PROJECT_ROOT / "src" / "invora").is_dir()
         assert (PROJECT_ROOT / "amvera.yml").is_file()
+
+
+class TestStartupGate:
+    """Проверка настроек до запуска ролей.
+
+    Без неё опасное сочетание настроек выглядело бы так: воркер выходит
+    с кодом 2, супервизор перезапускает его каждые три секунды, HTTP-сервер
+    отвечает, инвойсы создаются — а цепь не читает никто, и платежи
+    не находятся. Тихий отказ в самой дорогой форме.
+    """
+
+    def test_dangerous_configuration_refuses_to_start(self) -> None:
+        from scripts.run_all import check_before_start
+
+        settings = Settings(
+            secret_key=SecretBox.generate_key(),
+            env="production",
+            tron_network="nile",
+            tron_test_token_contract="TXYZopYRdj2D9XRtbG411XZZ3kM5VkAeBf",
+        )
+        assert check_before_start(settings) == 1
+
+    def test_clean_configuration_allows_start(self) -> None:
+        from scripts.run_all import check_before_start
+
+        settings = Settings(
+            secret_key=SecretBox.generate_key(), tron_rpc_urls=["https://tron.test"]
+        )
+        assert check_before_start(settings) == 0
+
+    def test_production_on_sqlite_refuses_to_start(self) -> None:
+        from scripts.run_all import check_before_start
+
+        settings = Settings(
+            secret_key=SecretBox.generate_key(),
+            env="production",
+            database_url="sqlite+aiosqlite:///./.dev/gate.db",
+            tron_rpc_urls=["https://tron.test"],
+        )
+        assert check_before_start(settings) == 1
 
 
 class TestSupervisor:

@@ -161,16 +161,55 @@ def _install_signal_handlers(supervisor: Supervisor) -> None:
                 logger.debug("не удалось повесить обработчик %s", name)
 
 
+def check_before_start(settings: object) -> int:
+    """Проверить настройки ДО запуска ролей. Вернуть 0, если можно стартовать.
+
+    Зачем это здесь, а не только в ролях. Воркер при опасном сочетании настроек
+    выходит с кодом 2 — и супервизор, увидев это, перезапускает его каждые три
+    секунды. Бесконечно. Снаружи приложение при этом живо: HTTP-сервер отвечает,
+    инвойсы создаются, а цепь не читает никто, и платежи не находятся.
+
+    Это ровно тот тихий отказ, от которого проект защищается везде остальном,
+    поэтому проверка делается один раз и дочерние процессы не запускаются вовсе.
+    """
+    from invora.core.config import get_settings
+    from invora.core.preflight import Level, collect_issues, errors
+
+    resolved = get_settings() if settings is None else settings
+    needs_telegram = bool(getattr(resolved, "telegram_bot_token", ""))
+    issues = collect_issues(resolved, needs_telegram=needs_telegram)
+    for issue in issues:
+        if issue.level is Level.ERROR:
+            logger.error("%s", issue.message)
+        else:
+            logger.warning("%s", issue.message)
+    if errors(issues):
+        logger.error(
+            "отказываюсь запускать приложение: настройки опасны (см. выше). "
+            "Пока они такие, платежи не будут находиться"
+        )
+        return 1
+    return 0
+
+
 def main() -> int:
     logging.basicConfig(
         level=os.environ.get("INVORA_LOG_LEVEL", "INFO").upper(),
         format="%(asctime)s %(levelname)-7s %(name)s: %(message)s",
     )
+
+    # PYTHONPATH нужен уже здесь: проверка настроек импортирует пакет.
+    python_path = str(PROJECT_ROOT / "src")
+    if python_path not in sys.path:
+        sys.path.insert(0, python_path)
+
+    if check_before_start(None) != 0:
+        return 1
+
     port = int(os.environ.get("PORT", os.environ.get("INVORA_PORT", "80")))
     include_bot = bool(os.environ.get("INVORA_TELEGRAM_BOT_TOKEN"))
 
     env = dict(os.environ)
-    python_path = str(PROJECT_ROOT / "src")
     existing = env.get("PYTHONPATH", "")
     env["PYTHONPATH"] = (
         f"{python_path}{os.pathsep}{existing}" if existing else python_path

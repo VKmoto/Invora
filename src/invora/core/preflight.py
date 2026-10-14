@@ -18,6 +18,7 @@ from __future__ import annotations
 import enum
 from dataclasses import dataclass
 
+from invora.core.assets import assets_for_network
 from invora.core.config import Settings
 from invora.core.security import SecretBox
 
@@ -121,14 +122,58 @@ def collect_issues(settings: Settings, *, needs_telegram: bool = False) -> list[
             )
         )
 
-    if not settings.tron_rpc_urls and not settings.bsc_rpc_urls:
+    if not settings.tron_rpc_urls and not settings.bsc_rpc_urls and not (
+        settings.ton_api_url or settings.solana_rpc_urls
+    ):
         issues.append(
             Issue(
                 level=Level.WARNING,
                 code="no_networks",
                 message=(
-                    "не включено ни одной сети: задайте INVORA_TRON_RPC_URLS "
-                    "или INVORA_BSC_RPC_URLS, иначе воркеры не будут читать цепь"
+                    "не включено ни одной сети: задайте INVORA_TRON_RPC_URLS, "
+                    "INVORA_BSC_RPC_URLS, INVORA_TON_API_URL или "
+                    "INVORA_SOLANA_RPC_URLS, иначе воркеры не будут читать цепь"
+                ),
+            )
+        )
+
+    # Сеть включена, а принимать по ней нечего. Это опаснее, чем кажется:
+    # кошелёк такой сети доступен в интерфейсе, клиент может по нему заплатить,
+    # а искать платёж негде — неизвестно, какой токен считать оплатой.
+    # Наружу это выглядит как «оплатил, а товар не пришёл».
+    for network, enabled, configured in (
+        ("tron", bool(settings.tron_rpc_urls), True),
+        ("bsc", bool(settings.bsc_rpc_urls), True),
+        ("ton", bool(settings.ton_api_url), True),
+        ("solana", bool(settings.solana_rpc_urls), True),
+    ):
+        if not enabled:
+            continue
+        if not assets_for_network(network):
+            issues.append(
+                Issue(
+                    level=Level.ERROR,
+                    code="network_without_asset",
+                    message=(
+                        f"сеть {network} включена, но в реестре нет ни одного "
+                        "пригодного актива: адрес этой сети можно будет добавить, "
+                        "а платёж по нему искать нечем"
+                    ),
+                )
+            )
+
+    # TON без ключа: у TON Center лимит 1 запрос в секунду против 10 с ключом.
+    # Проверено на живой сети: без ключа чтение истории упирается в ограничитель,
+    # запросы обрываются по таймауту, и платежи находятся с большой задержкой.
+    if settings.ton_api_url and not settings.ton_api_key:
+        issues.append(
+            Issue(
+                level=Level.WARNING,
+                code="ton_without_api_key",
+                message=(
+                    "INVORA_TON_API_URL задан без INVORA_TON_API_KEY: у TON Center "
+                    "без ключа лимит 1 запрос в секунду вместо 10, из-за чего "
+                    "чтение переводов заметно запаздывает. Ключ бесплатный"
                 ),
             )
         )

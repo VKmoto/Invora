@@ -117,6 +117,76 @@ class TestWarnings:
         assert errors(issues) == []
 
 
+class TestNetworkConfiguration:
+    """Настройки сетей: включена, но принимать нечего — это ошибка.
+
+    Кошелёк такой сети доступен в интерфейсе, клиент может по нему заплатить,
+    а искать платёж негде: неизвестно, какой токен считать оплатой. Наружу
+    это выглядит как «оплатил, а товар не пришёл».
+    """
+
+    def test_network_without_assets_is_an_error(self, monkeypatch) -> None:
+        import invora.core.preflight as preflight
+
+        monkeypatch.setattr(preflight, "assets_for_network", lambda network: [])
+        settings = Settings(
+            secret_key=SecretBox.generate_key(), tron_rpc_urls=["https://tron.test"]
+        )
+        issues = preflight.collect_issues(settings)
+        found = [i for i in issues if i.code == "network_without_asset"]
+        assert found, "включённая сеть без актива не замечена"
+        assert found[0].level is Level.ERROR
+
+    def test_network_with_assets_is_fine(self) -> None:
+        settings = Settings(
+            secret_key=SecretBox.generate_key(), tron_rpc_urls=["https://tron.test"]
+        )
+        codes = {issue.code for issue in collect_issues(settings)}
+        assert "network_without_asset" not in codes
+
+    def test_ton_without_api_key_warns(self) -> None:
+        """Без ключа TON Center лимит 1 запрос в секунду вместо 10.
+
+        Проверено на живой сети: чтение истории упирается в ограничитель,
+        запросы обрываются по таймауту, платежи находятся с опозданием.
+        """
+        settings = Settings(
+            secret_key=SecretBox.generate_key(), ton_api_url="https://ton.test/api/v3"
+        )
+        found = [i for i in collect_issues(settings) if i.code == "ton_without_api_key"]
+        assert found
+        assert found[0].level is Level.WARNING
+
+    def test_ton_with_api_key_is_quiet(self) -> None:
+        settings = Settings(
+            secret_key=SecretBox.generate_key(),
+            ton_api_url="https://ton.test/api/v3",
+            ton_api_key="test-key",
+        )
+        codes = {issue.code for issue in collect_issues(settings)}
+        assert "ton_without_api_key" not in codes
+
+    def test_solana_counts_as_a_network(self) -> None:
+        """Solana включена — значит жалоба «сетей нет» неуместна."""
+        settings = Settings(
+            secret_key=SecretBox.generate_key(),
+            tron_rpc_urls=[],
+            solana_rpc_urls=["https://solana.test"],
+        )
+        codes = {issue.code for issue in collect_issues(settings)}
+        assert "no_networks" not in codes
+
+    def test_ton_counts_as_a_network(self) -> None:
+        settings = Settings(
+            secret_key=SecretBox.generate_key(),
+            tron_rpc_urls=[],
+            ton_api_url="https://ton.test/api/v3",
+            ton_api_key="test-key",
+        )
+        codes = {issue.code for issue in collect_issues(settings)}
+        assert "no_networks" not in codes
+
+
 class TestHelpers:
     def test_format_includes_codes(self) -> None:
         issues = collect_issues(make(secret_key=""))
