@@ -17,7 +17,12 @@ import asyncio
 import pytest
 
 from invora.chains.base import ChainError, TransferEvent
-from invora.chains.tron import TronClient
+from invora.chains.tron import (
+    TRC20_TRANSFER_TOPIC,
+    TronClient,
+    b58check_decode,
+    normalize_address,
+)
 
 TARGET = "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t"
 OTHER = "TXFBqBbqJommqZf7BV8NNYzePh97UmJodJ"
@@ -166,6 +171,79 @@ class TestRangeSemantics:
         result = await client.transfers_in_range(200, 100, {TARGET})
         assert result.last_block == 199
         assert client.requested == []
+
+
+class TestBlockHash:
+    """Хеш блока нужен конфирмеру, чтобы замечать реорги.
+
+    В ответе `gettransactioninfobyblocknum` поля `blockHash` НЕТ — раньше
+    адаптер брал именно его, поэтому хеш всегда оставался пустым и поиск
+    реоргов в режиме блоков не работал вовсе. Нашлось сравнением режимов
+    на живой цепи: два режима нашли один и тот же перевод, но с разными
+    хешами блока.
+    """
+
+    @staticmethod
+    def make_client(infos: list[dict], *, block_hash: str = "BLOCKHASH1"):
+        calls: list[str] = []
+        client = TronClient(["https://rpc.example.tech"], scan_mode=TronClient.SCAN_BLOCK)
+
+        async def fake_call(path: str, payload: dict) -> object:
+            calls.append(path)
+            if path == "/wallet/gettransactioninfobyblocknum":
+                return infos
+            if path == "/wallet/getblockbynum":
+                return {
+                    "block_header": {"raw_data": {"timestamp": 1_700_000_000_000}},
+                    "blockID": block_hash,
+                }
+            raise AssertionError(path)
+
+        client._call = fake_call  # type: ignore[method-assign]
+        return client, calls
+
+    @staticmethod
+    def transfer_info() -> dict:
+        payload = b58check_decode(normalize_address(TARGET))
+        return {
+            "id": "b" * 64,
+            "receipt": {"result": "SUCCESS"},
+            "log": [
+                {
+                    "address": "a614f803b6fd780986a42c78ec9c7f77e6ded13c",
+                    "topics": [
+                        TRC20_TRANSFER_TOPIC,
+                        "00" * 12 + b58check_decode(normalize_address(OTHER))[1:].hex(),
+                        "00" * 12 + payload[1:].hex(),
+                    ],
+                    "data": f"{1000:064x}",
+                }
+            ],
+        }
+
+    async def test_hash_is_attached_when_transfers_exist(self) -> None:
+        client, calls = self.make_client([self.transfer_info()])
+        events = await client.transfers_in_block(500)
+        assert len(events) == 1
+        assert events[0].block_hash == "BLOCKHASH1"
+        assert "/wallet/getblockbynum" in calls
+
+    async def test_hash_is_not_requested_for_empty_block(self) -> None:
+        client, calls = self.make_client([])
+        assert await client.transfers_in_block(500) == []
+        assert calls == ["/wallet/gettransactioninfobyblocknum"]
+
+    async def test_hash_is_not_requested_when_no_transfer_logs(self) -> None:
+        client, calls = self.make_client([{"id": "c" * 64, "receipt": {"result": "SUCCESS"}}])
+        assert await client.transfers_in_block(500) == []
+        assert calls == ["/wallet/gettransactioninfobyblocknum"]
+
+    async def test_hash_is_cached_between_blocks(self) -> None:
+        """Один блок не должен запрашиваться дважды."""
+        client, calls = self.make_client([self.transfer_info()])
+        await client.transfers_in_block(500)
+        await client.transfers_in_block(500)
+        assert calls.count("/wallet/getblockbynum") == 1
 
 
 class TestConfiguration:

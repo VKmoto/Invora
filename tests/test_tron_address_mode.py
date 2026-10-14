@@ -29,6 +29,7 @@ from invora.chains.tron import (
     TronV1Unsupported,
     b58check_decode,
     normalize_address,
+    parse_block_transaction_infos,
 )
 
 TARGET = "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t"
@@ -68,15 +69,29 @@ def transaction_info(*, amount: int, block: int = BLOCK, tx_id: str = "a" * 64) 
 class FakeAddressClient(TronClient):
     """Клиент в режиме адресов: сеть подменена, но проверяется именно этот путь."""
 
-    def __init__(self, *, rows: list[dict] | None = None, infos: dict | None = None) -> None:
-        super().__init__(["https://rpc.example.tech"], scan_mode=TronClient.SCAN_ADDRESS)
+    def __init__(
+        self,
+        *,
+        rows: list[dict] | None = None,
+        infos: dict | None = None,
+        overlap: int = 5,
+    ) -> None:
+        super().__init__(
+            ["https://rpc.example.tech"],
+            scan_mode=TronClient.SCAN_ADDRESS,
+            address_overlap_blocks=overlap,
+        )
         self.v1_calls: list[tuple[str, dict]] = []
         self.rpc_calls: list[str] = []
         self.rows = rows if rows is not None else [{"transaction_id": "a" * 64}]
         self.infos = infos if infos is not None else {"a" * 64: transaction_info(amount=500)}
-        self.block_timestamps = {BLOCK: BLOCK_TS_MS, BLOCK + 1: NEXT_TS_MS}
         self.v1_fails = False
         self.v1_unsupported = False
+
+    @staticmethod
+    def timestamp_of(block: int) -> int:
+        """Отметка времени любого блока: блоки Tron идут строго по 3 секунды."""
+        return BLOCK_TS_MS + (block - BLOCK) * 3_000
 
     async def _get(self, path: str, params: dict) -> object:
         self.v1_calls.append((path, params))
@@ -90,11 +105,8 @@ class FakeAddressClient(TronClient):
         self.rpc_calls.append(path)
         if path == "/wallet/getblockbynum":
             number = payload["num"]
-            stamp = self.block_timestamps.get(number)
-            if stamp is None:
-                raise ChainError(f"нет блока {number}")
             return {
-                "block_header": {"raw_data": {"timestamp": stamp}},
+                "block_header": {"raw_data": {"timestamp": self.timestamp_of(number)}},
                 "blockID": f"hash-{number}",
             }
         if path == "/wallet/gettransactioninfobyid":
@@ -132,8 +144,9 @@ class TestAddressMode:
         client = FakeAddressClient(rows=[])
         await client.transfers_in_range(BLOCK, BLOCK + 1, {TARGET})
         params = client.v1_calls[0][1]
-        assert params["min_timestamp"] == BLOCK_TS_MS
-        assert params["max_timestamp"] == NEXT_TS_MS
+        # Нижняя граница окна — позади курсора: см. тесты про задержку индекса.
+        assert params["min_timestamp"] == FakeAddressClient.timestamp_of(BLOCK - 5)
+        assert params["max_timestamp"] == FakeAddressClient.timestamp_of(BLOCK + 1)
         assert params["only_to"] == "true"
         assert params["only_confirmed"] == "true"
 
@@ -201,6 +214,76 @@ class TestAddressMode:
         client = FakeAddressClient(rows=[{"value": "100"}])
         result = await client.transfers_in_range(BLOCK, BLOCK + 1, {TARGET})
         assert result.events == []
+
+
+class TestIndexerLag:
+    """Индекс переводов наполняется с задержкой — и это надо пережить.
+
+    Узел отдаёт блок сразу, а список переводов по адресу обновляется позже.
+    Если сдвинуть курсор на прочитанный блок, а перевод появится в индексе
+    после этого, мы его больше не спросим: платёж потеряется навсегда.
+    Поэтому окно запроса начинается позади курсора, а повторы безопасны.
+    """
+
+    async def test_transfer_behind_cursor_is_still_found(self) -> None:
+        client = FakeAddressClient(
+            rows=[{"transaction_id": "a" * 64}],
+            infos={"a" * 64: transaction_info(amount=777, block=BLOCK - 3)},
+            overlap=5,
+        )
+        result = await client.transfers_in_range(BLOCK, BLOCK + 1, {TARGET})
+        assert [e.amount_raw for e in result.events] == [777], (
+            "перевод, появившийся в индексе с опозданием, потерян"
+        )
+
+    async def test_transfer_older_than_overlap_is_ignored(self) -> None:
+        """Окно не бесконечное: иначе каждый проход тянул бы всю историю."""
+        client = FakeAddressClient(
+            rows=[{"transaction_id": "a" * 64}],
+            infos={"a" * 64: transaction_info(amount=777, block=BLOCK - 50)},
+            overlap=5,
+        )
+        result = await client.transfers_in_range(BLOCK, BLOCK + 1, {TARGET})
+        assert result.events == []
+
+    async def test_window_never_goes_below_zero(self) -> None:
+        client = FakeAddressClient(rows=[], overlap=1000)
+        await client.transfers_in_range(1, 2, {TARGET})
+        assert client.v1_calls[0][1]["min_timestamp"] == FakeAddressClient.timestamp_of(0)
+
+
+class TestModeEquivalence:
+    """Переключение режима не должно менять то, как опознаётся платёж.
+
+    Ключ идемпотентности — пара (хеш транзакции, индекс лога). Если бы режимы
+    давали разные ключи, то платёж, найденный в одном режиме, был бы записан
+    повторно при переходе на другой: инвойс получил бы двойную сумму.
+    """
+
+    async def test_dedup_key_is_the_same_in_both_modes(self) -> None:
+        info = transaction_info(amount=1234)
+        address_client = FakeAddressClient(rows=[{"transaction_id": "a" * 64}], infos={"a" * 64: info})
+        address_result = await address_client.transfers_in_range(BLOCK, BLOCK, {TARGET})
+
+        block_client = TronClient(["https://rpc.example.tech"], scan_mode=TronClient.SCAN_BLOCK)
+        block_events = parse_block_transaction_infos([info], block_number=BLOCK)
+
+        assert address_result.events, "режим адресов не нашёл перевод"
+        assert block_events, "разбор блока не нашёл перевод"
+        assert address_result.events[0].dedup_key == block_events[0].dedup_key
+        assert address_result.events[0].amount_raw == block_events[0].amount_raw
+        assert address_result.events[0].to_address == block_events[0].to_address
+
+    async def test_second_pass_over_the_same_window_is_bounded(self) -> None:
+        """Повторный проход возвращает то же — и это штатно, а не ошибка.
+
+        Матчер распознаёт повтор как дубликат по ключу, поэтому перекрытие
+        окна не приводит к двойному зачислению.
+        """
+        client = FakeAddressClient(rows=[{"transaction_id": "a" * 64}])
+        first = await client.transfers_in_range(BLOCK, BLOCK + 1, {TARGET})
+        second = await client.transfers_in_range(BLOCK, BLOCK + 1, {TARGET})
+        assert [e.dedup_key for e in first.events] == [e.dedup_key for e in second.events]
 
 
 class TestFallbackToBlocks:

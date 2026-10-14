@@ -156,6 +156,14 @@ ALLOWED_FAKE_TOKENS = (
 UUID_LIKE = re.compile(
     r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b"
 )
+#: Имена временных файлов самого Python: "tmp" и восемь случайных символов.
+#:
+#: В изолированном режиме процесса `tempfile` уходит в текущий каталог, и такие
+#: файлы оказываются в корне проекта. Это не содержимое репозитория, поэтому
+#: они пропускаются: иначе проверка падала бы с ошибкой доступа, не имея
+#: отношения к секретам. Всё остальное, что не читается, — по-прежнему повод
+#: для провала.
+TEMP_FILE_NAME = re.compile(r"^tmp[a-z0-9_]{8}$")
 
 
 def repository_files() -> list[Path]:
@@ -171,6 +179,8 @@ def repository_files() -> list[Path]:
         if any(part in IGNORED_DIRS for part in path.parts):
             continue
         if path.name in IGNORED_NAMES:
+            continue
+        if TEMP_FILE_NAME.match(path.name):
             continue
         if path.suffix.lower() in IGNORED_SUFFIXES:
             continue
@@ -246,6 +256,44 @@ class TestExampleEnvironmentFile:
             assert key.removeprefix("INVORA_") in known, (
                 f"строка {index}: {key} не читается настройками"
             )
+
+
+class TestTemporaryFilesStayOutOfRepository:
+    """Временные файлы тестов не должны попадать в корень репозитория.
+
+    В изолированном режиме процесса запись в его собственную временную папку
+    запрещена, и `tempfile` молча переключается на текущий каталог. Тогда
+    временные файлы оказываются среди исходников, а проверка «в репозитории
+    нет секретов» падает на них с PermissionError — три теста падали именно
+    так, не имея отношения к секретам. Поэтому каталог задан явно (conftest).
+    """
+
+    def test_temp_directory_is_not_the_repository_root(self) -> None:
+        import tempfile
+        from pathlib import Path
+
+        root = Path(__file__).resolve().parent.parent.resolve()
+        current = Path(tempfile.gettempdir()).resolve()
+        assert current != root, (
+            "временные файлы пишутся в корень репозитория: в изолированном "
+            "режиме это ломает проверку секретов"
+        )
+
+    def test_temp_directory_is_writable(self) -> None:
+        import tempfile
+
+        with tempfile.NamedTemporaryFile(delete=True) as handle:
+            handle.write(b"probe")
+            handle.flush()
+
+    def test_temp_directory_is_inside_the_project(self) -> None:
+        """И внутри проекта: снаружи изолированному процессу писать негде."""
+        import tempfile
+        from pathlib import Path
+
+        root = Path(__file__).resolve().parent.parent.resolve()
+        current = Path(tempfile.gettempdir()).resolve()
+        assert root in current.parents, f"{current} вне проекта {root}"
 
 
 class TestSecretsStayOutOfRepository:

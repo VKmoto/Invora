@@ -17,7 +17,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import httpx
 
@@ -286,6 +286,16 @@ class TronClient:
     #: Потолок кэшей блоков и транзакций. Блоки и транзакции неизменяемы,
     #: поэтому кэш безопасен; потолок нужен, чтобы он не рос бесконечно.
     DEFAULT_CACHE_LIMIT = 5_000
+    #: На сколько блоков назад расширяется окно запроса в режиме адресов.
+    #:
+    #: Это защита от отставания ИНДЕКСАТОРА, и без неё режим был бы ненадёжен.
+    #: Узел отдаёт блок сразу, а индекс переводов по адресам наполняется
+    #: с задержкой. Если сдвинуть курсор на `to_block`, а перевод появится
+    #: в индексе позже (и его блок ≤ to_block), мы его больше не спросим —
+    #: платёж потеряется навсегда. Поэтому каждый проход перечитывает ещё
+    #: и окно позади курсора. Повторы безопасны: идемпотентность держится
+    #: на паре (хеш транзакции, индекс лога), а она в обоих режимах одинакова.
+    DEFAULT_ADDRESS_OVERLAP = 200
 
     def __init__(
         self,
@@ -298,6 +308,7 @@ class TronClient:
         scan_mode: str = SCAN_ADDRESS,
         v1_page_size: int = 200,
         cache_limit: int = DEFAULT_CACHE_LIMIT,
+        address_overlap_blocks: int = DEFAULT_ADDRESS_OVERLAP,
     ) -> None:
         if not rpc_urls:
             raise ChainError("не задано ни одного Tron RPC")
@@ -313,6 +324,7 @@ class TronClient:
         self._v1_page_size = max(1, min(v1_page_size, 200))
         self._blocks_cache_limit = max(1, cache_limit)
         self._transactions_cache_limit = max(1, cache_limit)
+        self._address_overlap = max(0, address_overlap_blocks)
         self._blocks: dict[int, tuple[int, str | None]] = {}
         self._transactions: dict[str, dict | None] = {}
         self._preferred = 0
@@ -369,12 +381,20 @@ class TronClient:
             return []
         if not isinstance(data, list):
             raise ChainError("неожиданный ответ gettransactioninfobyblocknum")
-        block_hash = None
-        if data:
-            block_hash = data[0].get("blockHash")
-        return parse_block_transaction_infos(
-            data, block_number=block_number, block_hash=block_hash
-        )
+        events = parse_block_transaction_infos(data, block_number=block_number)
+        if not events:
+            return events
+
+        # Хеш блока нужен конфирмеру, чтобы замечать реорги, а в ответе
+        # gettransactioninfobyblocknum его НЕТ — раньше здесь бралось поле
+        # blockHash, которого в ответе не бывает, и хеш всегда оставался пустым.
+        # То есть поиск реоргов в этом режиме не работал вовсе. Спрашиваем
+        # отдельно, но только если в блоке действительно был перевод: платить
+        # запросом за каждый блок, где ничего не произошло, незачем.
+        block_hash = (await self._block_info(block_number))[1]
+        if block_hash is None:
+            return events
+        return [replace(event, block_hash=block_hash) for event in events]
 
     async def transfers_in_range(
         self,
@@ -437,8 +457,17 @@ class TronClient:
         to_block: int,
         addresses: set[str] | frozenset[str],
     ) -> RangeResult:
-        """Переводы по адресам: запрос на адрес вместо запроса на блок."""
-        start_ts = await self._block_timestamp(from_block)
+        """Переводы по адресам: запрос на адрес вместо запроса на блок.
+
+        Окно запроса начинается **позади** курсора — см. `_address_overlap`.
+        Это не перестраховка ради перестраховки: индекс переводов наполняется
+        с задержкой, и перевод, появившийся в индексе после того, как курсор
+        прошёл его блок, иначе не нашёлся бы никогда. Повторная обработка
+        безвредна: пара (хеш транзакции, индекс лога) та же, что в режиме
+        блоков, поэтому повтор распознаётся как дубликат.
+        """
+        window_start = max(0, from_block - self._address_overlap)
+        start_ts = await self._block_timestamp(window_start)
         end_ts = await self._block_timestamp(to_block)
 
         events: list[TransferEvent] = []
@@ -455,7 +484,8 @@ class TronClient:
                 block_number = int(info.get("blockNumber") or 0)
                 # Фильтр по времени нестрогий и может захватить соседние блоки,
                 # поэтому диапазон проверяется ещё раз по номеру блока.
-                if not from_block <= block_number <= to_block:
+                # Нижняя граница — окно позади курсора, а не сам курсор.
+                if not window_start <= block_number <= to_block:
                     continue
                 block_hash = (await self._block_info(block_number))[1]
                 for event in parse_block_transaction_infos(
