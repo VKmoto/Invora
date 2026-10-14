@@ -652,12 +652,38 @@ class LedgerEntry(Base):
     #: Знак задаётся kind: topup положительный, charge отрицательный.
     amount_minor: Mapped[int] = mapped_column(RawAmount, nullable=False)
     currency: Mapped[str] = mapped_column(String(16), nullable=False)
+    #: Знаков после запятой у этой монеты.
+    #:
+    #: Хранится рядом с суммой, потому что без него сумма нечитаема: у USDT
+    #: в Tron шесть знаков, у USDT в BSC — восемнадцать, и «5000000» означает
+    #: 5 USDT в одном случае и 0.000000000005 в другом. Складывать такие числа
+    #: под одним названием нельзя, а восстановить знаковость задним числом
+    #: невозможно: контракт в записи не сохранён.
+    decimals: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
     ref_invoice_id: Mapped[int | None] = mapped_column(
         ForeignKey("invoices.id", ondelete="SET NULL")
     )
+    #: Ссылка на внешний объект, к которому относится движение.
+    #:
+    #: Для дохода бизнеса это «хеш транзакции:индекс лога» — то, по чему
+    #: зачисление опознаётся повторно. Уникальность держит ИНДЕКС, а не
+    #: проверка перед вставкой: две одновременные попытки зачислить один
+    #: перевод прошли бы проверку обе и создали две записи, то есть удвоили
+    #: доход. Проверка остаётся лишь ради понятного сообщения об отказе.
+    external_ref: Mapped[str | None] = mapped_column(String(160))
     description: Mapped[str | None] = mapped_column(String(255))
     created_at: Mapped[datetime] = mapped_column(
         UtcDateTime, default=utcnow, server_default=sa.func.now(), nullable=False
+    )
+
+    __table_args__ = (
+        Index(
+            "uq_ledger_external_ref",
+            "external_ref",
+            unique=True,
+            postgresql_where=sa.text("external_ref IS NOT NULL"),
+            sqlite_where=sa.text("external_ref IS NOT NULL"),
+        ),
     )
 
 

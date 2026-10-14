@@ -86,7 +86,7 @@ HANDLED_CALLBACKS = {
     "admin:vault_net:ton",
     "admin:vault_net:solana",
     "admin:vault_card:1",
-    "admin:vault_credit:1:0",
+    "admin:vault_credit:1:abcdef123456:0",
     "admin:vault_forget:1",
 }
 
@@ -509,13 +509,22 @@ def _vault_callbacks() -> set[str]:
     produced |= callback_data_of(admin_keyboards.vault_list([]))
     produced |= callback_data_of(admin_keyboards.vault_networks())
     produced |= callback_data_of(
-        admin_keyboards.vault_card(address_id=1, transfers=1, is_ours=True)
+        admin_keyboards.vault_card(address_id=1, events=[_stub_event()], is_ours=True)
     )
     produced |= callback_data_of(
-        admin_keyboards.vault_card(address_id=1, transfers=0, is_ours=False)
+        admin_keyboards.vault_card(address_id=1, events=[], is_ours=False)
     )
     produced |= callback_data_of(admin_keyboards.vault_kind_prompt(network="tron"))
     return produced
+
+
+def _stub_event():  # noqa: ANN202 — заглушка события перевода
+    """Минимум, нужный клавиатуре: сумма, хеш и номер лога."""
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        amount_raw=1006897, tx_hash="abcdef123456" + "0" * 52, log_index=0
+    )
 
 
 class TestKeyboards:

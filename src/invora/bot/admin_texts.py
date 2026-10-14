@@ -321,13 +321,15 @@ def queue_text(state: QueueState) -> str:
     return "\n".join(lines)
 
 
-def vault_text(rows: list, business: list[tuple[str, int]]) -> str:  # noqa: ANN001
+def vault_text(rows: list, business: list) -> str:  # noqa: ANN001
     """Экран «наши адреса»: что помним и сколько на этом лежит."""
     lines = ["💼 <b>Наши адреса</b>", ""]
     if business:
         lines.append("<b>Учтённый доход бизнеса</b>")
-        for currency, amount in business:
-            lines.append(f"   • {amount} {esc(currency)}")
+        for currency, decimals, amount in business:
+            # Знаковость берётся из записи, а не угадывается: иначе 5000000
+            # USDT в Tron и в BSC выглядели бы одинаково, а это разные суммы.
+            lines.append(f"   • {esc(format_raw(amount, decimals))} {esc(currency)}")
         lines.append("")
     if not rows:
         lines.append(
@@ -381,21 +383,24 @@ def vault_card_text(row, events: list, error: str | None) -> str:  # noqa: ANN00
         lines.append("Ничего не приходило.")
     else:
         for index, event in enumerate(events, start=1):
-            amount = event.amount_raw
-            symbol = vault_symbol_of(event.contract)
+            # Сумма показывается в человеческих единицах, а не в младших:
+            # иначе на одном экране баланс был бы «5.000000 USDT», а перевод,
+            # из которого он взялся, — «5000000 USDT». Экран не должен
+            # противоречить сам себе.
+            symbol, decimals = vault_asset_of(event.contract, event.network)
             lines.append(
-                f"   {index}. {esc(str(amount))} {esc(symbol)} "
-                f"· блок {event.block_number}\n"
+                f"   {index}. {esc(format_raw(event.amount_raw, decimals))} "
+                f"{esc(symbol)} · блок {event.block_number}\n"
                 f"      от <code>{esc(short_hash(event.from_address or '?', 16))}</code>"
             )
     return "\n".join(lines)
 
 
-def vault_symbol_of(contract: str) -> str:
-    """Символ актива по контракту. Логика живёт в сервисе, здесь только вызов."""
-    from invora.services.vault import symbol_of
+def vault_asset_of(contract: str, network: str = "") -> tuple[str, int]:
+    """Символ и знаковость актива. Логика живёт в сервисе, здесь только вызов."""
+    from invora.services.vault import asset_of
 
-    return symbol_of(contract)
+    return asset_of(contract, network)
 
 
 def vault_ask_address(network: str) -> str:

@@ -413,11 +413,14 @@ class SolanaClient:
             errors: list[str] = []
             try:
                 lamports = await self._call("getBalance", [address])
-                amount = int(lamports) if isinstance(lamports, int) else 0
+                if not isinstance(lamports, int):
+                    # Отсутствие ответа нулём считать нельзя: кошелёк без
+                    # монеты и сломанный узел выглядели бы одинаково.
+                    raise ChainError(f"getBalance вернул не число: {lamports!r}")
                 balances.append(
                     Balance(
                         contract="",
-                        amount_raw=amount,
+                        amount_raw=lamports,
                         decimals=NATIVE_DECIMALS.get(self.network, 9),
                         symbol=NATIVE_SYMBOLS.get(self.network, "?"),
                     )
@@ -463,7 +466,9 @@ class SolanaClient:
             [address, {"mint": normalize_address(mint)}, {"encoding": "jsonParsed"}],
         )
         if result is None:
-            return 0
+            # Не «ноль», а «не прочитано»: иначе отсутствие ответа выглядело бы
+            # как отсутствие токена.
+            raise ChainError("getTokenAccountsByOwner не вернул результат")
         if not isinstance(result, dict):
             raise ChainError("неожиданный ответ getTokenAccountsByOwner")
         accounts = result.get("value")
@@ -479,7 +484,9 @@ class SolanaClient:
                 .get("amount")
             )
             if amount is None:
-                continue
+                # Счёт есть, а суммы в нём нет — это неполный ответ, и молча
+                # пропустить его значит показать заниженный баланс.
+                raise ChainError("в счёте токена нет суммы")
             total += int(amount)
         return total
 

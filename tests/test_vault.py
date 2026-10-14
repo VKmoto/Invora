@@ -7,6 +7,9 @@
 
 from __future__ import annotations
 
+import dataclasses
+from dataclasses import replace as dataclasses_replace
+
 import pytest
 from sqlalchemy import select
 
@@ -205,6 +208,62 @@ class TestCredit:
         entries = (await session.execute(select(LedgerEntry))).scalars().all()
         assert len(entries) == 1
 
+    async def test_database_itself_forbids_a_second_credit(self, session) -> None:
+        """Защиту держит ИНДЕКС, а не проверка перед вставкой.
+
+        Проверка перед вставкой от гонки не спасает: две одновременные
+        попытки пройдут её обе. Поэтому вторая вставка с той же внешней
+        ссылкой обязана упасть на уровне базы — иначе доход удвоится.
+        """
+        from sqlalchemy.exc import IntegrityError
+
+        reference = "cd" * 32 + ":0"
+        first = LedgerEntry(
+            merchant_id=None,
+            kind=LedgerKind.TOPUP,
+            amount_minor=1,
+            currency="USDT",
+            external_ref=reference,
+            description="первое",
+        )
+        session.add(first)
+        await session.flush()
+
+        session.add(
+            LedgerEntry(
+                merchant_id=None,
+                kind=LedgerKind.TOPUP,
+                amount_minor=1,
+                currency="USDT",
+                external_ref=reference,
+                description="второе",
+            )
+        )
+        with pytest.raises(IntegrityError):
+            await session.flush()
+
+    async def test_merchant_entries_without_reference_do_not_collide(
+        self, session
+    ) -> None:
+        """Частичный индекс: движения без ссылки друг другу не мешают."""
+        merchant = Merchant(telegram_id=556, title="Клиент")
+        session.add(merchant)
+        await session.flush()
+        for _ in range(3):
+            session.add(
+                LedgerEntry(
+                    merchant_id=merchant.id,
+                    kind=LedgerKind.TOPUP,
+                    amount_minor=100,
+                    currency="RUB",
+                    external_ref=None,
+                )
+            )
+        await session.flush()
+
+        count = len((await session.execute(select(LedgerEntry))).scalars().all())
+        assert count == 3
+
     async def test_business_balance_excludes_merchant_money(self, session) -> None:
         """ГЛАВНОЕ СВОЙСТВО: итог бизнеса и баланс мерчанта не складываются."""
         merchant = Merchant(telegram_id=555, title="Клиент")
@@ -229,20 +288,109 @@ class TestCredit:
 
         totals = await service.business_balance(session)
 
-        assert totals == [("USDT", 7_000_000)], (
+        # Тройка (монета, знаков, сумма): знаковость обязана быть рядом
+        # с суммой, иначе её нечем прочитать.
+        assert totals == [("USDT", 6, 7_000_000)], (
             "в доход бизнеса попало движение мерчанта"
         )
 
-    async def test_native_coin_is_named(self, session) -> None:
+    async def test_scales_of_one_symbol_do_not_merge(self, session) -> None:
+        """USDT в Tron (6 знаков) и в BSC (18) — разные суммы, а не одна.
+
+        Сложив их под общим названием, мы получили бы число без смысла
+        и показали бы его как баланс бизнеса.
+        """
+        tron_event = self.event(amount=5_000_000)
+        bsc_event = TransferEvent(
+            network="bsc",
+            contract=BSC_TOKEN,
+            from_address="0x" + "11" * 20,
+            to_address="0x" + "22" * 20,
+            amount_raw=5 * 10**18,
+            tx_hash="ee" * 32,
+            log_index=0,
+            block_number=1,
+        )
+        await service.credit_transfer(
+            session, event=tron_event, label="", admin_id=ADMIN_ID
+        )
+        await service.credit_transfer(
+            session, event=bsc_event, label="", admin_id=ADMIN_ID
+        )
+        await session.flush()
+
+        totals = await service.business_balance(session)
+
+        assert ("USDT", 6, 5_000_000) in totals
+        assert ("USDT", 18, 5 * 10**18) in totals
+        assert len(totals) == 2, "разные знаковости слились в один итог"
+
+    async def test_session_stays_usable_after_a_refused_duplicate(self, session) -> None:
+        """После отказа «уже зачислен» транзакция обязана остаться годной.
+
+        Иначе следующая же фиксация падала бы с «transaction is rolled back»,
+        и оператор видел бы ошибку вместо понятного отказа.
+        """
+        event = self.event()
+        await service.credit_transfer(session, event=event, label="", admin_id=ADMIN_ID)
+        await session.flush()
+
+        with pytest.raises(service.AdminError):
+            await service.credit_transfer(
+                session, event=event, label="", admin_id=ADMIN_ID
+            )
+
+        # Проверка, что сессия жива: обычный запрос после отказа.
+        assert await service.business_balance(session) == [("USDT", 6, 5_000_000)]
+
+    async def test_different_logs_of_one_transaction_are_distinct(self, session) -> None:
+        """Два перевода в одной транзакции — это два разных перевода.
+
+        Сравнение по вхождению подстроки запретило бы зачислить второй:
+        «хеш:1» входит в «хеш:11».
+        """
+        first = self.event(tx="ab" * 32, amount=1_000_000)
+        second = dataclasses_replace(first, log_index=11, amount_raw=2_000_000)
+        await service.credit_transfer(session, event=first, label="", admin_id=ADMIN_ID)
+        await service.credit_transfer(session, event=second, label="", admin_id=ADMIN_ID)
+        await session.flush()
+
+        assert await service.business_balance(session) == [("USDT", 6, 3_000_000)]
+
+    async def test_native_coin_is_named_properly(self, session) -> None:
+        """Монета сети называется своим именем, а не «UNKNOWN»/«NATIVE».
+
+        У настоящих переводов контракт помечен как `native`, и раньше такая
+        запись попала бы в учёт под именем «UNKNOWN» — то есть деньги бизнеса
+        лежали бы под неверным названием.
+        """
         from dataclasses import replace
+
+        from invora.chains.base import NATIVE_CONTRACT
 
         entry = await service.credit_transfer(
             session,
-            event=replace(self.event(), contract=""),
+            event=replace(self.event(), contract=NATIVE_CONTRACT),
             label="Газ",
             admin_id=ADMIN_ID,
         )
-        assert entry.currency == "NATIVE"
+        assert (entry.currency, entry.decimals) == ("TRX", 6)
+
+    async def test_empty_contract_is_also_native(self, session) -> None:
+        from dataclasses import replace
+
+        entry = await service.credit_transfer(
+            session, event=replace(self.event(), contract=""), label="", admin_id=ADMIN_ID
+        )
+        assert (entry.currency, entry.decimals) == ("TRX", 6)
+
+    def test_asset_of_knows_scale_per_network(self) -> None:
+        """Один символ — разная знаковость в разных сетях. Это и есть причина,
+        по которой знаковость хранится в записи учёта."""
+        assert service.asset_of(BSC_TOKEN) == ("USDT", 18)
+        assert service.asset_of("", "ton") == ("TON", 9)
+        assert service.asset_of("", "solana") == ("SOL", 9)
+        assert service.asset_of("", "bsc") == ("BNB", 18)
 
     def test_unknown_contract_is_not_silently_named(self) -> None:
         """Неизвестный контракт нельзя выдавать за известный актив."""

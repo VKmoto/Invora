@@ -26,8 +26,14 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from invora.chains.base import AddressBalance, Balance, ChainError, UnsupportedAddress
-from invora.core.assets import assets_for_network
+from invora.chains.base import (
+    NATIVE_CONTRACT,
+    AddressBalance,
+    Balance,
+    ChainError,
+    UnsupportedAddress,
+)
+from invora.core.assets import NATIVE_DECIMALS, NATIVE_SYMBOLS, assets_for_network
 from invora.db.models import (
     Invoice,
     LedgerEntry,
@@ -145,7 +151,11 @@ async def remember_address(
     try:
         await session.flush()
     except IntegrityError as exc:
-        # Гонка двух нажатий: строку успел вставить кто-то другой.
+        # Гонка двух нажатий: строку успел вставить кто-то другой. Откат
+        # обязателен — после неудачной вставки транзакция непригодна,
+        # и без отката следующая фиксация упала бы с «transaction is rolled
+        # back» вместо понятного «адрес уже добавлен».
+        await session.rollback()
         raise AdminError("адрес уже добавлен") from exc
     await record_action(
         session,
@@ -180,6 +190,26 @@ async def forget_address(
     await session.delete(entry)
     await session.flush()
     return entry
+
+
+async def address_by_id(session: AsyncSession, address_id: int) -> WatchedRow | None:
+    """Один запомненный адрес по идентификатору.
+
+    Нужен там, где решается, МОЖНО ли зачислять: зачислять в доход бизнеса
+    позволено только на наши адреса, а не на адрес мерчанта.
+    """
+    row = await session.get(WatchedAddress, address_id)
+    if row is None:
+        return None
+    return WatchedRow(
+        id=row.id,
+        network=row.network,
+        address=row.address,
+        label=row.label,
+        kind=getattr(row.kind, "value", str(row.kind)),
+        is_active=row.is_active,
+        created_at=row.created_at,
+    )
 
 
 async def list_addresses(
@@ -320,8 +350,12 @@ async def credit_transfer(
     ключ идемпотентности — пара (хеш транзакции, индекс лога).
     """
     reference = f"{event.tx_hash}:{event.log_index}"
+    symbol, decimals = asset_of(event.contract, event.network)
+    # Быстрая проверка ради понятного сообщения; настоящую защиту от повтора
+    # держит уникальный индекс по external_ref: две одновременные попытки
+    # прошли бы эту проверку обе и удвоили доход.
     existing = await session.scalar(
-        select(LedgerEntry).where(LedgerEntry.description.like(f"%{reference}%"))
+        select(LedgerEntry.id).where(LedgerEntry.external_ref == reference)
     )
     if existing is not None:
         raise AdminError("этот перевод уже зачислен")
@@ -332,11 +366,21 @@ async def credit_transfer(
         merchant_id=None,
         kind=LedgerKind.TOPUP,
         amount_minor=event.amount_raw,
-        currency=symbol_of(event.contract),
+        currency=symbol,
+        decimals=decimals,
+        external_ref=reference,
         description=f"{label or event.network}: перевод {reference}",
     )
     session.add(entry)
-    await session.flush()
+    try:
+        await session.flush()
+    except IntegrityError as exc:
+        # Гонка: строку успел вставить кто-то другой. Откат обязателен:
+        # после неудачной вставки транзакция непригодна, и без отката
+        # следующая же фиксация упала бы с «transaction is rolled back»
+        # вместо понятного «уже зачислено».
+        await session.rollback()
+        raise AdminError("этот перевод уже зачислен") from exc
     await record_action(
         session,
         admin_id=admin_id,
@@ -347,41 +391,63 @@ async def credit_transfer(
     return entry
 
 
-def symbol_of(contract: str) -> str:
-    """Символ актива по контракту, из реестра. Пустой контракт — монета сети.
+#: Сети, для которых у нас есть реестр активов.
+NETWORKS = ("tron", "bsc", "ton", "solana")
 
-    Открытая функция, а не закрытая: пульт показывает пришедшие переводы
-    и должен называть монету так же, как её называет учёт.
+
+def asset_of(contract: str, network: str = "") -> tuple[str, int]:
+    """Символ и знаковость актива: `(symbol, decimals)`.
+
+    Знаковость нужна не для красоты, а потому что без неё сумма нечитаема.
+    У USDT в Tron шесть знаков, у USDT в BSC — восемнадцать: одно и то же
+    число 5000000 означает 5 USDT в первом случае и 0.000000000005 во втором.
+    Символа для счёта мало — вот почему знаковость хранится в записи учёта.
     """
-    if not contract:
-        return "NATIVE"
-    for network in ("tron", "bsc", "ton", "solana"):
-        for asset in assets_for_network(network):
+    if not contract or contract == NATIVE_CONTRACT:
+        return (
+            NATIVE_SYMBOLS.get(network, "NATIVE"),
+            NATIVE_DECIMALS.get(network, 0),
+        )
+    for candidate in NETWORKS:
+        for asset in assets_for_network(candidate):
             if asset.contract == contract:
-                return asset.symbol
-    return "UNKNOWN"
+                return asset.symbol, asset.decimals
+    # Неизвестный контракт нельзя выдавать за известный актив: ошибка
+    # в названии монеты — это ошибка в учёте.
+    return "UNKNOWN", 0
 
 
-async def business_balance(session: AsyncSession) -> list[tuple[str, int]]:
-    """Сколько доходов бизнеса записано в учёте, по монетам.
+def symbol_of(contract: str, network: str = "") -> str:
+    """Символ актива по контракту. Короткая форма `asset_of` для экранов."""
+    return asset_of(contract, network)[0]
+
+
+async def business_balance(session: AsyncSession) -> list[tuple[str, int, int]]:
+    """Сколько доходов бизнеса записано в учёте: `(монета, знаков, сумма)`.
 
     Считается по движениям, а не хранится отдельным полем: одно место правды
     надёжнее кэша, который может разойтись с журналом.
+
+    Группировка идёт по паре «монета + знаковость», а не по одному названию.
+    Причина в том, что USDT бывает шестизначный (Tron) и восемнадцатизначный
+    (BSC): сложив их под одним названием, мы получили бы число, у которого
+    нет смысла, — и показали бы его как баланс.
     """
     rows = (
         await session.execute(
             select(
                 LedgerEntry.currency,
+                LedgerEntry.decimals,
                 func.sum(LedgerEntry.amount_minor),
             )
             # Деньги бизнеса — записи без мерчанта: у мерчантских движений
             # свой баланс, и складывать их в один итог нельзя.
             .where(LedgerEntry.merchant_id.is_(None))
-            .group_by(LedgerEntry.currency)
+            .group_by(LedgerEntry.currency, LedgerEntry.decimals)
             .order_by(func.sum(LedgerEntry.amount_minor).desc())
         )
     ).all()
-    return [(currency, int(total or 0)) for currency, total in rows]
+    return [(currency, int(decimals or 0), int(total or 0)) for currency, decimals, total in rows]
 
 
 async def merchant_addresses(session: AsyncSession) -> list[WatchedRow]:

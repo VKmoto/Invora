@@ -580,9 +580,11 @@ class TronClient:
     async def _native_balance(self, address: str) -> int:
         """Баланс монеты сети в младших единицах (sun)."""
         data = await self._call("/wallet/getaccount", {"address": address, "visible": True})
-        if not isinstance(data, dict):
-            return 0
-        # Пустой ответ означает «аккаунта ещё нет»: это ноль, а не ошибка.
+        if data is None or not isinstance(data, dict):
+            # Пустой ответ у Tron означает «аккаунта ещё нет», и это честный
+            # ноль. А вот отсутствие ответа нулём считать нельзя: пустой счёт
+            # и сломанный узел выглядели бы одинаково.
+            raise ChainError(f"getaccount вернул не объект: {data!r}")
         return int(data.get("balance") or 0)
 
     async def _trc20_balance(self, address: str, contract: str) -> int:
