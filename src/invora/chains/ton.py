@@ -1,0 +1,374 @@
+"""Адаптер сети TON: приём USDT (jetton).
+
+Три вещи в TON устроены иначе, чем в Tron и EVM, и каждая влияет на код.
+
+**Адрес имеет две формы.** Friendly (`EQCxE6mU…`, 48 символов base64url) и raw
+(`0:B113A994…`, `workchain:hex`). Один и тот же адрес, записанный по-разному,
+обязан совпасть при сопоставлении, поэтому канон здесь — **raw в нижнем
+регистре**, а friendly разбирается и собирается обратно с проверкой CRC16.
+Проверено на настоящем контракте USDT: обе формы сходятся в обе стороны.
+
+**Переводы jetton адресуются не контрактом получателя, а его jetton-кошельком.**
+Искать «логи блока» здесь нельзя: у каждого держателя свой кошелёк токена.
+Поэтому переводы запрашиваются по адресу владельца, а ответ фильтруется
+по получателю — API отдаёт и исходящие тоже.
+
+**Комментарий к переводу.** В TON к переводу jetton можно приложить текст, и он
+доезжает до получателя расшифрованным. Это родной для сети способ связать
+платёж с заказом: плательщик указывает номер инвойса прямо в переводе, и
+подбирать сумму с уникальным хвостом не требуется. Комментарий попадает
+в `TransferEvent.comment`.
+
+**Время вместо высоты блока.** Перебор блоков TON смысла не имеет: переводы
+запрашиваются за интервал времени. Поэтому «номер блока» в координатах этого
+адаптера — **время мастерчейн-блока в секундах** (`gen_utime`), а не высота.
+Матчер и конфирмер об этом знать не обязаны, но тот, кто читает курсор в базе
+по сети TON, должен помнить: там лежит время, а не блок. Реоргов после
+финализации в TON нет, поэтому `block_hash` всегда пуст — конфирмеру
+проверять нечего, и это правильно.
+
+Источник данных — TON Center v3 (`/api/v3`). Разбор BOC-ячеек своими руками
+здесь сознательно не делается: это сотни строк криптографии ради того же
+результата. Взамен приходится доверять индексатору в вопросе «перевод был»;
+что он был **именно нам**, проверяется по адресу получателя, а размер суммы —
+из его же ответа. Для Tron мы разбираем логи сами, для TON доверяем
+индексатору, и это записано здесь, чтобы не выглядело недосмотром.
+"""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import re
+
+import httpx
+
+from invora.chains.base import ChainError, RangeResult, TransferEvent, UnsupportedAddress
+
+#: Канонический jetton USDT в TON. Проверено на цепи: name = "Tether USD",
+#: symbol = "USD₮", decimals = 6. Адрес сверен с raw-формой, которую отдаёт
+#: индексатор: EQCxE6mU… = 0:B113A994…
+TON_USDT_MASTER = "0:b113a994b5024a16719f69139328eb759596c38a25f59028b146fecdc3621dfe"
+
+WORKCHAIN_MIN = -128
+WORKCHAIN_MAX = 127
+ADDRESS_HEX_LENGTH = 64
+#: Длина friendly-адреса в base64url без выравнивающих знаков.
+FRIENDLY_LENGTH = 48
+
+RAW_PATTERN = re.compile(r"^(-?\d{1,3}):([0-9a-fA-F]{64})$")
+
+DEFAULT_BASE_URL = "https://toncenter.com/api/v3"
+
+
+def _crc16(data: bytes) -> int:
+    """CRC-16/XMODEM: контрольная сумма friendly-адреса TON."""
+    crc = 0
+    for byte in data:
+        crc ^= byte << 8
+        for _ in range(8):
+            crc = ((crc << 1) ^ 0x1021) & 0xFFFF if crc & 0x8000 else (crc << 1) & 0xFFFF
+    return crc
+
+
+def _canonical(workchain: int, body_hex: str) -> str:
+    return f"{workchain}:{body_hex.lower()}"
+
+
+def parse_raw(address: str) -> str:
+    """Разобрать raw-адрес `workchain:hex`."""
+    matched = RAW_PATTERN.match(address.strip())
+    if matched is None:
+        raise UnsupportedAddress(f"не raw-адрес TON: {address!r}")
+    workchain = int(matched.group(1))
+    if not WORKCHAIN_MIN <= workchain <= WORKCHAIN_MAX:
+        raise UnsupportedAddress(f"workchain вне диапазона: {workchain}")
+    return _canonical(workchain, matched.group(2))
+
+
+def parse_friendly(address: str) -> str:
+    """Разобрать friendly-адрес и проверить CRC16.
+
+    Без проверки контрольной суммы опечатка в адресе превратилась бы в другой
+    корректный адрес, и платёж ушёл бы не туда. Здесь это отказ.
+    """
+    candidate = address.strip()
+    if len(candidate) != FRIENDLY_LENGTH:
+        raise UnsupportedAddress(
+            f"friendly-адрес TON длиной {FRIENDLY_LENGTH} символов, получено {len(candidate)}"
+        )
+    try:
+        payload = base64.urlsafe_b64decode(candidate + "=" * (-len(candidate) % 4))
+    except (binascii.Error, ValueError) as exc:
+        raise UnsupportedAddress(f"адрес не base64url: {address!r}") from exc
+    if len(payload) != 36:
+        raise UnsupportedAddress(f"friendly-адрес должен быть 36 байт, получено {len(payload)}")
+
+    expected = int.from_bytes(payload[34:36], "big")
+    actual = _crc16(payload[:34])
+    if expected != actual:
+        raise UnsupportedAddress(
+            f"неверная контрольная сумма адреса (ожидалось {expected:04x}, "
+            f"получено {actual:04x}): вероятна опечатка"
+        )
+
+    byte_workchain = payload[1]
+    workchain = byte_workchain - 256 if byte_workchain >= 128 else byte_workchain
+    return _canonical(workchain, payload[2:34].hex())
+
+
+def normalize_address(address: str) -> str:
+    """Привести адрес TON к канону: raw в нижнем регистре."""
+    if not address or not isinstance(address, str):
+        raise UnsupportedAddress("пустой адрес")
+    candidate = address.strip()
+    if ":" in candidate:
+        return parse_raw(candidate)
+    return parse_friendly(candidate)
+
+
+def to_friendly(raw: str, *, bounceable: bool = True, testnet: bool = False) -> str:
+    """Собрать friendly-адрес из raw. Нужен для показа человеку."""
+    canonical = parse_raw(raw)
+    workchain_raw, body_hex = canonical.split(":")
+    workchain = int(workchain_raw)
+    tag = (0x11 if bounceable else 0x51) | (0x80 if testnet else 0)
+    payload = bytes([tag, workchain & 0xFF]) + bytes.fromhex(body_hex)
+    return base64.urlsafe_b64encode(payload + _crc16(payload).to_bytes(2, "big")).decode().rstrip("=")
+
+
+def decode_jetton_transfer(
+    record: dict,
+    *,
+    network: str = "ton",
+    expected_master: str | None = None,
+) -> TransferEvent | None:
+    """Разобрать запись перевода jetton. Возвращает None, если она не подходит.
+
+    Отменённые переводы пропускаются: `transaction_aborted` означает, что
+    транзакция не применилась, и засчитывать её как платёж нельзя.
+    """
+    if not isinstance(record, dict):
+        return None
+    if record.get("transaction_aborted"):
+        return None
+
+    try:
+        master = normalize_address(str(record.get("jetton_master") or ""))
+        destination = normalize_address(str(record.get("destination") or ""))
+        source = normalize_address(str(record.get("source") or ""))
+    except UnsupportedAddress:
+        return None
+
+    if expected_master is not None and master != normalize_address(expected_master):
+        return None
+
+    try:
+        amount_raw = int(str(record.get("amount") or "0"))
+    except ValueError:
+        return None
+    if amount_raw <= 0:
+        return None
+
+    tx_hash = _transaction_hash(record)
+    if not tx_hash:
+        return None
+
+    try:
+        block_number = int(str(record.get("transaction_now") or "0"))
+    except ValueError:
+        block_number = 0
+
+    return TransferEvent(
+        network=network,
+        contract=master,
+        from_address=source,
+        to_address=destination,
+        amount_raw=amount_raw,
+        tx_hash=tx_hash,
+        # Одна транзакция в TON несёт один перевод jetton: индекса лога,
+        # как в Tron или EVM, здесь не существует.
+        log_index=0,
+        block_number=block_number,
+        block_hash=None,
+        comment=_comment(record),
+    )
+
+
+def _comment(record: dict) -> str | None:
+    """Текст комментария из forward payload, если он там есть."""
+    decoded = record.get("decoded_forward_payload")
+    if isinstance(decoded, dict):
+        text = decoded.get("comment")
+        if isinstance(text, str) and text.strip():
+            return text.strip()
+    return None
+
+
+def _transaction_hash(record: dict) -> str:
+    """Хеш транзакции в hex.
+
+    Индексатор отдаёт base64; в hex его удобнее показывать и сравнивать
+    с обозревателем.
+    """
+    raw = str(record.get("transaction_hash") or "")
+    if not raw:
+        return ""
+    try:
+        return base64.b64decode(raw + "=" * (-len(raw) % 4)).hex()
+    except (binascii.Error, ValueError):
+        return raw
+
+
+class TonClient:
+    """Клиент TON Center с контрактом адаптера сети.
+
+    «Номер блока» здесь — время мастерчейн-блока в секундах (см. docstring
+    модуля). Это осознанный размен: перебор блоков шарда в TON бессмысленен,
+    а переводы запрашиваются за интервал времени.
+    """
+
+    network = "ton"
+
+    def __init__(
+        self,
+        base_url: str = DEFAULT_BASE_URL,
+        *,
+        api_key: str | None = None,
+        jetton_masters: set[str] | frozenset[str] | None = None,
+        timeout: float = 20.0,
+        transport: httpx.AsyncBaseTransport | None = None,
+        page_size: int = 100,
+        max_pages: int = 20,
+    ) -> None:
+        if not base_url:
+            raise ChainError("не задан адрес TON API")
+        self._base_url = base_url.rstrip("/")
+        self._api_key = api_key
+        self._masters = {
+            normalize_address(item) for item in (jetton_masters or {TON_USDT_MASTER})
+        }
+        self._timeout = timeout
+        self._transport = transport
+        self._page_size = max(1, min(page_size, 1000))
+        self._max_pages = max(1, max_pages)
+
+    def normalize_address(self, address: str) -> str:
+        return normalize_address(address)
+
+    def _headers(self) -> dict[str, str]:
+        headers = {"Accept": "application/json"}
+        if self._api_key:
+            headers["X-API-Key"] = self._api_key
+        return headers
+
+    async def _get(self, path: str, params: dict | None = None) -> object:
+        try:
+            async with httpx.AsyncClient(
+                timeout=self._timeout, transport=self._transport
+            ) as client:
+                response = await client.get(
+                    self._base_url + path, params=params, headers=self._headers()
+                )
+                response.raise_for_status()
+            body = response.json()
+        except (httpx.HTTPError, ValueError) as exc:
+            raise ChainError(f"TON API недоступен: {exc}") from exc
+
+        if isinstance(body, dict) and body.get("error"):
+            raise ChainError(f"TON API вернул ошибку: {str(body)[:200]}")
+        return body
+
+    async def latest_block(self) -> int:
+        """Время последнего мастерчейн-блока (unix, секунды)."""
+        data = await self._get("/masterchainInfo")
+        if not isinstance(data, dict):
+            raise ChainError("неожиданный ответ masterchainInfo")
+        last = data.get("last") or {}
+        stamp = last.get("gen_utime")
+        if stamp is None:
+            raise ChainError("в masterchainInfo нет gen_utime")
+        return int(stamp)
+
+    async def block_hash(self, block_number: int) -> str | None:
+        """Хеша нет: после финализации блоки TON не заменяются.
+
+        Конфирмер использует пустой ответ как «проверять нечего» и не считает
+        это реорганизацией — для TON это верное поведение.
+        """
+        return None
+
+    async def transfers_in_range(
+        self,
+        from_block: int,
+        to_block: int,
+        addresses: set[str] | frozenset[str],
+    ) -> RangeResult:
+        """Переводы jetton на указанные адреса за интервал времени.
+
+        `from_block` и `to_block` — время в секундах (см. docstring модуля).
+        Границы включительные: перевод ровно на границе попадёт в оба прохода,
+        и это безопаснее пропуска. Повтор отсекает идемпотентность по
+        `(tx_hash, log_index)`.
+        """
+        if not addresses or to_block < from_block:
+            return RangeResult(last_block=from_block - 1, complete=True)
+
+        normalized = sorted({normalize_address(item) for item in addresses})
+        events: list[TransferEvent] = []
+        seen: set[tuple[str, int]] = set()
+        complete = True
+        error: str | None = None
+
+        for address in normalized:
+            try:
+                found = await self._transfers_for(address, from_block, to_block)
+            except ChainError as exc:
+                complete = False
+                error = str(exc)
+                break
+            for event in found:
+                # Индексатор отдаёт и исходящие: получатель обязан совпасть.
+                if event.to_address != address:
+                    continue
+                if event.dedup_key in seen:
+                    continue
+                seen.add(event.dedup_key)
+                events.append(event)
+
+        return RangeResult(
+            events=events,
+            last_block=to_block if complete else from_block - 1,
+            complete=complete,
+            error=error,
+        )
+
+    async def _transfers_for(
+        self, address: str, from_utime: int, to_utime: int
+    ) -> list[TransferEvent]:
+        """Переводы по одному адресу, с постраничным перебором."""
+        events: list[TransferEvent] = []
+        for master in sorted(self._masters):
+            offset = 0
+            for _ in range(self._max_pages):
+                data = await self._get(
+                    "/jetton/transfers",
+                    {
+                        "owner_address": address,
+                        "jetton_master": master,
+                        "start_utime": from_utime,
+                        "end_utime": to_utime,
+                        "limit": self._page_size,
+                        "offset": offset,
+                        "sort": "asc",
+                    },
+                )
+                rows = (data or {}).get("jetton_transfers") or [] if isinstance(data, dict) else []
+                for row in rows:
+                    event = decode_jetton_transfer(row, expected_master=master)
+                    if event is not None:
+                        events.append(event)
+                if len(rows) < self._page_size:
+                    break
+                offset += self._page_size
+        return events

@@ -37,6 +37,13 @@ class TransferEvent:
     log_index: int
     block_number: int
     block_hash: str | None = None
+    #: Текстовый комментарий к переводу, если сеть его несёт.
+    #:
+    #: В TON комментарий прикладывается к переводу jetton и доезжает до
+    #: получателя — это родной для сети способ связать платёж с заказом,
+    #: надёжнее подбора суммы. В Tron и EVM комментария у перевода токена
+    #: нет, поэтому там поле остаётся пустым.
+    comment: str | None = None
 
     @property
     def dedup_key(self) -> tuple[str, int]:

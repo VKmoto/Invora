@@ -1,0 +1,271 @@
+{
+  "captured_from": "ton-mainnet",
+  "source": "toncenter v3 /jetton/transfers",
+  "note": "Настоящие записи переводов jetton. Адреса приходят в raw-форме workchain:hex, сумма строкой, время — transaction_now, а комментарий лежит в decoded_forward_payload.",
+  "destination": "0:852443f8599fe6a5da34fe43049ac4e0beb3071bb2bfb56635ea9421287c283a",
+  "destination_friendly": "EQCFJEP4WZ_mpdo0_kMEmsTgvrMHG7K_tWY16pQhKHwoOoy2",
+  "records": [
+    {
+      "query_id": "0",
+      "source": "0:A5B03F281AEFE1EEA0943B3B2FCCF4956AFF5F9A56D2DB1E681A787068F508A0",
+      "destination": "0:852443F8599FE6A5DA34FE43049AC4E0BEB3071BB2BFB56635EA9421287C283A",
+      "amount": "1365000",
+      "source_wallet": "0:89C0241F7E27D62EE0C503B2CF421EAF41FDFB0675FA5B42636890EE70760CB8",
+      "jetton_master": "0:B113A994B5024A16719F69139328EB759596C38A25F59028B146FECDC3621DFE",
+      "transaction_hash": "gGo2ieXNBI7TnyCn7T53VnSCev+p2NjxRMLbGJaYo9M=",
+      "transaction_lt": "109887588000024",
+      "transaction_now": 1791972197,
+      "transaction_aborted": false,
+      "response_destination": "0:99919241A785C171BAC8B544EC4DEA9E5C9488B801AA6490A936B755C2423916",
+      "custom_payload": null,
+      "decoded_custom_payload": null,
+      "forward_ton_amount": "1",
+      "forward_payload": "te6cckEBAQEAJwAASgAAAAA5MSBUZWxlZ3JhbSBTdGFycyAKClJlZiNjaDM1WVRFWWKJGXEN",
+      "decoded_forward_payload": {
+        "@type": "text_comment",
+        "comment": "91 Telegram Stars \n\nRef#ch35YTEYb",
+        "type": "text_comment"
+      },
+      "trace_id": "u4UzFMkuC+fO+P+Qiz61V+AzUcr4XoQZRAJEYkG3gGY="
+    },
+    {
+      "query_id": "174447933141603139",
+      "source": "0:37EB7ED146B79586EBB0547800177131BD00664E6ABE1515B6F6C708A1C09343",
+      "destination": "0:852443F8599FE6A5DA34FE43049AC4E0BEB3071BB2BFB56635EA9421287C283A",
+      "amount": "750000",
+      "source_wallet": "0:B7CBA1A4A4E5743260ACEB75EE91ABFFCE95A915E7E4D8CEC816E1EA7CB62221",
+      "jetton_master": "0:B113A994B5024A16719F69139328EB759596C38A25F59028B146FECDC3621DFE",
+      "transaction_hash": "mdG+i+U8kppTSl30u+/LXhJtBVNa/g/xk51OEs+za/Y=",
+      "transaction_lt": "109887586000007",
+      "transaction_now": 1791972196,
+      "transaction_aborted": false,
+      "response_destination": "0:37EB7ED146B79586EBB0547800177131BD00664E6ABE1515B6F6C708A1C09343",
+      "custom_payload": null,
+      "decoded_custom_payload": null,
+      "forward_ton_amount": "1",
+      "forward_payload": "te6cckEBAQEAJwAASgAAAAA1MCBUZWxlZ3JhbSBTdGFycyAKClJlZiNDMXBqdVVnT3YBNXfe",
+      "decoded_forward_payload": {
+        "@type": "text_comment",
+        "comment": "50 Telegram Stars \n\nRef#C1pjuUgOv",
+        "type": "text_comment"
+      },
+      "trace_id": "YdqNao8MGv6OTMUEiGXKIPqzU5yrTGmF9euJUfTo4Jg="
+    },
+    {
+      "query_id": "13829036301044347875",
+      "source": "0:37EB7ED146B79586EBB0547800177131BD00664E6ABE1515B6F6C708A1C09343",
+      "destination": "0:852443F8599FE6A5DA34FE43049AC4E0BEB3071BB2BFB56635EA9421287C283A",
+      "amount": "825000",
+      "source_wallet": "0:B7CBA1A4A4E5743260ACEB75EE91ABFFCE95A915E7E4D8CEC816E1EA7CB62221",
+      "jetton_master": "0:B113A994B5024A16719F69139328EB759596C38A25F59028B146FECDC3621DFE",
+      "transaction_hash": "0O1Sja9xjKUh9+kodpGy8rjduyRgq8Sdqzw9Krvnqbw=",
+      "transaction_lt": "109887586000005",
+      "transaction_now": 1791972196,
+      "transaction_aborted": false,
+      "response_destination": "0:37EB7ED146B79586EBB0547800177131BD00664E6ABE1515B6F6C708A1C09343",
+      "custom_payload": null,
+      "decoded_custom_payload": null,
+      "forward_ton_amount": "1",
+      "forward_payload": "te6cckEBAQEAJwAASgAAAAA1NSBUZWxlZ3JhbSBTdGFycyAKClJlZiNYTUhVWWE3RHI4ORDf",
+      "decoded_forward_payload": {
+        "@type": "text_comment",
+        "comment": "55 Telegram Stars \n\nRef#XMHUYa7Dr",
+        "type": "text_comment"
+      },
+      "trace_id": "YdqNao8MGv6OTMUEiGXKIPqzU5yrTGmF9euJUfTo4Jg="
+    },
+    {
+      "query_id": "1155555092698825179",
+      "source": "0:80A6FC2453A7C6881ABBE356514A481752D1B91F87CAA578ED94748D0D6C6AE4",
+      "destination": "0:852443F8599FE6A5DA34FE43049AC4E0BEB3071BB2BFB56635EA9421287C283A",
+      "amount": "750000",
+      "source_wallet": "0:BC1D257697CFDDB70BAF562775F1EDA7B77EF2D7F54C4751CF62963DC9027FBB",
+      "jetton_master": "0:B113A994B5024A16719F69139328EB759596C38A25F59028B146FECDC3621DFE",
+      "transaction_hash": "ce/iiTwuFjje+67onoK9UP4V9ypyZH9bfvRsCdAYxaQ=",
+      "transaction_lt": "109887578000013",
+      "transaction_now": 1791972193,
+      "transaction_aborted": false,
+      "response_destination": "0:80A6FC2453A7C6881ABBE356514A481752D1B91F87CAA578ED94748D0D6C6AE4",
+      "custom_payload": null,
+      "decoded_custom_payload": null,
+      "forward_ton_amount": "1",
+      "forward_payload": "te6cckEBAQEAJwAASgAAAAA1MCBUZWxlZ3JhbSBTdGFycyAKClJlZiNudU9zanBBQW3u0oX+",
+      "decoded_forward_payload": {
+        "@type": "text_comment",
+        "comment": "50 Telegram Stars \n\nRef#nuOsjpAAm",
+        "type": "text_comment"
+      },
+      "trace_id": "FTTEBaL55N80Iu9S0P5OZwunfAkl/x9SuAd/Xn/Xg9A="
+    },
+    {
+      "query_id": "16254502325916249750",
+      "source": "0:AC39AB900A01B184EDD7BB57D9E0519B534BD51CF6D5C423A862764E62925335",
+      "destination": "0:852443F8599FE6A5DA34FE43049AC4E0BEB3071BB2BFB56635EA9421287C283A",
+      "amount": "2250000",
+      "source_wallet": "0:006F00CB34293E5C04E9F1E06CBEBC36B176AFBFE90BDCC214AF3A23BD05D7C2",
+      "jetton_master": "0:B113A994B5024A16719F69139328EB759596C38A25F59028B146FECDC3621DFE",
+      "transaction_hash": "WHFGP0CFEXJ4xjj6FuSplAuQSQ9KP73YUXD3Wp8D8Dk=",
+      "transaction_lt": "109887569000003",
+      "transaction_now": 1791972190,
+      "transaction_aborted": false,
+      "response_destination": "0:AC39AB900A01B184EDD7BB57D9E0519B534BD51CF6D5C423A862764E62925335",
+      "custom_payload": null,
+      "decoded_custom_payload": null,
+      "forward_ton_amount": "1",
+      "forward_payload": "te6cckEBAQEAKAAATAAAAAAxNTAgVGVsZWdyYW0gU3RhcnMgCgpSZWYjMmRyOWhDVmhE9SCQ8Q==",
+      "decoded_forward_payload": {
+        "@type": "text_comment",
+        "comment": "150 Telegram Stars \n\nRef#2dr9hCVhD",
+        "type": "text_comment"
+      },
+      "trace_id": "xRKC2k9c3IyUrSgcxKJ7s+hPMLFj+XBCYbLCebzT+Js="
+    }
+  ],
+  "expected": [
+    {
+      "tx_hash": "806a3689e5cd048ed39f20a7ed3e775674827affa9d8d8f144c2db189698a3d3",
+      "amount_raw": "1365000",
+      "from_address": "0:a5b03f281aefe1eea0943b3b2fccf4956aff5f9a56d2db1e681a787068f508a0",
+      "to_address": "0:852443f8599fe6a5da34fe43049ac4e0beb3071bb2bfb56635ea9421287c283a",
+      "contract": "0:b113a994b5024a16719f69139328eb759596c38a25f59028b146fecdc3621dfe",
+      "block_number": 1791972197,
+      "comment": "91 Telegram Stars \n\nRef#ch35YTEYb"
+    },
+    {
+      "tx_hash": "99d1be8be53c929a534a5df4bbefcb5e126d05535afe0ff1939d4e12cfb36bf6",
+      "amount_raw": "750000",
+      "from_address": "0:37eb7ed146b79586ebb0547800177131bd00664e6abe1515b6f6c708a1c09343",
+      "to_address": "0:852443f8599fe6a5da34fe43049ac4e0beb3071bb2bfb56635ea9421287c283a",
+      "contract": "0:b113a994b5024a16719f69139328eb759596c38a25f59028b146fecdc3621dfe",
+      "block_number": 1791972196,
+      "comment": "50 Telegram Stars \n\nRef#C1pjuUgOv"
+    },
+    {
+      "tx_hash": "d0ed528daf718ca521f7e9287691b2f2b8ddbb2460abc49dab3c3d2abbe7a9bc",
+      "amount_raw": "825000",
+      "from_address": "0:37eb7ed146b79586ebb0547800177131bd00664e6abe1515b6f6c708a1c09343",
+      "to_address": "0:852443f8599fe6a5da34fe43049ac4e0beb3071bb2bfb56635ea9421287c283a",
+      "contract": "0:b113a994b5024a16719f69139328eb759596c38a25f59028b146fecdc3621dfe",
+      "block_number": 1791972196,
+      "comment": "55 Telegram Stars \n\nRef#XMHUYa7Dr"
+    },
+    {
+      "tx_hash": "71efe2893c2e1638defbaee89e82bd50fe15f72a72647f5b7ef46c09d018c5a4",
+      "amount_raw": "750000",
+      "from_address": "0:80a6fc2453a7c6881abbe356514a481752d1b91f87caa578ed94748d0d6c6ae4",
+      "to_address": "0:852443f8599fe6a5da34fe43049ac4e0beb3071bb2bfb56635ea9421287c283a",
+      "contract": "0:b113a994b5024a16719f69139328eb759596c38a25f59028b146fecdc3621dfe",
+      "block_number": 1791972193,
+      "comment": "50 Telegram Stars \n\nRef#nuOsjpAAm"
+    },
+    {
+      "tx_hash": "5871463f4085117278c638fa16e4a9940b90490f4a3fbdd85170f75a9f03f039",
+      "amount_raw": "2250000",
+      "from_address": "0:ac39ab900a01b184edd7bb57d9e0519b534bd51cf6d5c423a862764e62925335",
+      "to_address": "0:852443f8599fe6a5da34fe43049ac4e0beb3071bb2bfb56635ea9421287c283a",
+      "contract": "0:b113a994b5024a16719f69139328eb759596c38a25f59028b146fecdc3621dfe",
+      "block_number": 1791972190,
+      "comment": "150 Telegram Stars \n\nRef#2dr9hCVhD"
+    }
+  ],
+  "commented_records": [
+    {
+      "query_id": "0",
+      "source": "0:A5B03F281AEFE1EEA0943B3B2FCCF4956AFF5F9A56D2DB1E681A787068F508A0",
+      "destination": "0:852443F8599FE6A5DA34FE43049AC4E0BEB3071BB2BFB56635EA9421287C283A",
+      "amount": "1365000",
+      "source_wallet": "0:89C0241F7E27D62EE0C503B2CF421EAF41FDFB0675FA5B42636890EE70760CB8",
+      "jetton_master": "0:B113A994B5024A16719F69139328EB759596C38A25F59028B146FECDC3621DFE",
+      "transaction_hash": "gGo2ieXNBI7TnyCn7T53VnSCev+p2NjxRMLbGJaYo9M=",
+      "transaction_lt": "109887588000024",
+      "transaction_now": 1791972197,
+      "transaction_aborted": false,
+      "response_destination": "0:99919241A785C171BAC8B544EC4DEA9E5C9488B801AA6490A936B755C2423916",
+      "custom_payload": null,
+      "decoded_custom_payload": null,
+      "forward_ton_amount": "1",
+      "forward_payload": "te6cckEBAQEAJwAASgAAAAA5MSBUZWxlZ3JhbSBTdGFycyAKClJlZiNjaDM1WVRFWWKJGXEN",
+      "decoded_forward_payload": {
+        "@type": "text_comment",
+        "comment": "91 Telegram Stars \n\nRef#ch35YTEYb",
+        "type": "text_comment"
+      },
+      "trace_id": "u4UzFMkuC+fO+P+Qiz61V+AzUcr4XoQZRAJEYkG3gGY="
+    },
+    {
+      "query_id": "174447933141603139",
+      "source": "0:37EB7ED146B79586EBB0547800177131BD00664E6ABE1515B6F6C708A1C09343",
+      "destination": "0:852443F8599FE6A5DA34FE43049AC4E0BEB3071BB2BFB56635EA9421287C283A",
+      "amount": "750000",
+      "source_wallet": "0:B7CBA1A4A4E5743260ACEB75EE91ABFFCE95A915E7E4D8CEC816E1EA7CB62221",
+      "jetton_master": "0:B113A994B5024A16719F69139328EB759596C38A25F59028B146FECDC3621DFE",
+      "transaction_hash": "mdG+i+U8kppTSl30u+/LXhJtBVNa/g/xk51OEs+za/Y=",
+      "transaction_lt": "109887586000007",
+      "transaction_now": 1791972196,
+      "transaction_aborted": false,
+      "response_destination": "0:37EB7ED146B79586EBB0547800177131BD00664E6ABE1515B6F6C708A1C09343",
+      "custom_payload": null,
+      "decoded_custom_payload": null,
+      "forward_ton_amount": "1",
+      "forward_payload": "te6cckEBAQEAJwAASgAAAAA1MCBUZWxlZ3JhbSBTdGFycyAKClJlZiNDMXBqdVVnT3YBNXfe",
+      "decoded_forward_payload": {
+        "@type": "text_comment",
+        "comment": "50 Telegram Stars \n\nRef#C1pjuUgOv",
+        "type": "text_comment"
+      },
+      "trace_id": "YdqNao8MGv6OTMUEiGXKIPqzU5yrTGmF9euJUfTo4Jg="
+    },
+    {
+      "query_id": "13829036301044347875",
+      "source": "0:37EB7ED146B79586EBB0547800177131BD00664E6ABE1515B6F6C708A1C09343",
+      "destination": "0:852443F8599FE6A5DA34FE43049AC4E0BEB3071BB2BFB56635EA9421287C283A",
+      "amount": "825000",
+      "source_wallet": "0:B7CBA1A4A4E5743260ACEB75EE91ABFFCE95A915E7E4D8CEC816E1EA7CB62221",
+      "jetton_master": "0:B113A994B5024A16719F69139328EB759596C38A25F59028B146FECDC3621DFE",
+      "transaction_hash": "0O1Sja9xjKUh9+kodpGy8rjduyRgq8Sdqzw9Krvnqbw=",
+      "transaction_lt": "109887586000005",
+      "transaction_now": 1791972196,
+      "transaction_aborted": false,
+      "response_destination": "0:37EB7ED146B79586EBB0547800177131BD00664E6ABE1515B6F6C708A1C09343",
+      "custom_payload": null,
+      "decoded_custom_payload": null,
+      "forward_ton_amount": "1",
+      "forward_payload": "te6cckEBAQEAJwAASgAAAAA1NSBUZWxlZ3JhbSBTdGFycyAKClJlZiNYTUhVWWE3RHI4ORDf",
+      "decoded_forward_payload": {
+        "@type": "text_comment",
+        "comment": "55 Telegram Stars \n\nRef#XMHUYa7Dr",
+        "type": "text_comment"
+      },
+      "trace_id": "YdqNao8MGv6OTMUEiGXKIPqzU5yrTGmF9euJUfTo4Jg="
+    }
+  ],
+  "commented_expected": [
+    {
+      "tx_hash": "806a3689e5cd048ed39f20a7ed3e775674827affa9d8d8f144c2db189698a3d3",
+      "amount_raw": "1365000",
+      "from_address": "0:a5b03f281aefe1eea0943b3b2fccf4956aff5f9a56d2db1e681a787068f508a0",
+      "to_address": "0:852443f8599fe6a5da34fe43049ac4e0beb3071bb2bfb56635ea9421287c283a",
+      "contract": "0:b113a994b5024a16719f69139328eb759596c38a25f59028b146fecdc3621dfe",
+      "block_number": 1791972197,
+      "comment": "91 Telegram Stars \n\nRef#ch35YTEYb"
+    },
+    {
+      "tx_hash": "99d1be8be53c929a534a5df4bbefcb5e126d05535afe0ff1939d4e12cfb36bf6",
+      "amount_raw": "750000",
+      "from_address": "0:37eb7ed146b79586ebb0547800177131bd00664e6abe1515b6f6c708a1c09343",
+      "to_address": "0:852443f8599fe6a5da34fe43049ac4e0beb3071bb2bfb56635ea9421287c283a",
+      "contract": "0:b113a994b5024a16719f69139328eb759596c38a25f59028b146fecdc3621dfe",
+      "block_number": 1791972196,
+      "comment": "50 Telegram Stars \n\nRef#C1pjuUgOv"
+    },
+    {
+      "tx_hash": "d0ed528daf718ca521f7e9287691b2f2b8ddbb2460abc49dab3c3d2abbe7a9bc",
+      "amount_raw": "825000",
+      "from_address": "0:37eb7ed146b79586ebb0547800177131bd00664e6abe1515b6f6c708a1c09343",
+      "to_address": "0:852443f8599fe6a5da34fe43049ac4e0beb3071bb2bfb56635ea9421287c283a",
+      "contract": "0:b113a994b5024a16719f69139328eb759596c38a25f59028b146fecdc3621dfe",
+      "block_number": 1791972196,
+      "comment": "55 Telegram Stars \n\nRef#XMHUYa7Dr"
+    }
+  ]
+}
