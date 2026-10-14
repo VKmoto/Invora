@@ -18,6 +18,7 @@ from invora.db.models import (
     ApiKey,
     DeliveryStatus,
     Merchant,
+    MerchantStatus,
     UnmatchedTransfer,
     Wallet,
     WalletMode,
@@ -55,6 +56,28 @@ HANDLED_CALLBACKS = {
     "hook:clear",
     "hook:resend:1",
     "unm:bind:1",
+    # Пульт владельца сервиса.
+    "admin:main",
+    "admin:networks",
+    "admin:check",
+    "admin:merchants:0",
+    "admin:merchants:1",
+    "admin:merchant:1",
+    "admin:suspend:1",
+    "admin:resume:1",
+    "admin:apply:suspended:1:0",
+    "admin:apply:active:1:0",
+    "admin:credit:1",
+    "admin:invoices:0",
+    "admin:invoices:1",
+    "admin:find_invoice",
+    "admin:unmatched:0",
+    "admin:unmatched:1",
+    "admin:unmatched_card:1",
+    "admin:bind:1",
+    "admin:queue",
+    "admin:requeue:1",
+    "admin:journal",
 }
 
 #: Telegram отклоняет кнопку с callback_data длиннее 64 байт.
@@ -364,6 +387,98 @@ class TestFormatting:
         assert "ровно её" in text
 
 
+def _admin_callbacks() -> set[str]:
+    """Все кнопки админ-пульта: они тоже обязаны иметь обработчик.
+
+    Пульт — такая же поверхность, как мерчантская, и мёртвая кнопка в нём
+    выглядит ровно так же: «бот сломался». Проверка общая, чтобы новую кнопку
+    нельзя было добавить без обработчика.
+    """
+    from invora.bot import admin_keyboards
+    from invora.services.admin import (
+        FailedDelivery,
+        MerchantRow,
+        QueueState,
+        UnmatchedRow,
+    )
+
+    merchant = MerchantRow(
+        id=1,
+        telegram_id=1,
+        title="Клиент",
+        status=MerchantStatus.ACTIVE,
+        plan="free",
+        created_at=utcnow(),
+    )
+    unmatched = UnmatchedRow(
+        id=1,
+        merchant_id=1,
+        merchant_title="Клиент",
+        merchant_telegram_id=1,
+        network="tron",
+        asset="USDT",
+        decimals=6,
+        amount_raw=1,
+        from_address=USDT,
+        tx_hash="ab",
+        block_number=1,
+        comment=None,
+        created_at=utcnow(),
+    )
+    queue = QueueState(
+        pending=0,
+        delivered=0,
+        failed=1,
+        failed_recent=[
+            FailedDelivery(
+                id=1,
+                merchant_id=1,
+                merchant_title="Клиент",
+                event_type="payment.confirmed",
+                attempt=1,
+                status_code=500,
+                error="ошибка",
+                url="https://a.example/hook",
+                next_attempt_at=utcnow(),
+            )
+        ],
+    )
+    produced: set[str] = set()
+    produced |= callback_data_of(admin_keyboards.admin_menu())
+    produced |= callback_data_of(admin_keyboards.back_to_admin())
+    produced |= callback_data_of(
+        admin_keyboards.merchants_list([merchant], page=0, pages=2)
+    )
+    produced |= callback_data_of(
+        admin_keyboards.merchants_list([merchant], page=1, pages=2)
+    )
+    produced |= callback_data_of(
+        admin_keyboards.merchant_card(merchant_id=1, is_active=True, page=0)
+    )
+    produced |= callback_data_of(
+        admin_keyboards.merchant_card(merchant_id=1, is_active=False, page=0)
+    )
+    produced |= callback_data_of(
+        admin_keyboards.confirm_status(merchant_id=1, target="suspended", page=0)
+    )
+    produced |= callback_data_of(
+        admin_keyboards.confirm_status(merchant_id=1, target="active", page=0)
+    )
+    produced |= callback_data_of(admin_keyboards.networks(heads_loaded=True))
+    produced |= callback_data_of(admin_keyboards.invoices_list([], page=0, pages=2))
+    produced |= callback_data_of(admin_keyboards.invoices_list([], page=1, pages=2))
+    produced |= callback_data_of(
+        admin_keyboards.unmatched_list([unmatched], page=0, pages=2)
+    )
+    produced |= callback_data_of(
+        admin_keyboards.unmatched_list([unmatched], page=1, pages=2)
+    )
+    produced |= callback_data_of(admin_keyboards.unmatched_card(transfer_id=1))
+    produced |= callback_data_of(admin_keyboards.bind_prompt(transfer_id=1))
+    produced |= callback_data_of(admin_keyboards.queue(queue))
+    return produced
+
+
 class TestKeyboards:
     def test_main_menu_has_all_sections(self) -> None:
         data = callback_data_of(keyboards.main_menu())
@@ -428,6 +543,7 @@ class TestCallbackConsistency:
             )
         )
         produced |= callback_data_of(keyboards.unmatched_menu([sample_transfer()]))
+        produced |= _admin_callbacks()
         return produced
 
     def test_every_button_has_a_handler(self) -> None:
