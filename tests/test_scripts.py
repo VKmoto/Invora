@@ -15,6 +15,8 @@ from scripts.check_database import (
 )
 from scripts.inspect_indexes import CRITICAL, dialect_of
 
+from invora.core.config import Settings
+
 SECRET = "not-a-real-password"
 HOST = "db.example.tech"
 DSN = f"postgresql://invora_user:{SECRET}@{HOST}:5432/invora"
@@ -74,6 +76,34 @@ class TestDialectDetection:
     )
     def test_dialect(self, url: str, expected: str) -> None:
         assert dialect_of(url) == expected
+
+
+class TestSmokeTestGuard:
+    """Сквозная проверка конвейера не должна запускаться на проде.
+
+    Она создаёт временного мерчанта, откатывает курсор цепи и поднимает
+    локальный приёмник. В проде это означало бы перечитывание блоков чужим
+    воркером и правку боевых данных.
+    """
+
+    def test_refuses_in_production(self) -> None:
+        from scripts.smoke_test import production_refusal
+
+        settings = Settings(
+            secret_key="x" * 44,
+            env="production",
+            database_url="postgresql+asyncpg://u:p@db.example.tech:5432/db",
+        )
+        refusal = production_refusal(settings)
+        assert refusal is not None
+        assert "production" in refusal
+
+    def test_allows_local_and_staging(self) -> None:
+        from scripts.smoke_test import production_refusal
+
+        for env in ("local", "staging"):
+            settings = Settings(secret_key="x" * 44, env=env)
+            assert production_refusal(settings) is None, env
 
 
 class TestCriticalIndexes:
