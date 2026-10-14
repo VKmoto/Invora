@@ -23,7 +23,7 @@ from decimal import Decimal
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
@@ -33,6 +33,8 @@ from invora.db.models import (
     DeliveryStatus,
     Invoice,
     InvoiceStatus,
+    LedgerEntry,
+    LedgerKind,
     Merchant,
     Wallet,
     WalletMode,
@@ -40,6 +42,8 @@ from invora.db.models import (
     utcnow,
 )
 from invora.db.session import init_models
+from invora.services import billing
+from invora.services.billing import BillingError
 from invora.services.invoices import create_invoice
 from invora.services.merchants import add_wallet, get_or_create_merchant
 from invora.webhooks.dispatcher import WebhookDispatcher
@@ -388,3 +392,383 @@ class TestSkipLocked:
         from invora.workers.delivery import dialect_name
 
         assert dialect_name(pg_session) == "postgresql"
+
+
+class TestConcurrencyOfMoney:
+    """Свойства денег, которые в SQLite проверить нельзя.
+
+    ЗАЧЕМ ОТДЕЛЬНЫЙ КЛАСС. Защита денег держится на блокировке строки
+    (`SELECT ... FOR UPDATE`) и уникальных индексах. В SQLite `FOR UPDATE`
+    не делает НИЧЕГО, а транзакции настолько последовательны, что гонку там
+    не воспроизвести: тесты проходят при полностью снятой защите. Это и был
+    непроверенный пробел — утверждение «блокировка спасает» жило
+    в комментариях, но не в проверках.
+
+    ЧЕСТНОЕ ПРЕДУПРЕЖДЕНИЕ О ТЕСТАХ «ДВЕ ОДНОВРЕМЕННЫЕ ПРОВЕРКИ». Опыт
+    показал: такие тесты НЕ доказывают работу блокировки. При снятой
+    блокировке они тоже проходят, если планировщик развёл транзакции
+    по времени: вторая проверка успевает увидеть уже созданное движение
+    и отказать по обычной проверке. Исход зависит от планировщика, а значит
+    ничего не гарантирует.
+
+    Поэтому механизмы проверяются отдельно и детерминированно: блокировка
+    обязана ОСТАНОВИТЬ вторую транзакцию, а уникальный индекс — не пустить
+    второй дубль. Плюс отдельный тест показывает, что без блокировки дубли
+    действительно появляются: опасность не выдумана.
+    """
+
+    PACKAGE = None  # заполняется фикстурой ниже
+
+    @pytest.fixture(autouse=True)
+    def _package(self) -> None:
+        from invora.core.tariffs import find_package
+
+        self.__class__.PACKAGE = find_package("start")
+
+    async def _merchant_id(self, factory, telegram_id: int) -> int:  # noqa: ANN001
+        async with factory() as session:
+            merchant, _ = await get_or_create_merchant(session, telegram_id)
+            await session.commit()
+            return merchant.id
+
+    async def _run_both(self, factory, action) -> list[str]:  # noqa: ANN001
+        """Запустить одно и то же действие в двух независимых соединениях.
+
+        В отказе возвращается и текст причины: без него разбирать падение
+        теста пришлось бы на ощупь.
+        """
+
+        async def attempt() -> str:
+            async with factory() as session:
+                try:
+                    await action(session)
+                    await session.commit()
+                    return "сделано"
+                except BillingError as exc:
+                    await session.rollback()
+                    return f"отказано: {exc}"
+
+        return list(await asyncio.gather(attempt(), attempt()))
+
+    async def _pay_for_package(self, factory, settings, telegram_id: int):  # noqa: ANN001
+        """Свежий покупатель с оплаченным счётом на пополнение."""
+        merchant_id = await self._merchant_id(factory, telegram_id)
+        async with factory() as session:
+            merchant = await session.get(Merchant, merchant_id)
+            invoice, _ = await billing.create_topup_invoice(
+                session, settings, merchant, self.PACKAGE
+            )
+            invoice.status = InvoiceStatus.PAID
+            invoice.received_raw = invoice.amount_raw
+            await session.commit()
+            return merchant_id, invoice.id
+
+    @staticmethod
+    def _settings():  # noqa: ANN205
+        from invora.core.config import Settings
+
+        settings = Settings(secret_key=SecretBox.generate_key())
+        settings.company_wallets = f"tron:{USDT_CONTRACT}"
+        return settings
+
+    # --- Механизмы: проверяются детерминированно --------------------------
+
+    async def test_without_a_lock_duplicates_really_appear(self, pg_factory) -> None:
+        """Опасность настоящая: без блокировки два дубля вставляются.
+
+        Тест намеренно фиксирует УЯЗВИМОЕ поведение — иначе непонятно, зачем
+        вообще нужна блокировка. База сама по себе такую вставку не запрещает:
+        у движения нет уникальности по паре «мерчант + счёт».
+        """
+        settings = self._settings()
+        merchant_id, invoice_id = await self._pay_for_package(
+            pg_factory, settings, 771_001
+        )
+
+        def entry(mark: str) -> LedgerEntry:
+            return LedgerEntry(
+                merchant_id=merchant_id,
+                kind=LedgerKind.TOPUP,
+                amount_minor=self.PACKAGE.price_minor,
+                currency="USDT",
+                decimals=6,
+                ref_invoice_id=invoice_id,
+                description=f"проба {mark}",
+            )
+
+        async with pg_factory() as first, pg_factory() as second:
+            await first.scalar(select(Invoice).where(Invoice.id == invoice_id))
+            await second.scalar(select(Invoice).where(Invoice.id == invoice_id))
+            first.add(entry("один"))
+            await first.flush()
+            second.add(entry("два"))
+            await second.flush()
+            await first.commit()
+            await second.commit()
+
+        rows = await self._entries(pg_factory, merchant_id, invoice_id)
+        assert len(rows) == 2, "база неожиданно запретила дубль сама"
+
+    async def test_row_lock_stops_the_second_transaction(self, pg_factory) -> None:
+        """Блокировка строки действительно останавливает вторую транзакцию.
+
+        Проверка не через время ответа, а через невозможность ответить:
+        вторая транзакция обязана ждать освобождения строки. Если бы
+        `FOR UPDATE` не работал, она ответила бы мгновенно, и тест упал бы
+        на отсутствии таймаута.
+        """
+        settings = self._settings()
+        _merchant_id, invoice_id = await self._pay_for_package(
+            pg_factory, settings, 771_002
+        )
+
+        async with pg_factory() as holder:
+            await holder.scalar(
+                select(Invoice).where(Invoice.id == invoice_id).with_for_update()
+            )
+
+            async def second() -> str:
+                async with pg_factory() as other:
+                    await asyncio.wait_for(
+                        other.scalar(
+                            select(Invoice)
+                            .where(Invoice.id == invoice_id)
+                            .with_for_update()
+                        ),
+                        timeout=3,
+                    )
+                    return "ответила сразу"
+
+            with pytest.raises(TimeoutError):
+                await second()
+            await holder.rollback()
+
+    async def test_unique_reference_rejects_the_second_insert(self, pg_factory) -> None:
+        """Внешняя ссылка уникальна: второй платёж с тем же номером не пройдёт.
+
+        На это опирается начисление по звёздам: номер платежа Telegram
+        записывается во внешнюю ссылку, и повторная доставка события
+        не может создать второе начисление.
+        """
+        merchant_id = await self._merchant_id(pg_factory, 771_003)
+
+        def entry(mark: str) -> LedgerEntry:
+            return LedgerEntry(
+                merchant_id=merchant_id,
+                kind=LedgerKind.TOPUP,
+                amount_minor=self.PACKAGE.price_minor,
+                currency="USDT",
+                decimals=6,
+                external_ref="stars:dup-check",
+                description=f"проба {mark}",
+            )
+
+        async with pg_factory() as first:
+            first.add(entry("один"))
+            await first.flush()
+            await first.commit()
+
+        async with pg_factory() as second:
+            second.add(entry("два"))
+            with pytest.raises(IntegrityError):
+                await second.flush()
+            await second.rollback()
+
+        async with pg_factory() as session:
+            count = await session.scalar(
+                select(func.count(LedgerEntry.id)).where(
+                    LedgerEntry.external_ref == "stars:dup-check"
+                )
+            )
+        assert count == 1
+
+    async def test_confirm_really_takes_the_row_lock(self, pg_factory) -> None:
+        """Сервис ОБЯЗАН брать блокировку — и это видно снаружи.
+
+        Самый важный тест здесь. Предыдущие проверяют, что механизм
+        в PostgreSQL есть, но не замечают, если сервис перестанет им
+        пользоваться: сценарии «две одновременные проверки» проходят
+        и без блокировки, если планировщик развёл транзакции.
+
+        Здесь чужая транзакция держит строку счёта в режиме `FOR SHARE`,
+        и вызов сервиса обязан встать в ожидание. Режим выбран не случайно:
+        `FOR UPDATE` тут не годится, потому что сам по себе останавливает
+        ВСТАВКУ движения — та берёт на счёт блокировку внешнего ключа,
+        а она с `FOR UPDATE` несовместима. Такой тест проходил бы и при
+        снятой защите: он ловил бы ограничение базы, а не работу сервиса.
+        `FOR SHARE` с вставкой по ключу совместима, а с `FOR UPDATE` — нет,
+        поэтому ожидание возникает ровно из-за блокировки в сервисе.
+        """
+        settings = self._settings()
+        merchant_id, invoice_id = await self._pay_for_package(
+            pg_factory, settings, 771_004
+        )
+
+        async with pg_factory() as holder:
+            await holder.scalar(
+                select(Invoice)
+                .where(Invoice.id == invoice_id)
+                .with_for_update(read=True)
+            )
+
+            async def via_service() -> str:
+                async with pg_factory() as session:
+                    merchant = await session.get(Merchant, merchant_id)
+                    try:
+                        await billing.confirm_topup(session, merchant, self.PACKAGE)
+                        return "прошло без ожидания"
+                    finally:
+                        try:
+                            await session.rollback()
+                        except Exception:  # noqa: BLE001 — отменённый запрос
+                            pass
+
+            with pytest.raises(TimeoutError):
+                await asyncio.wait_for(via_service(), timeout=5)
+            await holder.rollback()
+
+    # --- Сценарии целиком: исход, но не доказательство блокировки ---------
+
+    async def test_stars_payment_credits_once(self, pg_factory) -> None:
+        """Две одновременные доставки платежа — одно начисление.
+
+        Сценарий целиком. Работу блокировки доказывает не он, а тесты
+        механизмов выше: здесь исход зависит от планировщика.
+        """
+        merchant_id = await self._merchant_id(pg_factory, 770_001)
+        package = self.PACKAGE
+
+        async def action(session):  # noqa: ANN001
+            merchant = await session.get(Merchant, merchant_id)
+            await billing.grant_by_stars(
+                session,
+                merchant,
+                package,
+                charge_id="concurrent-stars",
+                paid_stars=package.stars,
+                currency="XTR",
+            )
+
+        results = await self._run_both(pg_factory, action)
+
+        assert any(item == "сделано" for item in results), results
+        rows = await self._entries(pg_factory, merchant_id)
+        assert len(rows) == 1, "платёж зачтён дважды"
+        assert rows[0].external_ref == "stars:concurrent-stars"
+
+    async def test_two_confirmations_of_one_invoice_grant_once(self, pg_factory) -> None:
+        """Две одновременные проверки одного счёта — одно начисление."""
+        package = self.PACKAGE
+        settings = self._settings()
+        merchant_id, _invoice_id = await self._pay_for_package(
+            pg_factory, settings, 770_002
+        )
+
+        async def action(session):  # noqa: ANN001
+            merchant = await session.get(Merchant, merchant_id)
+            await billing.confirm_topup(session, merchant, package)
+
+        results = await self._run_both(pg_factory, action)
+
+        assert any(item == "сделано" for item in results), results
+        rows = await self._entries(pg_factory, merchant_id)
+        assert len(rows) == 1, "пакет начислен дважды"
+        assert rows[0].amount_minor == package.price_minor
+
+    async def test_business_income_is_recorded_once(self, pg_factory) -> None:
+        """Два одновременных зачисления одного перевода — одна запись."""
+        from invora.chains.base import TransferEvent
+        from invora.services import vault
+
+        event = TransferEvent(
+            network="tron",
+            contract=USDT_CONTRACT,
+            from_address="TXFBqBbqJommqZf7BV8NNYzePh97UmJodJ",
+            to_address=USDT_CONTRACT,
+            amount_raw=1_000_000,
+            tx_hash="cc" * 32,
+            log_index=0,
+            block_number=1,
+        )
+
+        async def attempt() -> str:
+            async with pg_factory() as session:
+                try:
+                    await vault.credit_transfer(
+                        session, event=event, label="Одновременность", admin_id=770_003
+                    )
+                    await session.commit()
+                    return "сделано"
+                except vault.AdminError as exc:
+                    await session.rollback()
+                    return f"отказано: {exc}"
+
+        results = list(await asyncio.gather(attempt(), attempt()))
+
+        assert any(item == "сделано" for item in results), results
+        async with pg_factory() as session:
+            rows = (
+                await session.execute(
+                    select(LedgerEntry).where(
+                        LedgerEntry.external_ref == f"{event.tx_hash}:0"
+                    )
+                )
+            ).scalars().all()
+        assert len(rows) == 1, "доход бизнеса зачтён дважды"
+
+    async def test_two_invoices_with_one_key_create_one(self, pg_factory) -> None:
+        """Два одновременных запроса с одним ключом — один счёт.
+
+        Раньше проигравший получал совет «не удалось подобрать свободную
+        сумму», то есть искал бы проблему не там. Теперь он получает тот же
+        счёт, что и победитель.
+        """
+        merchant_id = await self._merchant_id(pg_factory, 770_004)
+        asset = Asset(network="tron", symbol="USDT", contract=USDT_CONTRACT, decimals=6)
+
+        async with pg_factory() as session:
+            merchant = await session.get(Merchant, merchant_id)
+            wallet = await add_wallet(
+                session,
+                merchant,
+                network="tron",
+                asset_symbol="USDT",
+                address=USDT_CONTRACT,
+            )
+            await session.commit()
+            wallet_id = wallet.id
+
+        async def attempt() -> str:
+            async with pg_factory() as session:
+                merchant = await session.get(Merchant, merchant_id)
+                wallet = await session.get(Wallet, wallet_id)
+                invoice, _allocation, _created = await create_invoice(
+                    session,
+                    merchant=merchant,
+                    wallet=wallet,
+                    asset=asset,
+                    amount_base_raw=to_raw(Decimal("10"), 6),
+                    confirmations_required=19,
+                    ttl_seconds=1800,
+                    tolerance_bps=100,
+                    idempotency_key="concurrent-key",
+                )
+                await session.commit()
+                return invoice.public_id
+
+        first, second = await asyncio.gather(attempt(), attempt())
+
+        assert first == second, "два запроса с одним ключом дали разные счета"
+        async with pg_factory() as session:
+            count = await session.scalar(
+                text("SELECT count(*) FROM invoices WHERE idempotency_key = :key"),
+                {"key": "concurrent-key"},
+            )
+        assert count == 1
+
+    async def _entries(self, factory, merchant_id: int, invoice_id: int | None = None):  # noqa: ANN001, ANN202
+        statement = select(LedgerEntry).where(LedgerEntry.merchant_id == merchant_id)
+        if invoice_id is not None:
+            statement = statement.where(LedgerEntry.ref_invoice_id == invoice_id)
+        async with factory() as session:
+            return list((await session.execute(statement)).scalars().all())
