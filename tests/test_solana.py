@@ -259,6 +259,46 @@ class TestClient:
 
         assert await self.make_client(handler).latest_block() == 456_864_598
 
+    async def test_native_balance_is_read_from_the_context_object(self) -> None:
+        """`getBalance` отвечает `{context, value}`, а не числом.
+
+        Проверка «целое ли это» без разбора объекта означала бы, что баланс
+        монеты сети ВСЕГДА читается как ноль: кошелёк с SOL выглядел бы пустым.
+        Ошибка жила в коде и была видна только на живой сети — тест на неё
+        появился после того, как её нашла комплексная проверка.
+        """
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            body = json.loads(request.content)
+            if body["method"] == "getBalance":
+                return rpc_response({"context": {"slot": 1}, "value": 297_512_123})
+            if body["method"] == "getTokenAccountsByOwner":
+                return rpc_response({"context": {"slot": 1}, "value": []})
+            raise AssertionError(body["method"])
+
+        rows = await self.make_client(handler).balances({OWNER})
+
+        native = rows[0].balances[0]
+        assert native.amount_raw == 297_512_123, "баланс монеты сети прочитан неверно"
+        assert native.symbol == "SOL"
+        assert rows[0].error is None
+
+    async def test_absent_native_balance_is_an_error_not_zero(self) -> None:
+        """Отсутствие ответа — это «не прочитано», а не пустой кошелёк."""
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            body = json.loads(request.content)
+            if body["method"] == "getBalance":
+                return rpc_response({"context": {"slot": 1}})
+            if body["method"] == "getTokenAccountsByOwner":
+                return rpc_response({"context": {"slot": 1}, "value": []})
+            raise AssertionError(body["method"])
+
+        rows = await self.make_client(handler).balances({OWNER})
+
+        assert rows[0].error and "монета сети" in rows[0].error
+        assert all(item.contract for item in rows[0].balances), "ноль выдан за правду"
+
     async def test_block_hash_is_always_none(self) -> None:
         def handler(request: httpx.Request) -> httpx.Response:  # pragma: no cover
             raise AssertionError("запрос не нужен")

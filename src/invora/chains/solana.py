@@ -413,6 +413,13 @@ class SolanaClient:
             errors: list[str] = []
             try:
                 lamports = await self._call("getBalance", [address])
+                # getBalance отвечает объектом `{context, value}`, а не числом.
+                # Проверка «целое ли это» без разбора объекта означала бы, что
+                # баланс монеты сети ВСЕГДА читается как ноль: настоящий кошелёк
+                # с SOL выглядел бы пустым. Найдено комплексной проверкой —
+                # до неё ноль здесь молча принимался за правду.
+                if isinstance(lamports, dict):
+                    lamports = lamports.get("value")
                 if not isinstance(lamports, int):
                     # Отсутствие ответа нулём считать нельзя: кошелёк без
                     # монеты и сломанный узел выглядели бы одинаково.
