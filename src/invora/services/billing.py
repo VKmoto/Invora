@@ -18,15 +18,18 @@
 from __future__ import annotations
 
 import logging
+import secrets
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from invora.core.assets import get_asset
 from invora.core.tariffs import (
     CURRENCY,
+    DECIMALS,
     FREE_INVOICES_PER_MONTH,
     GRACE_DAYS,
     PRICE_PER_INVOICE_MINOR,
@@ -46,6 +49,21 @@ from invora.db.models import (
 )
 
 logger = logging.getLogger(__name__)
+
+#: Валюта платежей Telegram. Звёзды приходят только в ней.
+STARS_CURRENCY = "XTR"
+
+#: Состояния счёта, по которым ещё можно заплатить.
+#:
+#: Всё остальное (истёк, отменён) показывать как действующий счёт нельзя:
+#: платёж по нему не сопоставится, и начислить пакет будет не по чему.
+_ACTIVE_TOPUP_STATUSES = frozenset(
+    {
+        InvoiceStatus.PENDING,
+        InvoiceStatus.PARTIAL,
+        InvoiceStatus.CONFIRMING,
+    }
+)
 
 #: Telegram ID служебного мерчанта, на чьи кошельки приходят наши деньги.
 #:
@@ -145,10 +163,18 @@ async def invoices_this_month(
 async def _last_movement_at(
     session: AsyncSession, merchant_id: int
 ) -> datetime | None:
-    """Когда баланс менялся в последний раз."""
+    """Когда мерчант последний раз ТРАТИЛ баланс.
+
+    Отсчёт грейса идёт от последнего списания, а не от любого движения.
+    Разница существенная: подарок владельца сервиса или разовое начисление
+    не должны продлевать грейс — иначе он продлевается бесконечно, и сервис
+    работает бесплатно. Списание же означает ровно то, что нужно: «деньги
+    кончились вот тогда».
+    """
     return await session.scalar(
         select(func.max(LedgerEntry.created_at)).where(
-            LedgerEntry.merchant_id == merchant_id
+            LedgerEntry.merchant_id == merchant_id,
+            LedgerEntry.kind == LedgerKind.CHARGE,
         )
     )
 
@@ -184,8 +210,9 @@ async def quota_state(
 
     last_at = await _last_movement_at(session, merchant.id)
     if last_at is None:
-        # Ни одного движения: бесплатные кончились, пополнений не было.
-        # Грейс здесь нечего отсчитывать — он для тех, кто платил и исчерпал.
+        # Ни одного списания: бесплатные кончились, а платных инвойсов
+        # не было вовсе. Грейс здесь нечего отсчитывать — он для тех,
+        # кто платил и исчерпал.
         return replace(
             state, blocked=True, reason="бесплатные инвойсы исчерпаны"
         )
@@ -241,6 +268,9 @@ async def charge_for_invoice(
         kind=LedgerKind.CHARGE,
         amount_minor=-PRICE_PER_INVOICE_MINOR,
         currency=CURRENCY,
+        # Знаковость обязана лежать рядом с суммой: без неё 5000000 читается
+        # как пять миллионов, а не как 5 USDT.
+        decimals=DECIMALS,
         ref_invoice_id=invoice.id,
         description=f"счёт {invoice.public_id}",
     )
@@ -256,19 +286,25 @@ async def grant_package(
     *,
     description: str,
     ref_invoice_id: int | None = None,
+    external_ref: str | None = None,
 ) -> LedgerEntry:
     """Начислить пакет инвойсов на баланс.
 
     Начисление — это движение баланса, а не отдельное поле «сколько инвойсов
     осталось»: инвойсы и деньги не одно и то же, но баланс у них общий, и
     считать его надо в одном месте.
+
+    `external_ref` — ссылка на внешний платёж. По ней стоит уникальный индекс,
+    поэтому повторное начисление ловит база, а не проверка перед вставкой.
     """
     entry = LedgerEntry(
         merchant_id=merchant.id,
         kind=LedgerKind.TOPUP,
         amount_minor=package.price_minor,
         currency=CURRENCY,
+        decimals=DECIMALS,
         ref_invoice_id=ref_invoice_id,
+        external_ref=external_ref,
         description=f"пакет «{package.title}» ({package.invoices} инвойсов): {description}",
     )
     session.add(entry)
@@ -288,42 +324,55 @@ async def grant_by_stars(
     package: Package,
     *,
     charge_id: str,
+    paid_stars: int,
+    currency: str,
 ) -> LedgerEntry:
     """Начислить пакет, оплаченный звёздами Telegram. Ровно один раз.
+
+    ЦЕНА ПРОВЕРЯЕТСЯ ПО ФАКТУ ОПЛАТЫ, а не берётся на веру. `successful_payment`
+    сообщает, сколько звёзд реально уплачено, и `payload` при этом приходит
+    от клиента. Если платежа не сверить с ценой пакета, то любой платёж
+    с подходящим payload — включая платёж на одну звезду — начислит пакет
+    целиком. Проверка стоит две строки и закрывает целый класс таких ошибок.
 
     ЗАЧЕМ БЛОКИРОВКА МЕРЧАНТА. Telegram доставляет `successful_payment`
     повторно, если не получил подтверждения, и два одновременных начисления
     удвоили бы пакет. Блокируем строку мерчанта: вторая попытка дождётся
-    первой и увидит уже созданное движение. Отдельная таблица плановых
-    платежей была бы вернее, но её пришлось бы вводить миграцией, а
-    блокировка даёт то же свойство на уже существующих таблицах.
+    первой и увидит уже созданное движение.
 
-    Ключ в описании начинается с `stars:<номер> ` — с двоеточием и пробелом.
-    Искать надо ВХОЖДЕНИЕ, а не начало строки: `grant_package` дописывает
-    движение своим описанием, и метка оказывается внутри. Двоеточие и пробел
-    делают поиск однозначным: «stars:123 » не встречается в «stars:9123 »
-    и не встречается в «stars:1234 ».
+    ИДЕМПОТЕНТНОСТЬ ДЕРЖИТ БАЗА. Номер платежа записывается во внешнюю ссылку
+    движения, а по ней есть уникальный индекс. Раньше повтор искался по метке
+    внутри описания — это работало, но проверкой, а не ограничением, и метку
+    можно было случайно воспроизвести в другом описании.
     """
+    if currency != STARS_CURRENCY:
+        raise BillingError(f"платёж не в звёздах, а в {currency!r}: начислить нельзя")
+    if paid_stars != package.stars:
+        raise BillingError(
+            f"уплачено {paid_stars} звёзд вместо {package.stars}: "
+            "пакет не начислен, разберитесь с платежом"
+        )
+
     await session.execute(
         select(Merchant.id).where(Merchant.id == merchant.id).with_for_update()
     )
-    marker = f"stars:{charge_id} "
-    existing = await session.scalar(
-        select(LedgerEntry.id).where(
-            LedgerEntry.merchant_id == merchant.id,
-            LedgerEntry.kind == LedgerKind.TOPUP,
-            LedgerEntry.description.like(f"%{marker}%"),
-        )
-    )
-    if existing is not None:
-        raise BillingError("этот платёж уже начислен")
-
-    return await grant_package(
-        session,
-        merchant,
-        package,
-        description=f"{marker}пакет «{package.title}»",
-    )
+    reference = f"stars:{charge_id}"
+    try:
+        # Точка сохранения, а не откат всей транзакции: полный откат сделал бы
+        # негодными уже загруженные объекты (мерчанта, например), и следующее
+        # обращение к ним упало бы вместо понятного отказа. Уникальный индекс
+        # по внешней ссылке ловит и повтор для этого же мерчанта, и попытку
+        # зачесть один платёж дважды разным мерчантам.
+        async with session.begin_nested():
+            return await grant_package(
+                session,
+                merchant,
+                package,
+                description=f"{reference} пакет «{package.title}»",
+                external_ref=reference,
+            )
+    except IntegrityError as exc:
+        raise BillingError("этот платёж уже начислен") from exc
 
 
 # --- Пополнение криптой ------------------------------------------------------
@@ -384,14 +433,38 @@ async def service_wallet(
     return wallet
 
 
-def topup_key(merchant_id: int, package_id: str) -> str:
+def topup_key(merchant_id: int, package_id: str, *, nonce: str = "") -> str:
     """Ключ идемпотентности счёта на пополнение.
 
     В ключе зашито, кто и что покупает: во-первых, повторное нажатие вернёт тот
     же счёт, а не создаст второй; во-вторых, по ключу видно, чей это платёж,
     и не нужна отдельная таблица заказов.
+
+    `nonce` нужен, когда прежний счёт уже непригоден: ключ должен стать другим,
+    иначе `create_invoice` вернёт истёкший счёт вместо нового.
     """
-    return f"topup:{merchant_id}:{package_id}"
+    tail = f":{nonce}" if nonce else ""
+    return f"topup:{merchant_id}:{package_id}{tail}"
+
+
+def price_raw_for(package: Package, asset) -> int:  # noqa: ANN001 — Asset из core.money
+    """Цена пакета в младших единицах указанного актива.
+
+    Цены заданы в USDT с шестью знаками. Если актив платежа имеет другую
+    знаковость (у USDT в BSC их восемнадцать), прямая подстановка ошиблась бы
+    на порядок: 5 USDT превратились бы в 0.000000000005. Пересчёт здесь — смена
+    масштаба одной и той же валюты, а не пересчёт по курсу: пакет продаётся
+    за USDT, и в какой бы сети он ни оплачивался, это тот же USDT.
+    """
+    if asset.decimals == DECIMALS:
+        return package.price_minor
+    if asset.decimals > DECIMALS:
+        return package.price_minor * 10 ** (asset.decimals - DECIMALS)
+    # У актива меньше знаков, чем у цены. Округлять вниз нельзя: тогда
+    # покупатель платил бы меньше объявленного. Округляем вверх — на младшую
+    # единицу, и это видно в счёте.
+    step = 10 ** (DECIMALS - asset.decimals)
+    return -(-package.price_minor // step)
 
 
 async def create_topup_invoice(
@@ -419,26 +492,55 @@ async def create_topup_invoice(
             "владельцу сервиса нужно задать наши адреса приёма"
         )
     asset = get_asset(network, "USDT")
+    # Цена пакета задана в USDT с шестью знаками, а платёж может идти
+    # в активе с другой знаковостью: у USDT в BSC их восемнадцать. Прямая
+    # подстановка цены как «сырых единиц» ошиблась бы в 10^12 — и счёт
+    # выставился бы на копейки. Пока это разные USDT, пересчёт — смена
+    # масштаба, а не курса.
+    amount_raw = price_raw_for(package, asset)
     invoice, _allocation, created = await create_invoice(
         session,
         merchant=await service_merchant(session, settings),
         wallet=wallet,
         asset=asset,
-        amount_base_raw=package.price_minor,
+        amount_base_raw=amount_raw,
         confirmations_required=1,
         ttl_seconds=ttl_seconds,
         tolerance_bps=100,
         idempotency_key=topup_key(merchant.id, package.id),
     )
+    if invoice.status not in _ACTIVE_TOPUP_STATUSES:
+        # Счёт, по которому уже нельзя заплатить (истёк или отменён),
+        # возвращён быть не должен: показать его как действующий значит
+        # предложить покупателю заплатить в никуда — такой платёж не
+        # сопоставится, и пакет начислить будет не по чему.
+        invoice, _allocation, created = await create_invoice(
+            session,
+            merchant=await service_merchant(session, settings),
+            wallet=wallet,
+            asset=asset,
+            amount_base_raw=amount_raw,
+            confirmations_required=1,
+            ttl_seconds=ttl_seconds,
+            tolerance_bps=100,
+            idempotency_key=topup_key(
+                merchant.id, package.id, nonce=secrets.token_hex(4)
+            ),
+        )
     return invoice, created
 
 
 async def package_from_topup_key(key: str | None) -> tuple[int, Package] | None:
-    """Разобрать ключ счёта на пополнение: (кто платит, что покупает)."""
+    """Разобрать ключ счёта на пополнение: (кто платит, что покупает).
+
+    Ключ может нести добавочный хвост (`topup:<мерчант>:<пакет>:<метка>`):
+    он нужен, когда прежний счёт истёк и выставлен новый. Хвост на разбор
+    не влияет — важно только, кто и что покупает.
+    """
     if not key or not key.startswith("topup:"):
         return None
     parts = key.split(":")
-    if len(parts) != 3:
+    if len(parts) < 3:
         return None
     try:
         merchant_id = int(parts[1])
@@ -450,6 +552,85 @@ async def package_from_topup_key(key: str | None) -> tuple[int, Package] | None:
     return merchant_id, package
 
 
+async def grant_paid_topups(
+    session: AsyncSession, *, limit: int = 20
+) -> list[LedgerEntry]:
+    """Начислить пакеты по уже оплаченным счетам на пополнение.
+
+    ЗАЧЕМ ЭТО ЗДЕСЬ. Раньше пакет начислялся только по кнопке «я оплатил —
+    проверить». Мерчант, который перевёл деньги и закрыл бота, оставался
+    с оплаченным счётом и без пакета: деньги на нашем кошельке, пакет
+    не начислен, и узнать об этом неоткуда. Теперь оплаченные счета
+    подбираются сами, а кнопка осталась как быстрый способ проверить.
+
+    Функция идемпотентна: счёт, по которому начисление уже есть, пропускается,
+    поэтому её можно звать в каждом проходе воркера.
+    """
+    rows = (
+        await session.execute(
+            select(Invoice)
+            .where(
+                Invoice.idempotency_key.like("topup:%"),
+                Invoice.status == InvoiceStatus.PAID,
+            )
+            .order_by(Invoice.id)
+            .limit(limit)
+        )
+    ).scalars()
+
+    granted: list[LedgerEntry] = []
+    for invoice in rows:
+        parsed = await package_from_topup_key(invoice.idempotency_key)
+        if parsed is None:
+            continue
+        buyer_id, package = parsed
+        buyer = await session.get(Merchant, buyer_id)
+        if buyer is None:
+            logger.warning(
+                "счёт на пополнение %s ссылается на несуществующего мерчанта %s",
+                invoice.public_id,
+                buyer_id,
+            )
+            continue
+        already = await session.scalar(
+            select(LedgerEntry.id).where(
+                LedgerEntry.merchant_id == buyer_id,
+                LedgerEntry.ref_invoice_id == invoice.id,
+                LedgerEntry.kind == LedgerKind.TOPUP,
+            )
+        )
+        if already is not None:
+            continue
+        expected = price_raw_for(package, _asset_of_invoice(invoice))
+        if invoice.received_raw < expected:
+            # Недоплата: начислять полный пакет нельзя. Это видно в логе,
+            # и разбирается руками — молча выдать пакет за неполную оплату
+            # значило бы подарить его.
+            logger.warning(
+                "счёт на пополнение %s оплачен не полностью: %s из %s, пакет не начислен",
+                invoice.public_id,
+                invoice.received_raw,
+                expected,
+            )
+            continue
+        granted.append(
+            await grant_package(
+                session,
+                buyer,
+                package,
+                description=f"оплата по счёту {invoice.public_id}",
+                ref_invoice_id=invoice.id,
+            )
+        )
+        logger.info(
+            "пакет %s начислен мерчанту %s по счёту %s",
+            package.id,
+            buyer_id,
+            invoice.public_id,
+        )
+    return granted
+
+
 async def confirm_topup(
     session: AsyncSession, merchant: Merchant, package: Package
 ) -> LedgerEntry:
@@ -458,17 +639,30 @@ async def confirm_topup(
     Оплаченный счёт берётся под блокировку строки: две одновременные проверки
     иначе обе увидели бы «движения ещё нет» и начислили пакет дважды. Блокировка
     заставляет вторую дождаться первой и увидеть уже созданное движение.
+
+    СУММА ПРОВЕРЯЕТСЯ, а не берётся из состояния счёта. Достаточно одного
+    активного счёта и допуска на недоплату, чтобы счёт за пакет за 50 USDT
+    закрылся переводом на копейки — и полный пакет был бы начислен. Поэтому
+    начисляем только тогда, когда получено не меньше цены пакета.
     """
     invoice = await session.scalar(
         select(Invoice)
         .where(
-            Invoice.idempotency_key == topup_key(merchant.id, package.id),
+            Invoice.idempotency_key.like(topup_key(merchant.id, package.id) + "%"),
             Invoice.status == InvoiceStatus.PAID,
         )
+        .order_by(Invoice.id.desc())
         .with_for_update()
     )
     if invoice is None:
         raise BillingError("оплата ещё не подтверждена")
+
+    expected = price_raw_for(package, _asset_of_invoice(invoice))
+    if invoice.received_raw < expected:
+        raise BillingError(
+            f"получено {invoice.received_raw} вместо {expected}: "
+            "пакет не начислен, нужно разобрать платёж"
+        )
 
     already = await session.scalar(
         select(LedgerEntry.id).where(
@@ -487,3 +681,8 @@ async def confirm_topup(
         description=f"оплата по счёту {invoice.public_id}",
         ref_invoice_id=invoice.id,
     )
+
+
+def _asset_of_invoice(invoice: Invoice):  # noqa: ANN202 — Asset из core.money
+    """Актив счёта по его же полям: сеть и символ."""
+    return get_asset(invoice.network, invoice.asset)

@@ -40,7 +40,8 @@ from invora.db.models import (
     WebhookDelivery,
     utcnow,
 )
-from invora.core.tariffs import CURRENCY
+from invora.core.tariffs import CURRENCY, DECIMALS
+from invora.services.billing import SERVICE_TELEGRAM_ID
 from invora.services.matching import bind_unmatched_transfer
 from invora.services.webhooks import requeue_delivery
 
@@ -347,7 +348,12 @@ async def recent_actions(session: AsyncSession, *, limit: int = 10) -> list[Audi
 
 
 async def merchant_count(session: AsyncSession) -> int:
-    return await session.scalar(select(_count(Merchant.id))) or 0
+    return (
+        await session.scalar(
+            select(_count(Merchant.id)).where(Merchant.telegram_id != SERVICE_TELEGRAM_ID)
+        )
+        or 0
+    )
 
 
 async def merchant_page(
@@ -358,12 +364,18 @@ async def merchant_page(
     Числа собираются отдельными запросами на страницу, а не по одному
     на мерчанта: иначе список из восьми строк сделал бы два десятка запросов,
     и на удалённой базе это заметно.
+
+    Служебный мерчант — тот, на чьи кошельки приходят НАШИ деньги за пакеты, —
+    в список не попадает. Он не клиент, и показывать его как клиента значило бы
+    считать собственные доходы оборотом мерчантов.
     """
     offset = max(0, page) * per_page
     merchants = list(
         (
             await session.execute(
-                select(Merchant).order_by(Merchant.created_at.desc(), Merchant.id.desc())
+                select(Merchant)
+                .where(Merchant.telegram_id != SERVICE_TELEGRAM_ID)
+                .order_by(Merchant.created_at.desc(), Merchant.id.desc())
                 .offset(offset)
                 .limit(per_page)
             )
@@ -541,6 +553,7 @@ async def credit_package(
         kind=LedgerKind.TOPUP,
         amount_minor=amount_minor,
         currency=CURRENCY,
+        decimals=DECIMALS,
         description=description,
     )
     session.add(entry)

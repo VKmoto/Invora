@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 from invora.core.money import format_raw
+from invora.core.tariffs import CURRENCY, DECIMALS
 from invora.bot.texts import esc, short_hash
 from invora.services.admin import (
     InvoiceRow,
@@ -176,15 +177,23 @@ def merchant_card_text(card: MerchantCard) -> str:
         "",
         f"🧾 Инвойсов: {card.invoices_total}, оплачено: {card.invoices_paid}",
         f"⚠️ Несопоставленных: {card.unmatched_open}",
-        f"💳 Баланс: {card.balance_minor}",
+        # Баланс показывается в человеческих единицах и с монетой. Голое число
+        # младших единиц оператор читает как «пять миллионов» и однажды
+        # начислит не ту сумму — в миллион раз больше нужной.
+        "💳 Баланс: "
+        f"<b>{format_raw(card.balance_minor, DECIMALS)} {esc(CURRENCY)}</b>",
     ]
     if card.ledger:
         lines.append("")
         lines.append("💳 <b>Движения баланса</b>")
         for entry in card.ledger[:3]:
             kind = getattr(entry.kind, "value", str(entry.kind))
+            decimals = getattr(entry, "decimals", None) or DECIMALS
+            sign = "+" if entry.amount_minor >= 0 else "−"
             lines.append(
-                f"   • {esc(kind)} {entry.amount_minor} — {format_moment(entry.created_at)}"
+                f"   • {esc(kind)} {sign}"
+                f"{format_raw(abs(entry.amount_minor), decimals)} "
+                f"{esc(entry.currency)} — {format_moment(entry.created_at)}"
             )
     if card.last_actions:
         lines.append("")

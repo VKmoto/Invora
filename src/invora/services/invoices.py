@@ -189,6 +189,27 @@ async def create_invoice(
                 session.add(invoice)
                 await session.flush()
         except IntegrityError as exc:
+            # Конфликт мог быть не «сумма занята», а «такой ключ уже есть»:
+            # два одновременных нажатия с одним Idempotency-Key. Перед
+            # повтором смотрим, не появился ли инвойс с нашим ключом, — иначе
+            # мерчант получил бы совет искать свободную сумму там, где нужно
+            # просто взять уже созданный счёт.
+            if idempotency_key:
+                twin = await find_by_idempotency_key(
+                    session, merchant.id, idempotency_key
+                )
+                if twin is not None:
+                    return (
+                        twin,
+                        Allocation(
+                            address=wallet.address,
+                            amount_raw=twin.amount_raw,
+                            amount_base_raw=twin.amount_base_raw,
+                            tail=twin.tail,
+                            mode=wallet.mode,
+                        ),
+                        False,
+                    )
             last_error = exc
             continue
         await session.flush()

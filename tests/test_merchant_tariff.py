@@ -302,6 +302,7 @@ class TestCryptoTopUp:
         settings.company_wallets = f"tron:{COMPANY_ADDRESS}"
         invoice, _ = await billing.create_topup_invoice(session, settings, merchant, START)
         invoice.status = InvoiceStatus.PAID
+        invoice.received_raw = invoice.amount_raw
         await session.flush()
 
         await billing.confirm_topup(session, merchant, START)
@@ -318,36 +319,120 @@ class TestCryptoTopUp:
         with pytest.raises(billing.BillingError, match="не настроена"):
             await billing.create_topup_invoice(session, settings, merchant, START)
 
+    async def test_underpaid_topup_does_not_grant(self, session, merchant, settings) -> None:
+        """Счёт за пакет, закрытый копеечным переводом, пакета не даёт.
+
+        Достаточно одного активного счёта и допуска на недоплату, чтобы счёт
+        за 5 USDT закрылся переводом на копейки. Начислить по такому счёту
+        полный пакет значило бы подарить его.
+        """
+        settings.company_wallets = f"tron:{COMPANY_ADDRESS}"
+        invoice, _ = await billing.create_topup_invoice(session, settings, merchant, START)
+        invoice.status = InvoiceStatus.PAID
+        invoice.received_raw = 1_000  # копейки против цены пакета
+        await session.flush()
+
+        with pytest.raises(billing.BillingError, match="вместо"):
+            await billing.confirm_topup(session, merchant, START)
+
+        assert await billing.balance_minor(session, merchant.id) == 0
+
+    async def test_expired_topup_invoice_is_replaced(self, session, merchant, settings) -> None:
+        """Истёкший счёт нельзя показывать как действующий.
+
+        Платёж по истёкшему счёту не сопоставится вовсе: такой счёт не входит
+        в список активных, и деньги уйдут в несопоставленные. Поэтому на новое
+        нажатие выставляется НОВЫЙ счёт.
+        """
+        settings.company_wallets = f"tron:{COMPANY_ADDRESS}"
+        first, _ = await billing.create_topup_invoice(session, settings, merchant, START)
+        first.status = InvoiceStatus.EXPIRED
+        await session.flush()
+
+        second, created = await billing.create_topup_invoice(
+            session, settings, merchant, START
+        )
+
+        assert second.id != first.id, "вернулся истёкший счёт"
+        assert created
+        assert second.status is InvoiceStatus.PENDING
+
+    async def test_paid_topup_is_granted_without_the_button(
+        self, session, merchant, settings
+    ) -> None:
+        """Мерчант может закрыть бота — пакет обязан начислиться сам."""
+        settings.company_wallets = f"tron:{COMPANY_ADDRESS}"
+        invoice, _ = await billing.create_topup_invoice(session, settings, merchant, START)
+        invoice.status = InvoiceStatus.PAID
+        invoice.received_raw = invoice.amount_raw
+        await session.flush()
+
+        granted = await billing.grant_paid_topups(session)
+        await session.flush()
+
+        assert len(granted) == 1
+        assert await billing.balance_minor(session, merchant.id) == START.price_minor
+        # Повторный проход воркера ничего не добавляет.
+        assert await billing.grant_paid_topups(session) == []
+
 
 class TestStarsTopUp:
     async def test_stars_payment_grants_the_package(self, session, merchant) -> None:
-        await billing.grant_by_stars(session, merchant, START, charge_id="111")
+        await billing.grant_by_stars(session, merchant, START, charge_id="111", paid_stars=START.stars, currency="XTR")
         await session.flush()
 
         assert await billing.balance_minor(session, merchant.id) == START.price_minor
 
     async def test_repeated_delivery_does_not_grant_twice(self, session, merchant) -> None:
         """Telegram доставляет платёж повторно — пакет обязан начислиться раз."""
-        await billing.grant_by_stars(session, merchant, START, charge_id="111")
+        await billing.grant_by_stars(session, merchant, START, charge_id="111", paid_stars=START.stars, currency="XTR")
         await session.flush()
 
         with pytest.raises(billing.BillingError, match="уже начислен"):
-            await billing.grant_by_stars(session, merchant, START, charge_id="111")
+            await billing.grant_by_stars(session, merchant, START, charge_id="111", paid_stars=START.stars, currency="XTR")
 
         assert await billing.balance_minor(session, merchant.id) == START.price_minor
 
     async def test_similar_charge_ids_are_not_confused(self, session, merchant) -> None:
         """Платёж 123 и платёж 9123 — разные платежи.
 
-        Поиск по вхождению подстроки счёл бы второй повторным и отказал бы
-        в законной покупке.
+        Внешняя ссылка сравнивается целиком, поэтому второй платёж не может
+        быть сочтён повтором первого.
         """
-        await billing.grant_by_stars(session, merchant, START, charge_id="123")
+        await billing.grant_by_stars(session, merchant, START, charge_id="123", paid_stars=START.stars, currency="XTR")
         await session.flush()
-        await billing.grant_by_stars(session, merchant, START, charge_id="9123")
+        await billing.grant_by_stars(
+            session, merchant, START, charge_id="9123", paid_stars=START.stars, currency="XTR"
+        )
         await session.flush()
 
         assert await billing.balance_minor(session, merchant.id) == 2 * START.price_minor
+
+    async def test_underpaid_stars_are_refused(self, session, merchant) -> None:
+        """Одна звезда вместо двухсот пятидесяти — это не покупка пакета.
+
+        `payload` приходит от клиента, а сумму сообщает Telegram. Без сверки
+        платёж на одну звезду начислил бы пакет целиком.
+        """
+        with pytest.raises(billing.BillingError, match="вместо"):
+            await billing.grant_by_stars(
+                session, merchant, START, charge_id="777", paid_stars=1, currency="XTR"
+            )
+
+        assert await billing.balance_minor(session, merchant.id) == 0
+
+    async def test_not_stars_currency_is_refused(self, session, merchant) -> None:
+        with pytest.raises(billing.BillingError, match="не в звёздах"):
+            await billing.grant_by_stars(
+                session,
+                merchant,
+                START,
+                charge_id="778",
+                paid_stars=START.stars,
+                currency="USD",
+            )
+
+        assert await billing.balance_minor(session, merchant.id) == 0
 
 
 class TestTariffScreen:
@@ -440,6 +525,7 @@ class TestTariffScreen:
         settings.company_wallets = f"tron:{COMPANY_ADDRESS}"
         invoice, _ = await billing.create_topup_invoice(session, settings, merchant, START)
         invoice.status = InvoiceStatus.PAID
+        invoice.received_raw = invoice.amount_raw
         await session.flush()
         callback = FakeCallbackQuery(data="tariff:check:start", message=FakeMessage())
 
@@ -475,6 +561,8 @@ class TestStarsFlow:
         message.successful_payment = SimpleNamespace(
             invoice_payload=f"pkg:{START.id}:{merchant.id}",
             telegram_payment_charge_id="555",
+            total_amount=START.stars,
+            currency="XTR",
         )
 
         await handler.stars_paid(message, session, merchant)
@@ -491,6 +579,8 @@ class TestStarsFlow:
         message.successful_payment = SimpleNamespace(
             invoice_payload=f"pkg:{START.id}:{other.id}",
             telegram_payment_charge_id="556",
+            total_amount=START.stars,
+            currency="XTR",
         )
 
         await handler.stars_paid(message, session, merchant)
@@ -503,6 +593,8 @@ class TestStarsFlow:
         message.successful_payment = SimpleNamespace(
             invoice_payload=f"pkg:{START.id}:{merchant.id}",
             telegram_payment_charge_id="557",
+            total_amount=START.stars,
+            currency="XTR",
         )
 
         await handler.stars_paid(message, session, merchant)

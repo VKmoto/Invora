@@ -28,6 +28,7 @@ from invora.db.models import (
     TransactionStatus,
     Wallet,
 )
+from invora.services.billing import grant_paid_topups
 from invora.services.matching import promote_confirmed, revert_transaction
 from invora.services.webhooks import notify_payment_confirmed, notify_payment_reverted
 
@@ -43,6 +44,8 @@ class ConfirmResult:
     transactions_reorged: int = 0
     notifications_queued: int = 0
     hashes_checked: int = 0
+    #: Сколько пакетов начислено по оплаченным счетам на пополнение.
+    packages_granted: int = 0
 
 
 class Confirmer:
@@ -194,5 +197,10 @@ class Confirmer:
             result.latest_block = await self._client.latest_block()
             await self._advance_confirmations(session, result.latest_block, result)
             await self._detect_reorgs(session, result)
+            # Начисление пакетов по оплаченным счетам на пополнение. Делается
+            # здесь, а не по кнопке в боте: мерчант может перевести деньги
+            # и закрыть бота, и тогда его платёж остался бы на нашем кошельке
+            # без пакета — а узнать об этом было бы неоткуда.
+            result.packages_granted = len(await grant_paid_topups(session))
             await session.commit()
             return result

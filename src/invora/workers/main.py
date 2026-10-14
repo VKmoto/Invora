@@ -38,11 +38,20 @@ logger = logging.getLogger(__name__)
 Action = Callable[[], Awaitable[object]]
 
 
+#: Пауза между проходами, пока воркер догоняет вершину цепи.
+#:
+#: Не ноль: без паузы воркер молотит провайдера запросами и хуже слышит
+#: остановку. Секунды достаточно, чтобы не устраивать штурм и при этом
+#: не терять время на ровном месте.
+CATCH_UP_PAUSE_SECONDS = 1.0
+
+
 async def run_loop(name: str, interval: float, action: Action, stop: asyncio.Event) -> None:
     """Цикл одного воркера с фиксированным интервалом между проходами."""
     logger.info("воркер %s запущен, интервал %.0f с", name, interval)
     while not stop.is_set():
         started = time.monotonic()
+        result: object | None = None
         try:
             result = await action()
             # На INFO это был бы спам каждые 15 секунд; значимые события
@@ -53,6 +62,13 @@ async def run_loop(name: str, interval: float, action: Action, stop: asyncio.Eve
         except Exception:
             logger.exception("воркер %s упал на проходе", name)
         delay = max(0.0, interval - (time.monotonic() - started))
+        # Догон. Фиксированная пауза рассчитана на ровную работу: когда воркер
+        # не отстаёт, она безвредна. Но пока разрыв с вершиной большой, пауза
+        # только удлиняет отставание — а платёж, лежащий в непрочитанных
+        # блоках, не найден. Признак берётся у результата: цикл обслуживает
+        # разные воркеры, и об отставании знает только тот, кто читает цепь.
+        if getattr(result, "catch_up", False):
+            delay = min(delay, CATCH_UP_PAUSE_SECONDS)
         try:
             await asyncio.wait_for(stop.wait(), timeout=delay)
         except asyncio.TimeoutError:
@@ -174,6 +190,7 @@ def build_plan(settings: Settings, session_factory) -> list[tuple[str, float, Ac
             start_lag=safe_lag,
             max_blocks_per_pass=max_blocks,
             lag_warn_blocks=settings.matcher_lag_warn_blocks,
+            catch_up_blocks=settings.matcher_catch_up_blocks,
         )
         confirmer = Confirmer(
             session_factory=session_factory,

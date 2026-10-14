@@ -217,11 +217,39 @@ async def stars_paid(
 
     try:
         await billing.grant_by_stars(
-            session, merchant, package, charge_id=payment.telegram_payment_charge_id
+            session,
+            merchant,
+            package,
+            charge_id=payment.telegram_payment_charge_id,
+            # Цена проверяется по факту оплаты, а не по payload: payload
+            # приходит от клиента, а total_amount — от Telegram.
+            paid_stars=payment.total_amount,
+            currency=payment.currency,
         )
     except BillingError as exc:
-        # Повторная доставка того же платежа: начисление уже сделано.
-        logger.info("платёж звёздами %s: %s", payment.telegram_payment_charge_id, exc)
+        # Повторная доставка того же платежа — обычное дело, и молчать о ней
+        # можно. Всё остальное молчать не должно: если платёж не совпал
+        # по сумме или уже зачтён другому мерчанту, человек обязан это узнать —
+        # иначе он заплатил и не получил ничего, а следов не осталось.
+        if "уже начислен" in str(exc):
+            logger.info(
+                "платёж звёздами %s: %s", payment.telegram_payment_charge_id, exc
+            )
+        else:
+            logger.warning(
+                "платёж звёздами %s не зачтён (мерчант %s): %s",
+                payment.telegram_payment_charge_id,
+                merchant.id,
+                exc,
+            )
+            await ui.say(
+                message,
+                "⚠️ <b>Платёж не зачтён</b>\n\n"
+                f"{texts.esc(str(exc))}\n\n"
+                "Напишите владельцу сервиса: платёж опознаётся по номеру "
+                f"<code>{texts.esc(payment.telegram_payment_charge_id)}</code>.",
+                reply_markup=keyboards.back_to_menu(),
+            )
         await session.commit()
         return
     balance = await billing.balance_minor(session, merchant.id)

@@ -53,10 +53,23 @@ class ScanResult:
     stopped_early: bool = False
     cursor: int = 0
     error: str | None = None
+    #: Сколько блоков осталось до вершины после этого прохода.
+    #:
+    #: Нужно, чтобы решить, спать ли перед следующим: пока разрыв большой,
+    #: пауза только удлиняет отставание.
+    lag_remaining: int = 0
 
     @property
     def did_work(self) -> bool:
         return self.scanned_blocks > 0
+
+    @property
+    def catching_up(self) -> bool:
+        """Проход шёл в режиме догона."""
+        return self.catch_up
+
+    #: Признак того, что батч был увеличен ради догона.
+    catch_up: bool = False
 
 
 async def load_bindings(session: AsyncSession, network: str) -> dict[str, WalletBinding]:
@@ -97,6 +110,7 @@ class ChainMatcher:
         start_lag: int = 1,
         max_blocks_per_pass: int = 50,
         lag_warn_blocks: int = 200,
+        catch_up_blocks: int = 500,
     ) -> None:
         self._session_factory = session_factory
         self._client = client
@@ -106,6 +120,10 @@ class ChainMatcher:
         self._start_lag = start_lag
         self._max_blocks_per_pass = max_blocks_per_pass
         self._lag_warn_blocks = max(1, lag_warn_blocks)
+        #: Потолок чтения при догоне. Больше обычного батча, потому что
+        #: пауза между проходами фиксированная: пока разрыв большой, выгоднее
+        #: прочитать больше за один проход, чем много раз простаивать.
+        self._catch_up_blocks = max(max_blocks_per_pass, catch_up_blocks)
 
     async def scan_once(self) -> ScanResult:
         """Один проход: прочитать цепь и записать найденное.
@@ -144,15 +162,23 @@ class ChainMatcher:
                 session, self._network, latest, start_lag=self._start_lag
             )
             cursor_block = cursor.last_scanned_block
+            lag_now = latest - cursor_block
+            # Догон: пока разрыв больше порога предупреждения, читаем
+            # увеличенным батчем. Порог выбран не случайно — это тот же
+            # момент, когда о разрыве стоит кричать; значит, и ускорять
+            # чтение надо ровно с него.
+            catch_up = lag_now > self._lag_warn_blocks
+            batch = self._catch_up_blocks if catch_up else self._max_blocks_per_pass
             from_block, to_block = next_range(
                 cursor_block,
                 latest,
                 safe_lag=self._safe_lag,
-                max_blocks=self._max_blocks_per_pass,
+                max_blocks=batch,
             )
             await session.commit()
 
         result.from_block = from_block
+        result.catch_up = catch_up
         result.cursor = cursor_block
 
         # Отставание от вершины. Молчать об этом нельзя: если чтение цепи
@@ -254,4 +280,8 @@ class ChainMatcher:
                 outcome.error,
                 result.cursor,
             )
+        # Сколько осталось до вершины: по этому числу воркер решает, спать ли
+        # перед следующим проходом. Пока разрыв большой, пауза только удлиняет
+        # отставание — а платёж, лежащий в непрочитанных блоках, не найден.
+        result.lag_remaining = max(0, latest - result.cursor)
         return result

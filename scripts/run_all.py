@@ -45,14 +45,21 @@ def build_roles(
     python: str | None = None,
     project_root: Path | None = None,
     include_bot: bool = True,
+    only: set[str] | None = None,
 ) -> list[Role]:
     """Собрать команды ролей.
 
     Бот включается, только если задан его токен: без токена он упадёт на
     старте и супервизор будет перезапускать его бесконечно.
+
+    `only` оставляет перечисленные роли. Зачем это нужно: роли масштабируются
+    по-разному. Читателей цепи может понадобиться несколько, а HTTP-сервер —
+    один, и наоборот; при разборе инцидента бывает нужно поднять только API,
+    чтобы он не трогал цепь. Без такой возможности единственным способом
+    остаётся правка кода перед запуском.
     """
     interpreter = python or sys.executable
-    return [
+    roles = [
         Role(
             name="api",
             argv=[
@@ -74,6 +81,18 @@ def build_roles(
             else []
         ),
     ]
+    if not only:
+        return roles
+    known = {role.name for role in roles}
+    unknown = only - known - {"bot"}
+    if unknown:
+        # Опечатка в списке ролей не должна молча оставить приложение без
+        # воркеров: снаружи это выглядит как «сервис жив, а платежи не идут».
+        raise ValueError(f"неизвестные роли: {', '.join(sorted(unknown))}")
+    selected = [role for role in roles if role.name in only]
+    if not selected:
+        raise ValueError("список ролей пуст: запускать нечего")
+    return selected
 
 
 @dataclass
@@ -215,7 +234,18 @@ def main() -> int:
         f"{python_path}{os.pathsep}{existing}" if existing else python_path
     )
 
-    roles = build_roles(port=port, include_bot=include_bot)
+    only = {
+        part.strip().lower()
+        for part in os.environ.get("INVORA_ROLES", "").split(",")
+        if part.strip()
+    }
+    try:
+        roles = build_roles(port=port, include_bot=include_bot, only=only or None)
+    except ValueError as exc:
+        # Раньше супервизора: иначе опечатка выглядела бы как бесконечный
+        # перезапуск ролей, которых нет.
+        logger.error("роли заданы неверно: %s", exc)
+        return 1
     supervisor = Supervisor(roles=roles, env=env)
     _install_signal_handlers(supervisor)
     logger.info("роли: %s", ", ".join(role.name for role in roles))

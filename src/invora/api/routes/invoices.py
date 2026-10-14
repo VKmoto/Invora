@@ -13,6 +13,7 @@ from invora.attribution.base import AttributionError
 from invora.core.assets import UnknownAsset, get_asset, is_verified
 from invora.core.money import MoneyError, to_raw
 from invora.db.models import Invoice, Merchant, Wallet
+from invora.services.billing import BillingError
 from invora.services.invoices import create_invoice
 
 router = APIRouter(prefix="/v1/invoices", tags=["invoices"])
@@ -150,6 +151,15 @@ async def create_invoice_endpoint(
             ),
             idempotency_key=idempotency_key,
         )
+    except BillingError as exc:
+        # Тарифный отказ — это НЕ поломка сервера, и отдавать 500 нельзя:
+        # интеграция мерчанта увидит пятисотку, будет искать ошибку у себя
+        # и никогда не узнает, что нужно просто пополнить баланс.
+        # 402 «требуется оплата» — самый честный код для этого случая.
+        raise HTTPException(
+            status_code=status.HTTP_402_PAYMENT_REQUIRED,
+            detail={"code": "quota_exhausted", "message": str(exc)},
+        ) from exc
     except AttributionError as exc:
         # Ёмкость уникальных сумм исчерпана — это временная нехватка ресурса,
         # а не ошибка клиента.

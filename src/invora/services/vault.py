@@ -149,13 +149,13 @@ async def remember_address(
     )
     session.add(entry)
     try:
-        await session.flush()
+        # Точка сохранения, а не откат всей транзакции: полный откат сделал бы
+        # негодными уже загруженные объекты вызывающего, и следующее обращение
+        # к ним упало бы вместо понятного «адрес уже добавлен».
+        async with session.begin_nested():
+            await session.flush()
     except IntegrityError as exc:
-        # Гонка двух нажатий: строку успел вставить кто-то другой. Откат
-        # обязателен — после неудачной вставки транзакция непригодна,
-        # и без отката следующая фиксация упала бы с «transaction is rolled
-        # back» вместо понятного «адрес уже добавлен».
-        await session.rollback()
+        # Гонка двух нажатий: строку успел вставить кто-то другой.
         raise AdminError("адрес уже добавлен") from exc
     await record_action(
         session,
@@ -373,13 +373,13 @@ async def credit_transfer(
     )
     session.add(entry)
     try:
-        await session.flush()
+        # Точка сохранения: полный откат сделал бы негодными уже загруженные
+        # объекты вызывающего, и следующее обращение к ним упало бы вместо
+        # понятного «перевод уже зачислен».
+        async with session.begin_nested():
+            await session.flush()
     except IntegrityError as exc:
-        # Гонка: строку успел вставить кто-то другой. Откат обязателен:
-        # после неудачной вставки транзакция непригодна, и без отката
-        # следующая же фиксация упала бы с «transaction is rolled back»
-        # вместо понятного «уже зачислено».
-        await session.rollback()
+        # Гонка: строку успел вставить кто-то другой.
         raise AdminError("этот перевод уже зачислен") from exc
     await record_action(
         session,
