@@ -47,6 +47,67 @@ class TestBuildPlan:
         # Сеть без RPC просто не создаётся: остаётся только уборщик.
         assert names == ["reaper"]
 
+    def test_ton_is_off_until_its_api_url_is_set(self) -> None:
+        """TON не должен включаться сам собой.
+
+        Иначе кошелёк TON был бы доступен в интерфейсе, а читать его было бы
+        нечем: платежи приходили бы, и сервис молчал бы. Это ровно тот случай,
+        от которого мы уходили, держа актив неверифицированным.
+        """
+        settings = Settings(secret_key="")
+        names = [name for name, _, _ in build_plan(settings, session_factory=None)]
+        assert "matcher:ton" not in names
+
+    def test_ton_adds_its_own_workers(self) -> None:
+        settings = Settings(secret_key="", ton_api_url="https://ton.test/api/v3")
+        names = [name for name, _, _ in build_plan(settings, session_factory=None)]
+        assert "matcher:ton" in names
+        assert "confirmer:ton" in names
+        assert "matcher:tron" in names
+
+    def test_ton_is_skipped_without_a_verified_asset(self) -> None:
+        """Сеть без верифицированного актива включать нельзя.
+
+        Иначе адрес TON принимался бы, а платежей по нему не существовало бы:
+        искать нечего, потому что неизвестно, какой токен считать оплатой.
+        """
+        import invora.workers.main as workers_main
+
+        settings = Settings(secret_key="", ton_api_url="https://ton.test/api/v3")
+        original = workers_main.assets_for_network
+
+        def empty(network: str):
+            return [] if network == "ton" else original(network)
+
+        workers_main.assets_for_network = empty  # type: ignore[assignment]
+        try:
+            names = [name for name, _, _ in build_plan(settings, session_factory=None)]
+        finally:
+            workers_main.assets_for_network = original  # type: ignore[assignment]
+        assert "matcher:ton" not in names
+
+    def test_scan_units_differ_per_network(self) -> None:
+        """У TON единица измерения — секунды, у Tron и EVM — блоки.
+
+        Перепутать их легко, а последствие тяжёлое: «отступ 30» для Tron
+        означает 30 блоков, а для TON — 30 секунд. Если подставить блочные
+        значения в TON, курсор уедет на годы вперёд и платежи не найдутся.
+        """
+        from invora.workers.main import _scan_params
+
+        settings = Settings(
+            secret_key="",
+            tron_safe_lag=1,
+            ton_safe_lag=30,
+            evm_safe_lag=2,
+            tron_max_blocks_per_pass=50,
+            ton_max_seconds_per_pass=3_600,
+            evm_max_blocks_per_pass=2_000,
+        )
+        assert _scan_params(settings, "tron") == (1, 50)
+        assert _scan_params(settings, "ton") == (30, 3_600)
+        assert _scan_params(settings, "bsc") == (2, 2_000)
+
 
 class TestRunLoop:
     async def test_error_does_not_stop_the_loop(self) -> None:

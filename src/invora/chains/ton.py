@@ -37,6 +37,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import binascii
 import re
@@ -240,6 +241,9 @@ class TonClient:
         transport: httpx.AsyncBaseTransport | None = None,
         page_size: int = 100,
         max_pages: int = 20,
+        overlap_seconds: int = 900,
+        attempts: int = 3,
+        retry_pause: float = 1.0,
     ) -> None:
         if not base_url:
             raise ChainError("не задан адрес TON API")
@@ -252,6 +256,9 @@ class TonClient:
         self._transport = transport
         self._page_size = max(1, min(page_size, 1000))
         self._max_pages = max(1, max_pages)
+        self._overlap = max(0, overlap_seconds)
+        self._attempts = max(1, attempts)
+        self._retry_pause = max(0.0, retry_pause)
 
     def normalize_address(self, address: str) -> str:
         return normalize_address(address)
@@ -263,21 +270,54 @@ class TonClient:
         return headers
 
     async def _get(self, path: str, params: dict | None = None) -> object:
-        try:
-            async with httpx.AsyncClient(
-                timeout=self._timeout, transport=self._transport
-            ) as client:
-                response = await client.get(
-                    self._base_url + path, params=params, headers=self._headers()
-                )
-                response.raise_for_status()
-            body = response.json()
-        except (httpx.HTTPError, ValueError) as exc:
-            raise ChainError(f"TON API недоступен: {exc}") from exc
+        """GET к TON API с повтором на временных сбоях.
 
-        if isinstance(body, dict) and body.get("error"):
-            raise ChainError(f"TON API вернул ошибку: {str(body)[:200]}")
-        return body
+        Повтор здесь не украшение. TON Center отвечает неравномерно: в замерах
+        обычное время ответа 3.4-3.9 с, но под нагрузкой запрос повисает и
+        обрывается по таймауту. Без повтора один такой обрыв срывает весь
+        проход, и платежи в нём не находятся — при том, что данные целы
+        и следующий проход их увидит. Курсор при этом не двигается, так что
+        потери нет, но время теряется, а платёж ждёт лишний круг.
+
+        Повторяются только транспортные сбои и ответы 5xx. Ошибка вида
+        «неверный параметр» повторяться не должна: она не пройдёт и со второго
+        раза, а время займёт.
+        """
+        last: Exception | None = None
+        for attempt in range(self._attempts):
+            try:
+                async with httpx.AsyncClient(
+                    timeout=self._timeout, transport=self._transport
+                ) as client:
+                    response = await client.get(
+                        self._base_url + path, params=params, headers=self._headers()
+                    )
+                if response.status_code >= 500:
+                    last = ChainError(f"TON API ответил {response.status_code}")
+                    if attempt + 1 < self._attempts:
+                        await asyncio.sleep(self._retry_pause)
+                        continue
+                    raise last
+                response.raise_for_status()
+                body = response.json()
+            except (httpx.HTTPError, ValueError) as exc:
+                # У сетевых исключений httpx текст бывает пустым (например,
+                # у ReadTimeout), и тогда сообщение «TON API недоступен: »
+                # не говорит ничего. Поэтому подставляется имя класса:
+                # разбирать инцидент по пустой строке невозможно.
+                last = ChainError(
+                    f"TON API недоступен: {str(exc) or type(exc).__name__}"
+                )
+                if attempt + 1 < self._attempts:
+                    await asyncio.sleep(self._retry_pause)
+                    continue
+                raise last from exc
+
+            if isinstance(body, dict) and body.get("error"):
+                raise ChainError(f"TON API вернул ошибку: {str(body)[:200]}")
+            return body
+
+        raise last or ChainError("TON API недоступен")
 
     async def latest_block(self) -> int:
         """Время последнего мастерчейн-блока (unix, секунды)."""
@@ -310,10 +350,16 @@ class TonClient:
         Границы включительные: перевод ровно на границе попадёт в оба прохода,
         и это безопаснее пропуска. Повтор отсекает идемпотентность по
         `(tx_hash, log_index)`.
+
+        Окно начинается **позади** курсора (см. `overlap_seconds`). Причина
+        та же, что у Tron: индекс переводов наполняется с задержкой, и перевод,
+        появившийся в нём после того, как курсор прошёл его время, иначе
+        не нашёлся бы никогда. Повторная обработка безопасна.
         """
         if not addresses or to_block < from_block:
             return RangeResult(last_block=from_block - 1, complete=True)
 
+        window_start = max(0, from_block - self._overlap)
         normalized = sorted({normalize_address(item) for item in addresses})
         events: list[TransferEvent] = []
         seen: set[tuple[str, int]] = set()
@@ -322,7 +368,7 @@ class TonClient:
 
         for address in normalized:
             try:
-                found = await self._transfers_for(address, from_block, to_block)
+                found = await self._transfers_for(address, window_start, to_block)
             except ChainError as exc:
                 complete = False
                 error = str(exc)

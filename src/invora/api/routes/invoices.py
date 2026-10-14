@@ -113,7 +113,15 @@ async def create_invoice_endpoint(
     confirmations = (
         settings.tron_confirmations
         if asset.network == "tron"
-        else TRON_DEFAULT_CONFIRMATIONS
+        else (
+            # У TON единица измерения — СЕКУНДЫ, а не блоки: «высота» там
+            # это время мастерчейн-блока. Подставлять сюда число блоков Tron
+            # значило бы требовать подтверждения длиной 19 секунд, не сказав
+            # об этом нигде.
+            settings.ton_confirmations_seconds
+            if asset.network == "ton"
+            else TRON_DEFAULT_CONFIRMATIONS
+        )
     )
 
     try:

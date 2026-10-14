@@ -152,7 +152,9 @@ class TestBindings:
         assert USDT_CONTRACT in bindings
         assert bindings[USDT_CONTRACT].contract == USDT_CONTRACT
 
-    async def test_unverified_asset_wallet_is_skipped(self, session_factory) -> None:
+    async def test_unverified_asset_wallet_is_skipped(
+        self, session_factory, unverified_asset
+    ) -> None:
         """Кошелёк с непроверенным контрактом не должен принимать платежи."""
         async with session_factory() as session:
             merchant = Merchant(telegram_id=900_002, title="TON")
@@ -161,15 +163,15 @@ class TestBindings:
             session.add(
                 Wallet(
                     merchant_id=merchant.id,
-                    network="ton",
-                    asset="USDT",  # в реестре есть, но контракт не подтверждён
+                    network=unverified_asset.network,
+                    asset=unverified_asset.symbol,  # в реестре есть, но не подтверждён
                     address="EQCxE6mUtQJKFnGfaROTKOt1lZbDiiX1kCixRv7Nw2Id_sDs",
                     address_norm="EQCxE6mUtQJKFnGfaROTKOt1lZbDiiX1kCixRv7Nw2Id_sDs",
                 )
             )
             await session.commit()
         async with session_factory() as session:
-            assert await load_bindings(session, "ton") == {}
+            assert await load_bindings(session, unverified_asset.network) == {}
 
 
 class TestMatcher:

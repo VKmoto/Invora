@@ -59,10 +59,21 @@ TON_USDT = Asset(
 )
 
 #: Активы, разрешённые к использованию в проде.
-VERIFIED_ASSETS: tuple[Asset, ...] = (TRON_USDT, BSC_USDT, SOLANA_USDC, SOLANA_USDT)
+#:
+#: TON попал сюда не по расписанию, а после проверок: параметры контракта
+#: запрошены у сети (name, symbol, decimals), разбор переводов jetton проверен
+#: на настоящих записях, адаптер подключён к воркерам и проверен сквозным
+#: прогоном на живом переводе главной сети (scripts/rehearse_ton_payment.py).
+VERIFIED_ASSETS: tuple[Asset, ...] = (
+    TRON_USDT,
+    BSC_USDT,
+    SOLANA_USDC,
+    SOLANA_USDT,
+    TON_USDT,
+)
 
 #: Активы, которые ещё нельзя включать в проде.
-UNVERIFIED_ASSETS: tuple[Asset, ...] = (TON_USDT,)
+UNVERIFIED_ASSETS: tuple[Asset, ...] = ()
 
 #: Монеты сетей: как они называются в кошельке и сколько у них знаков после
 #: запятой. Нужны не для приёма платежей — принимать монеты сети мы не умеем, —

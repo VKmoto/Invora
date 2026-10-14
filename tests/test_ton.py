@@ -247,6 +247,10 @@ class TestDecodingRules:
 class TestClient:
     @staticmethod
     def make_client(handler, **kwargs) -> TonClient:
+        # Перекрытие окна выключено по умолчанию: большинство тестов проверяют
+        # передачу границ диапазона, а перекрытие их сдвигает. Проверки самого
+        # перекрытия задают его явно.
+        kwargs.setdefault("overlap_seconds", 0)
         return TonClient(
             "https://ton.example.tech/api/v3",
             transport=httpx.MockTransport(handler),
@@ -394,6 +398,36 @@ class TestClient:
         assert seen[0]["start_utime"] == "111"
         assert seen[0]["end_utime"] == "222"
         assert seen[0]["jetton_master"] == TON_USDT_MASTER
+
+    async def test_overlap_extends_the_window_backwards(self) -> None:
+        """Индекс наполняется с задержкой, поэтому окно идёт позади курсора.
+
+        Без этого перевод, попавший в индекс после того, как курсор прошёл его
+        время, не нашёлся бы никогда — та же ошибка, что была у Tron.
+        """
+        seen: list[dict] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen.append(dict(request.url.params))
+            return httpx.Response(200, json={"jetton_transfers": []})
+
+        client = self.make_client(handler, overlap_seconds=600)
+        await client.transfers_in_range(1_000, 2_000, {OTHER_RAW})
+
+        assert seen[0]["start_utime"] == "400"
+        assert seen[0]["end_utime"] == "2000"
+
+    async def test_overlap_never_goes_below_zero(self) -> None:
+        seen: list[dict] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen.append(dict(request.url.params))
+            return httpx.Response(200, json={"jetton_transfers": []})
+
+        client = self.make_client(handler, overlap_seconds=10_000)
+        await client.transfers_in_range(100, 200, {OTHER_RAW})
+
+        assert seen[0]["start_utime"] == "0"
 
     async def test_duplicate_records_are_deduplicated(self) -> None:
         target = "0:" + "1" * 64

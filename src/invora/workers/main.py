@@ -18,6 +18,7 @@ from collections.abc import Awaitable, Callable
 
 from invora.chains.base import ChainAdapter
 from invora.chains.evm import EvmClient
+from invora.chains.ton import TonClient
 from invora.chains.tron import TronClient
 from invora.core.assets import assets_for_network
 from invora.core.config import Settings, get_settings
@@ -97,15 +98,41 @@ def build_adapters(settings: Settings) -> list[ChainAdapter]:
                 )
             )
 
+    if settings.ton_api_url:
+        contracts = {
+            asset.contract for asset in assets_for_network("ton") if asset.contract
+        }
+        if not contracts:
+            logger.error(
+                "TON включён, но в реестре нет верифицированного актива — сеть пропущена"
+            )
+        else:
+            adapters.append(
+                TonClient(
+                    settings.ton_api_url,
+                    api_key=settings.ton_api_key or None,
+                    jetton_masters=contracts,
+                    timeout=timeout,
+                    overlap_seconds=settings.ton_overlap_seconds,
+                )
+            )
+
     if not adapters:
         logger.error("не включено ни одной сети: проверьте INVORA_TRON_RPC_URLS")
     return adapters
 
 
 def _scan_params(settings: Settings, network: str) -> tuple[int, int]:
-    """(безопасный отступ от вершины, потолок блоков за проход)."""
+    """(безопасный отступ от вершины, потолок за проход).
+
+    Единицы измерения у сетей разные, и путать их нельзя. У Tron и EVM это
+    блоки, у TON — СЕКУНДЫ времени мастерчейн-блока: перебирать блоки шарда
+    в TON бессмысленно, переводы запрашиваются за интервал времени.
+    """
     if network == "tron":
         return settings.tron_safe_lag, settings.tron_max_blocks_per_pass
+    if network == "ton":
+        return settings.ton_safe_lag, settings.ton_max_seconds_per_pass
     return settings.evm_safe_lag, settings.evm_max_blocks_per_pass
 
 

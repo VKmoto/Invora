@@ -121,12 +121,16 @@ class TestWallets:
                 session, merchant, network="doge", asset_symbol="DOGE", address=USDT_CONTRACT
             )
 
-    async def test_rejects_unverified_asset(self, session) -> None:
+    async def test_rejects_unverified_asset(self, session, unverified_asset) -> None:
         """Непроверенный контракт означает риск принять фейковый токен."""
         merchant, _ = await get_or_create_merchant(session, 500_013)
         with pytest.raises(MerchantError, match="не проверен"):
             await add_wallet(
-                session, merchant, network="ton", asset_symbol="USDT", address=USDT_CONTRACT
+                session,
+                merchant,
+                network=unverified_asset.network,
+                asset_symbol=unverified_asset.symbol,
+                address=USDT_CONTRACT,
             )
 
     async def test_rejects_hd_mode_for_now(self, session) -> None:

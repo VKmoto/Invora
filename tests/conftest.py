@@ -21,6 +21,7 @@ get_settings.cache_clear()
 
 from invora.api.app import create_app  # noqa: E402
 from invora.chains.base import ChainError, RangeResult, TransferEvent  # noqa: E402
+from invora.core.assets import REGISTRY  # noqa: E402
 from invora.core.money import Asset  # noqa: E402
 from invora.core.security import (  # noqa: E402
     IssuedApiKey,
@@ -38,6 +39,26 @@ from invora.db.session import (  # noqa: E402
 #: в репозитории не должно быть даже тестовых секретов, которые легко
 #: скопировать в прод по невнимательности.
 TEST_SECRET_KEY = SecretBox.generate_key()
+
+
+@pytest.fixture
+def unverified_asset() -> Asset:
+    """Актив, которого нет среди подтверждённых.
+
+    Раньше роль такого актива играл TON-jetton: он лежал в реестре, но
+    непроверенным. Когда TON подтвердили, три теста «непроверенный актив
+    отклоняется» остались без примера и упали — то есть правило проверялось
+    через конкретный актив, а не само по себе.
+
+    Теперь пример создаётся здесь: правило остаётся проверяемым независимо
+    от того, какие сети уже подтверждены.
+    """
+    asset = Asset(network="ton", symbol="TST", contract="0:" + "ab" * 32, decimals=6)
+    REGISTRY[(asset.network, asset.symbol)] = asset
+    try:
+        yield asset
+    finally:
+        REGISTRY.pop((asset.network, asset.symbol), None)
 
 
 @pytest.fixture(autouse=True)

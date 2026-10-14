@@ -104,9 +104,13 @@ class TestCreateInvoice:
         assert response.status_code == 400
         assert response.json()["detail"]["code"] == "unknown_asset"
 
-    async def test_unverified_asset_rejected(self, api: ApiHarness) -> None:
-        # TON-jetton в реестре есть, но контракт не подтверждён — в прод нельзя.
-        response = await create(api, network="ton", asset="USDT")
+    async def test_unverified_asset_rejected(
+        self, api: ApiHarness, unverified_asset
+    ) -> None:
+        # Актив есть в реестре, но контракт не подтверждён — в прод нельзя.
+        response = await create(
+            api, network=unverified_asset.network, asset=unverified_asset.symbol
+        )
         assert response.status_code == 400
         assert response.json()["detail"]["code"] == "asset_not_verified"
 
