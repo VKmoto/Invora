@@ -191,6 +191,16 @@ def secret_box() -> SecretBox:
 
 
 @pytest.fixture
+def settings() -> Settings:
+    """Настройки для одного теста.
+
+    Отдельный экземпляр, а не общий кешированный: тесты меняют поля вроде
+    `company_wallets`, и общий объект протёк бы из теста в тест.
+    """
+    return Settings(secret_key=SecretBox.generate_key())
+
+
+@pytest.fixture
 def webhook_secret() -> str:
     return generate_webhook_secret()
 

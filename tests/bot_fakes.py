@@ -31,8 +31,23 @@ class FakeBot:
 
     deleted: list[tuple[int, int]] = field(default_factory=list)
     edited: list[tuple[int, int, str]] = field(default_factory=list)
+    #: Выставленные счета Telegram: (chat_id, payload, currency, сумма).
+    invoices: list[tuple[int, str, str, int]] = field(default_factory=list)
     fail_delete: bool = False
     fail_edit: bool = False
+
+    async def send_invoice(
+        self,
+        chat_id: int,
+        title: str,
+        description: str,
+        payload: str,
+        currency: str,
+        prices: list,
+        **kwargs: Any,
+    ) -> None:
+        amount = prices[0].amount if prices else 0
+        self.invoices.append((chat_id, payload, currency, amount))
 
     async def delete_message(self, chat_id: int, message_id: int, **kwargs: Any) -> None:
         if self.fail_delete:
@@ -125,6 +140,9 @@ class FakeCallbackQuery:
         if self.message is None:
             self.message = FakeMessage(user_id=self.user_id, full_name=self.full_name)
         self.from_user = SimpleNamespace(id=self.user_id, full_name=self.full_name)
+        # Нажатие приходит от того же бота, что и сообщение: обработчики
+        # выставляют счёт на звёзды через `callback.bot`.
+        self.bot = self.message.bot
 
     async def answer(
         self, text: str | None = None, show_alert: bool = False, **kwargs: Any

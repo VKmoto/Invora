@@ -580,14 +580,100 @@ async def find_invoice_by_public_id(
 
 
 async def recent_payments(
-    session: AsyncSession, merchant: Merchant, *, limit: int = 10
-) -> list[tuple[Invoice, int, str]]:
-    """Последние зачисления: (инвойс, сумма перевода, хеш транзакции)."""
+    session: AsyncSession, merchant: Merchant, *, limit: int = 10, offset: int = 0
+) -> list[tuple[Invoice, PaymentTransaction]]:
+    """Последние переводы: (инвойс, перевод).
+
+    Возвращается перевод целиком, а не только сумма с хешем: состояние перевода
+    здесь так же важно, как сумма. «Пришёл, но подтверждается» и «подтверждён»
+    — это разные ответы покупателю, и по одному лишь факту записи их не
+    различить. Отдельно показывается и откат: платёж, исчезнувший из цепи,
+    обязан быть виден, иначе о нём узнают только из реорга.
+    """
     rows = await session.execute(
-        select(Invoice, PaymentTransaction.amount_raw, PaymentTransaction.tx_hash)
+        select(Invoice, PaymentTransaction)
         .join(PaymentTransaction, PaymentTransaction.invoice_id == Invoice.id)
         .where(Invoice.merchant_id == merchant.id)
         .order_by(PaymentTransaction.id.desc())
         .limit(limit)
+        .offset(max(0, offset))
     )
-    return [(invoice, amount, tx_hash) for invoice, amount, tx_hash in rows.all()]
+    return [(invoice, transfer) for invoice, transfer in rows.all()]
+
+
+async def payments_count(session: AsyncSession, merchant: Merchant) -> int:
+    """Сколько всего зачислений — для постраничного показа.
+
+    Без общего числа нельзя понять, есть ли следующая страница, и кнопка
+    «дальше» либо ведёт в пустоту, либо её нет там, где она нужна.
+    """
+    total = await session.scalar(
+        select(func.count(PaymentTransaction.id))
+        .join(Invoice, Invoice.id == PaymentTransaction.invoice_id)
+        .where(Invoice.merchant_id == merchant.id)
+    )
+    return int(total or 0)
+
+
+@dataclass(frozen=True, slots=True)
+class InvoiceCard:
+    """Инвойс со всем, что нужно, чтобы ответить на вопрос «что с ним?»."""
+
+    invoice: Invoice
+    wallet: Wallet | None
+    transactions: list[PaymentTransaction]
+
+    @property
+    def confirmations(self) -> int:
+        """Сколько подтверждений набрал самый подтверждённый перевод."""
+        return max((item.confirmations or 0 for item in self.transactions), default=0)
+
+
+async def invoice_card(
+    session: AsyncSession, merchant: Merchant, *, invoice_id: int
+) -> InvoiceCard:
+    """Инвойс по внутреннему номеру — только если он принадлежит мерчанту.
+
+    Фильтр по мерчанту здесь не украшение: без него чужой инвойс открывался бы
+    по угаданному номеру, а вместе с ним — адрес кошелька и суммы другого
+    человека.
+    """
+    invoice = await session.scalar(
+        select(Invoice).where(
+            Invoice.id == invoice_id, Invoice.merchant_id == merchant.id
+        )
+    )
+    if invoice is None:
+        raise MerchantError("инвойс не найден")
+    return await _card_of(session, invoice)
+
+
+async def invoice_card_by_public_id(
+    session: AsyncSession, merchant: Merchant, public_id: str
+) -> InvoiceCard:
+    """Инвойс по номеру, который видит покупатель.
+
+    Ради этого поиск и нужен: покупатель присылает номер из чека или из
+    переписки, и мерчант должен увидеть, что с этим счётом, а не искать
+    его в выгрузке.
+    """
+    invoice = await find_invoice_by_public_id(session, merchant, public_id)
+    if invoice is None:
+        raise MerchantError("инвойс с таким номером не найден")
+    return await _card_of(session, invoice)
+
+
+async def _card_of(session: AsyncSession, invoice: Invoice) -> InvoiceCard:
+    wallet = await session.get(Wallet, invoice.wallet_id)
+    transactions = list(
+        (
+            await session.execute(
+                select(PaymentTransaction)
+                .where(PaymentTransaction.invoice_id == invoice.id)
+                .order_by(PaymentTransaction.id.desc())
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return InvoiceCard(invoice=invoice, wallet=wallet, transactions=transactions)

@@ -24,12 +24,117 @@ from invora.db.models import (
 def main_menu() -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
     builder.button(text="📊 Статистика", callback_data="menu:stats")
+    builder.button(text="🧾 Платежи", callback_data="menu:payments")
     builder.button(text="👛 Кошельки", callback_data="menu:wallets")
     builder.button(text="🔑 API-ключи", callback_data="menu:keys")
     builder.button(text="🔔 Вебхук", callback_data="menu:webhook")
     builder.button(text="⚠️ Несопоставленные", callback_data="menu:unmatched")
+    builder.button(text="💎 Тариф и баланс", callback_data="menu:tariff")
+    builder.button(text="🧪 Тестовый платёж", callback_data="menu:demo")
     builder.button(text="❓ Помощь", callback_data="menu:help")
-    builder.adjust(2, 2, 2)
+    builder.adjust(2, 2, 2, 1, 1, 1)
+    return builder.as_markup()
+
+
+def help_menu() -> InlineKeyboardMarkup:
+    """Помощь: пример кода рядом с объяснением, а не в другом разделе."""
+    builder = InlineKeyboardBuilder()
+    builder.button(text="📋 Пример кода", callback_data="help:code")
+    builder.button(text="🏠 В меню", callback_data="menu:main")
+    builder.adjust(1)
+    return builder.as_markup()
+
+
+def demo_menu(*, invoice_id: int) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    builder.button(
+        text="✅ Проверить", callback_data=f"demo:check:{invoice_id}"
+    )
+    builder.button(text="🏠 В меню", callback_data="menu:main")
+    builder.adjust(1)
+    return builder.as_markup()
+
+
+def tariff_menu(
+    *, packages, can_pay_crypto: bool, can_pay_stars: bool
+) -> InlineKeyboardMarkup:
+    """Кнопки покупки пакетов.
+
+    Способ оплаты показывается только тот, который действительно доступен:
+    кнопка «оплатить криптой» при незаданных наших адресах вела бы в отказ,
+    а это хуже, чем её отсутствие.
+    """
+    builder = InlineKeyboardBuilder()
+    for package in packages:
+        if can_pay_crypto:
+            builder.button(
+                text=f"💳 {package.title} · {package.invoices} — криптой",
+                callback_data=f"tariff:pay:crypto:{package.id}",
+            )
+        if can_pay_stars and package.stars:
+            builder.button(
+                text=f"⭐ {package.title} · {package.invoices} — {package.stars} звёзд",
+                callback_data=f"tariff:pay:stars:{package.id}",
+            )
+    builder.adjust(1)
+    builder.button(text="🏠 В меню", callback_data="menu:main")
+    return builder.as_markup()
+
+
+def topup_menu(*, package_id: str) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    builder.button(
+        text="✅ Я оплатил — проверить", callback_data=f"tariff:check:{package_id}"
+    )
+    builder.button(text="🏠 В меню", callback_data="menu:main")
+    builder.adjust(1)
+    return builder.as_markup()
+
+
+def payments_menu(
+    rows: list, *, page: int, pages: int, has_transfers: bool = False
+) -> InlineKeyboardMarkup:
+    """Список платежей: кнопка на счёт, листание и поиск.
+
+    Кнопка ведёт в карточку СЧЁТА, а не показывает перевод отдельно: вопрос
+    мерчанта звучит «что с этим заказом», и ответ на него — состояние счёта.
+    """
+    builder = InlineKeyboardBuilder()
+    for invoice, transfer in rows:
+        status = getattr(transfer.status, "value", "")
+        mark = {"confirmed": "✅", "reorged": "⚠️"}.get(status, "⏳")
+        builder.button(
+            text=f"{mark} {invoice.public_id} · {invoice.asset}",
+            callback_data=f"pay:card:{invoice.id}",
+        )
+    builder.adjust(1)
+
+    navigation = InlineKeyboardBuilder()
+    if page > 0:
+        navigation.button(text="◀️", callback_data=f"pay:list:{page - 1}")
+    if page + 1 < pages:
+        navigation.button(text="▶️", callback_data=f"pay:list:{page + 1}")
+    if page > 0 or page + 1 < pages:
+        navigation.adjust(2)
+    navigation.button(text="🔍 Найти счёт", callback_data="pay:find")
+    navigation.button(text="🏠 В меню", callback_data="menu:main")
+    builder.attach(navigation)
+    return builder.as_markup()
+
+
+def invoice_card_menu(*, invoice_id: int) -> InlineKeyboardMarkup:
+    """Кнопки карточки счёта.
+
+    «Обновить» обновляет ИМЕННО карточку: состояние счёта меняется само
+    (пришёл платёж, набрались подтверждения), и самая частая причина нажать
+    кнопку — узнать, не изменилось ли что-то здесь. Кнопка, которая уводила бы
+    при этом в список, заставляла бы возвращаться обратно.
+    """
+    builder = InlineKeyboardBuilder()
+    builder.button(text="🔄 Обновить", callback_data=f"pay:card:{invoice_id}")
+    builder.button(text="◀️ К платежам", callback_data="pay:list:0")
+    builder.button(text="🏠 В меню", callback_data="menu:main")
+    builder.adjust(1)
     return builder.as_markup()
 
 

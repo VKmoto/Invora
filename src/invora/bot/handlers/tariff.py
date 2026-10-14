@@ -1,0 +1,233 @@
+"""Тариф и баланс: покупка пакетов криптой и звёздами.
+
+Раздел отвечает на вопрос «сколько это стоит и как заплатить» — раньше ответа
+не было нигде: пакеты начислялись вручную из админ-пульта, а мерчант не видел
+ни тарифа, ни цены, ни баланса.
+
+ДВЕ ОПЛАТЫ, ДВА РАЗНЫХ МЕХАНИЗМА, и это не дублирование:
+  * крипта приходит НА НАШ адрес обычным переводом, и опознаётся тем же
+    сопоставлением, что и платежи клиентов. Счёт выставляется на служебного
+    мерчанта, покупатель зашит в ключ идемпотентности;
+  * звёзды приходят от Telegram, а не из цепи: их не с чем сопоставлять,
+    и подтверждение приходит готовым. Защита от повтора — блокировка строки
+    мерчанта и метка платежа в описании движения.
+
+НИ ОДНА ИЗ ДВУХ НЕ НАЧИСЛЯЕТ ПАКЕТ ДВАЖДЫ, и обе проверяются тестами
+на повторное нажатие и на повторную доставку события.
+"""
+
+from __future__ import annotations
+
+import logging
+
+from aiogram import F, Router
+from aiogram.types import CallbackQuery, LabeledPrice, Message, PreCheckoutQuery
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from invora.bot import keyboards, texts, ui
+from invora.core.config import Settings
+from invora.core.tariffs import PACKAGES, CURRENCY, find_package, format_amount
+from invora.db.models import Merchant
+from invora.services import billing
+from invora.services.billing import BillingError
+
+logger = logging.getLogger(__name__)
+
+router = Router(name="tariff")
+
+
+def _stars_available(settings: Settings) -> bool:
+    """Можно ли продавать за звёзды.
+
+    Только если у нас есть свой бот: счёт на звёзды выставляет он, и без
+    токена кнопка вела бы в ошибку.
+    """
+    return bool(settings.telegram_bot_token)
+
+
+def _crypto_available(settings: Settings) -> bool:
+    return bool(settings.company_wallet_map)
+
+
+@router.callback_query(F.data == "menu:tariff")
+async def show_tariff(
+    callback: CallbackQuery,
+    session: AsyncSession,
+    merchant: Merchant,
+    settings: Settings,
+) -> None:
+    state = await billing.quota_state(session, merchant)
+    movements = await billing.ledger_movements(session, merchant.id)
+    if callback.message is not None:
+        await ui.safe_edit(
+            callback.message,
+            texts.tariff_text(state, movements, packages=PACKAGES),
+            keyboards.tariff_menu(
+                packages=PACKAGES,
+                can_pay_crypto=_crypto_available(settings),
+                can_pay_stars=_stars_available(settings),
+            ),
+        )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("tariff:pay:crypto:"))
+async def pay_crypto(
+    callback: CallbackQuery,
+    session: AsyncSession,
+    merchant: Merchant,
+    settings: Settings,
+) -> None:
+    """Выставить счёт на оплату пакета криптой."""
+    package = find_package(callback.data.rsplit(":", 1)[1])
+    if package is None:
+        await callback.answer("Такого пакета больше нет", show_alert=True)
+        return
+    network = next(iter(settings.company_wallet_map), "tron")
+    try:
+        invoice, _created = await billing.create_topup_invoice(
+            session, settings, merchant, package, network=network
+        )
+    except BillingError as exc:
+        await callback.answer(str(exc)[: ui.ALERT_LIMIT], show_alert=True)
+        return
+    # Фиксация до ответа: иначе счёт показан, а в базе его нет.
+    await session.commit()
+    if callback.message is not None:
+        await ui.safe_edit(
+            callback.message,
+            texts.topup_invoice_text(invoice, package, network=network),
+            keyboards.topup_menu(package_id=package.id),
+        )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("tariff:check:"))
+async def check_crypto(
+    callback: CallbackQuery, session: AsyncSession, merchant: Merchant
+) -> None:
+    """Проверить оплату и начислить пакет.
+
+    Проверка по кнопке, а не «само придёт»: обещать автоматику, которой нет,
+    хуже, чем дать кнопку. Сопоставление платежа к этому моменту уже сделано
+    матчером — здесь мы только смотрим, закрылся ли счёт.
+    """
+    package = find_package(callback.data.rsplit(":", 1)[1])
+    if package is None:
+        await callback.answer("Такого пакета больше нет", show_alert=True)
+        return
+    try:
+        await billing.confirm_topup(session, merchant, package)
+    except BillingError as exc:
+        # Платёж мог ещё не дойти до нужного числа подтверждений: это не
+        # ошибка мерчанта, и пугать его нечем.
+        await callback.answer(str(exc)[: ui.ALERT_LIMIT])
+        return
+    balance = await billing.balance_minor(session, merchant.id)
+    await session.commit()
+    await callback.answer("Начислено")
+    if callback.message is not None:
+        await ui.say(
+            callback.message,
+            texts.package_granted_text(package, balance_minor=balance),
+            reply_markup=keyboards.back_to_menu(),
+        )
+
+
+@router.callback_query(F.data.startswith("tariff:pay:stars:"))
+async def pay_stars(
+    callback: CallbackQuery, merchant: Merchant, settings: Settings
+) -> None:
+    """Выставить счёт на звёзды Telegram.
+
+    `payload` несёт и пакет, и покупателя: в `successful_payment` вернётся
+    ровно он, и по нему мы поймём, кому и что начислить. Без покупателя
+    в payload платёж было бы некому зачислить.
+    """
+    package = find_package(callback.data.rsplit(":", 1)[1])
+    if package is None or not package.stars:
+        await callback.answer("Этот пакет звёздами не продаётся", show_alert=True)
+        return
+    if callback.message is None or callback.bot is None:
+        await callback.answer("Недоступно", show_alert=True)
+        return
+    if not _stars_available(settings):
+        await callback.answer("Оплата звёздами не настроена", show_alert=True)
+        return
+    await callback.bot.send_invoice(
+        chat_id=callback.message.chat_id,
+        title=f"Пакет «{package.title}»",
+        description=(
+            f"{package.invoices} инвойсов Invora за "
+            f"{format_amount(package.price_minor)} {CURRENCY}"
+        ),
+        payload=f"pkg:{package.id}:{merchant.id}",
+        currency="XTR",
+        prices=[LabeledPrice(label=package.title, amount=package.stars)],
+    )
+    await callback.answer()
+
+
+@router.pre_checkout_query()
+async def pre_checkout(query: PreCheckoutQuery, settings: Settings) -> None:
+    """Подтвердить готовность принять платёж.
+
+    Telegram требует ответить в течение десяти секунд и отклоняет платёж при
+    молчании. Проверяем только то, что пакет ещё существует: цену мы задали
+    сами, а `payload` вернётся неизменным.
+    """
+    payload = query.invoice_payload or ""
+    parts = payload.split(":")
+    if len(parts) != 3 or parts[0] != "pkg" or find_package(parts[1]) is None:
+        await query.answer(ok=False, error_message="Этот пакет больше не продаётся")
+        return
+    await query.answer(ok=True)
+
+
+@router.message(F.successful_payment)
+async def stars_paid(
+    message: Message, session: AsyncSession, merchant: Merchant
+) -> None:
+    """Начислить пакет, оплаченный звёздами.
+
+    Начисление идёт по `payload` из платежа, а не по состоянию диалога:
+    платёж мог прийти через час после того, как мерчант ушёл с этого экрана.
+    """
+    payment = message.successful_payment
+    if payment is None:
+        return
+    parts = (payment.invoice_payload or "").split(":")
+    if len(parts) != 3 or parts[0] != "pkg":
+        logger.warning("платёж звёздами с непонятным payload: %r", payment.invoice_payload)
+        return
+    package = find_package(parts[1])
+    if package is None:
+        logger.warning("оплачен исчезнувший пакет %r", parts[1])
+        return
+    try:
+        owner_id = int(parts[2])
+    except ValueError:
+        return
+    if owner_id != merchant.id:
+        # Платил другой мерчант: начислять себе чужой платёж нельзя.
+        logger.warning(
+            "платёж звёздами от мерчанта %s предназначен %s", merchant.id, owner_id
+        )
+        return
+
+    try:
+        await billing.grant_by_stars(
+            session, merchant, package, charge_id=payment.telegram_payment_charge_id
+        )
+    except BillingError as exc:
+        # Повторная доставка того же платежа: начисление уже сделано.
+        logger.info("платёж звёздами %s: %s", payment.telegram_payment_charge_id, exc)
+        await session.commit()
+        return
+    balance = await billing.balance_minor(session, merchant.id)
+    await session.commit()
+    await ui.say(
+        message,
+        texts.package_granted_text(package, balance_minor=balance),
+        reply_markup=keyboards.back_to_menu(),
+    )

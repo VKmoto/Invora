@@ -56,6 +56,26 @@ HANDLED_CALLBACKS = {
     "hook:clear",
     "hook:resend:1",
     "unm:bind:1",
+    # Платежи и счета.
+    "pay:list:0",
+    "pay:list:1",
+    "pay:list:2",
+    "pay:card:1",
+    "pay:find",
+    # Тариф и баланс. Пакеты перечислены все: список ведётся вручную и служит
+    # спецификацией, поэтому новый пакет обязан здесь появиться.
+    "menu:tariff",
+    "tariff:pay:crypto:start",
+    "tariff:pay:crypto:growth",
+    "tariff:pay:crypto:scale",
+    "tariff:pay:stars:start",
+    "tariff:pay:stars:growth",
+    "tariff:pay:stars:scale",
+    "tariff:check:start",
+    # Тестовый платёж и пример кода.
+    "menu:demo",
+    "demo:check:1",
+    "help:code",
     # Пульт владельца сервиса.
     "admin:main",
     "admin:networks",
@@ -397,6 +417,59 @@ class TestFormatting:
         assert "ровно её" in text
 
 
+def _payments_callbacks() -> set[str]:
+    """Кнопки раздела платежей: список, листание, карточка, поиск."""
+    from types import SimpleNamespace
+
+    invoice = SimpleNamespace(
+        id=1, public_id="inv_test_0001", asset="USDT", network="tron", decimals=6
+    )
+    transfer = SimpleNamespace(
+        amount_raw=1_000_000,
+        tx_hash="ab" * 32,
+        status=SimpleNamespace(value="confirmed"),
+    )
+    row = (invoice, transfer)
+
+    produced: set[str] = set()
+    # Одна страница: листания нет.
+    produced |= callback_data_of(
+        keyboards.payments_menu([row], page=0, pages=1)
+    )
+    # Середина: обе стрелки.
+    produced |= callback_data_of(keyboards.payments_menu([row], page=1, pages=3))
+    # Последняя страница: только «назад».
+    produced |= callback_data_of(keyboards.payments_menu([row], page=2, pages=3))
+    produced |= callback_data_of(keyboards.payments_menu([], page=0, pages=1))
+    produced |= callback_data_of(keyboards.invoice_card_menu(invoice_id=1))
+    produced |= _tariff_callbacks()
+    return produced
+
+
+def _tariff_callbacks() -> set[str]:
+    """Кнопки покупки пакетов: обе оплаты и проверка платежа."""
+    from invora.bot import keyboards
+    from invora.core.tariffs import PACKAGES
+
+    produced: set[str] = set()
+    produced |= callback_data_of(
+        keyboards.tariff_menu(
+            packages=PACKAGES, can_pay_crypto=True, can_pay_stars=True
+        )
+    )
+    # Ни один способ оплаты не настроен: кнопок быть не должно, но и падать
+    # от этого экран не должен.
+    produced |= callback_data_of(
+        keyboards.tariff_menu(
+            packages=PACKAGES, can_pay_crypto=False, can_pay_stars=False
+        )
+    )
+    produced |= callback_data_of(keyboards.topup_menu(package_id="start"))
+    produced |= callback_data_of(keyboards.demo_menu(invoice_id=1))
+    produced |= callback_data_of(keyboards.help_menu())
+    return produced
+
+
 def _admin_callbacks() -> set[str]:
     """Все кнопки админ-пульта: они тоже обязаны иметь обработчик.
 
@@ -591,6 +664,7 @@ class TestCallbackConsistency:
             )
         )
         produced |= callback_data_of(keyboards.unmatched_menu([sample_transfer()]))
+        produced |= _payments_callbacks()
         produced |= _admin_callbacks()
         return produced
 
@@ -604,9 +678,18 @@ class TestCallbackConsistency:
     def test_no_handler_is_orphaned(self) -> None:
         produced = self._all_produced()
         orphans = HANDLED_CALLBACKS - produced
-        # menu:payments и menu:help достижимы не с главного экрана, остальное
-        # должно быть доступно кнопкой.
-        assert orphans <= {"menu:payments", "menu:help"}, f"мёртвые обработчики: {orphans}"
+        # menu:help достижим только из главного меню, которое здесь уже
+        # собрано, поэтому в списке исключений его быть не должно.
+        assert orphans <= {"menu:help"}, f"мёртвые обработчики: {orphans}"
+
+    def test_payments_screen_is_reachable(self) -> None:
+        """Экран платежей обязан быть достижим кнопкой.
+
+        Он уже был написан и недостижим: обработчик `menu:payments` жил,
+        а кнопки к нему не было ни в одной клавиатуре. Тест следит, чтобы
+        это не повторилось ни с этим экраном, ни с новым.
+        """
+        assert "menu:payments" in callback_data_of(keyboards.main_menu())
 
     def test_callback_data_fits_telegram_limit(self) -> None:
         too_long = {value for value in self._all_produced() if len(value.encode()) > CALLBACK_LIMIT}

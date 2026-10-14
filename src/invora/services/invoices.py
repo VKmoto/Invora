@@ -31,6 +31,8 @@ from invora.db.models import (
     Wallet,
     WalletMode,
 )
+from invora.services import billing
+from invora.services.billing import SERVICE_TELEGRAM_ID
 
 #: Сколько раз переподбирать сумму при конфликте уникального индекса.
 MAX_ALLOCATION_ATTEMPTS = 8
@@ -140,6 +142,15 @@ async def create_invoice(
     current = now or datetime.now(timezone.utc)
     last_error: Exception | None = None
 
+    # Тариф проверяется ДО подбора суммы: отказ после выделения занял бы
+    # свободный хвост и адрес, а счёт всё равно не создался бы.
+    #
+    # Служебный мерчант (наши собственные счета на пополнение) не тарифицируется:
+    # он не клиент, и брать с себя за приём своих же денег бессмысленно.
+    billable = merchant.telegram_id != SERVICE_TELEGRAM_ID
+    if billable:
+        await billing.ensure_can_create(session, merchant, now=current)
+
     for _ in range(MAX_ALLOCATION_ATTEMPTS):
         taken = await active_amounts(session, wallet.id)
         # Ключ случайный, а не производный от мерчанта: соседние инвойсы не должны
@@ -190,6 +201,11 @@ async def create_invoice(
             )
         )
         await session.flush()
+        if billable:
+            # Списание здесь, а не в обработчике бота: счета создаются и через
+            # API, и через тестовый платёж, и обойти списание с другого входа
+            # было бы дырой в тарификации.
+            await billing.charge_for_invoice(session, merchant, invoice, now=current)
         return invoice, allocation, True
 
     raise AttributionError(

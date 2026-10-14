@@ -19,6 +19,12 @@ class UnmatchedForm(StatesGroup):
     invoice = State()
 
 
+class InvoiceForm(StatesGroup):
+    """Поиск счёта по номеру, который видит покупатель."""
+
+    search = State()
+
+
 class AdminForm(StatesGroup):
     """Состояния админ-пульта.
 
