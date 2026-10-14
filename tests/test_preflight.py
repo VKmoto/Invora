@@ -22,11 +22,17 @@ def codes(issues) -> set[str]:
 
 
 def make(**overrides) -> Settings:
+    """Полная рабочая конфигурация: к ней и предъявляется требование «чисто».
+
+    Владельцы сервиса здесь не для галочки: без них в проде некому открыть
+    пульт, а это уже неполная настройка, а не «чистая».
+    """
     base = {
         "secret_key": VALID_SECRET,
         "telegram_bot_token": "123:ABC",
         "database_url": "postgresql+asyncpg://u:p@host:5432/invora",
         "env": "production",
+        "admin_telegram_ids": [1592465430],
     }
     base.update(overrides)
     return Settings(**base)
@@ -185,6 +191,37 @@ class TestNetworkConfiguration:
         )
         codes = {issue.code for issue in collect_issues(settings)}
         assert "no_networks" not in codes
+
+
+    def test_missing_admin_ids_warn(self) -> None:
+        """Без списка владельцев пульт недоступен никому.
+
+        Это не поломка сервиса, но и не норма: посмотреть мерчантов
+        и приостановить нарушителя будет нечем.
+        """
+        settings = Settings(
+            secret_key=SecretBox.generate_key(),
+            telegram_bot_token="123456789:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            admin_telegram_ids=[],
+        )
+        found = [i for i in collect_issues(settings) if i.code == "no_admin"]
+        assert found
+        assert found[0].level is Level.WARNING
+
+    def test_admin_warning_needs_a_running_bot(self) -> None:
+        """Без токена бота предупреждать не о чем: бот не запустится."""
+        settings = Settings(secret_key=SecretBox.generate_key(), admin_telegram_ids=[])
+        codes = {issue.code for issue in collect_issues(settings)}
+        assert "no_admin" not in codes
+
+    def test_admin_ids_present_is_quiet(self) -> None:
+        settings = Settings(
+            secret_key=SecretBox.generate_key(),
+            telegram_bot_token="123456789:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            admin_telegram_ids=[1592465430],
+        )
+        codes = {issue.code for issue in collect_issues(settings)}
+        assert "no_admin" not in codes
 
 
 class TestHelpers:

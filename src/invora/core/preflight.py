@@ -178,6 +178,22 @@ def collect_issues(settings: Settings, *, needs_telegram: bool = False) -> list[
             )
         )
 
+    # Проверяем только когда бот действительно будет запущен: без токена
+    # бота пульта нет и подавно, а локальной разработке это предупреждение
+    # ничего не сообщает — там и токена нет.
+    if settings.telegram_bot_token and not settings.admin_telegram_ids:
+        issues.append(
+            Issue(
+                level=Level.WARNING,
+                code="no_admin",
+                message=(
+                    "INVORA_ADMIN_TELEGRAM_IDS не задан: админ-пульт недоступен "
+                    "никому. Мерчантов нельзя будет ни посмотреть, ни "
+                    "приостановить — только через прямой запрос к базе"
+                ),
+            )
+        )
+
     if settings.is_testnet_tron and not settings.tron_test_token_contract:
         issues.append(
             Issue(

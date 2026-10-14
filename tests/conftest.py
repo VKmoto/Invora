@@ -41,6 +41,22 @@ from invora.db.session import (  # noqa: E402
 TEST_SECRET_KEY = SecretBox.generate_key()
 
 
+@pytest.fixture(autouse=True)
+def reset_bot_ui_state() -> None:
+    """Забыть экраны и служебные реплики между тестами.
+
+    Эти словари живут в памяти процесса (на Amvera процесс один — так и надо),
+    поэтому без сброса один тест влиял бы на другой: бот «правил» бы экран,
+    зарегистрированный предыдущим тестом, и сообщение просто не отправлялось.
+    Проверено: два теста падали именно так.
+    """
+    from invora.bot import ui
+
+    ui.reset_transient_tracking()
+    yield
+    ui.reset_transient_tracking()
+
+
 @pytest.fixture
 def unverified_asset() -> Asset:
     """Актив, которого нет среди подтверждённых.

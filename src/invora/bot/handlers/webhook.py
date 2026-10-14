@@ -61,7 +61,12 @@ async def _render(
             keyboards.webhook_menu(merchant, failed),
         )
         if secret:
-            # Секрет отдельным сообщением: он должен остаться в истории.
+            # ЕДИНСТВЕННОЕ намеренное исключение из правила «служебные
+            # сообщения исчезают»: секрет показывается один раз, и его нужно
+            # успеть скопировать в свой бот. Поэтому он остаётся в переписке —
+            # но человеку сказано, что делать дальше, и что показать его
+            # повторно нельзя.
+            await ui.drop_transient(callback.message.bot, callback.message.chat.id)
             await callback.message.answer(texts.webhook_text(merchant, secret=secret))
 
 
@@ -93,19 +98,23 @@ async def receive_url(
     merchant: Merchant,
     secret_box: SecretBox,
 ) -> None:
+    # Присланный URL — часть сценария: после разбора он в переписке не нужен.
+    await ui.drop_incoming(message)
     try:
         setup = await set_webhook(
             session, merchant, url=message.text or "", secret_box=secret_box
         )
     except MerchantError as exc:
-        await message.answer(
+        await ui.say(
+            message,
             f"{texts.error_text(str(exc))}\n\nПришлите другой URL или нажмите «Отмена».",
             reply_markup=keyboards.cancel_only(),
         )
         return
 
     await state.clear()
-    await message.answer(
+    await ui.say(
+        message,
         texts.webhook_text(merchant, secret=setup.secret if setup else None),
         reply_markup=keyboards.webhook_menu(merchant),
     )

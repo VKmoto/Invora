@@ -1,0 +1,151 @@
+"""Эфемерность сообщений бота: что исчезает и когда.
+
+Требование звучит просто — «лишнее должно исчезать», — но проверять его надо
+по шагам, иначе оно тихо откатится при первой же правке обработчика.
+
+Модель такая:
+
+  * **экран** — один на диалог, правится на месте: сколько бы раз человек
+    ни нажал «назад», меню остаётся одно;
+  * **служебная реплика** — результат действия; живёт до следующего действия,
+    и её ровно одна (новая вытесняет прошлую);
+  * **сообщение человека**, если оно было частью сценария (адрес, URL, номер
+    инвойса), удаляется после того, как его приняли.
+
+Два намеренных исключения — выпущенный API-ключ и webhook-секрет: их
+показывают один раз, и их нужно успеть скопировать.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from invora.bot import ui
+from tests.bot_fakes import FakeMessage
+
+
+class TestTransientNotices:
+    async def test_new_notice_removes_the_previous_one(self) -> None:
+        message = FakeMessage()
+        await ui.say(message, "первое")
+        first_id = ui.known_transient(message.chat_id)
+        assert first_id is not None
+
+        await ui.say(message, "второе")
+
+        assert message.bot.deleted == [(message.chat_id, first_id)], (
+            "прошняя реплика осталась в переписке"
+        )
+
+    async def test_only_one_notice_is_remembered(self) -> None:
+        message = FakeMessage()
+        await ui.say(message, "первое")
+        await ui.say(message, "второе")
+        await ui.say(message, "третье")
+
+        assert len(message.bot.deleted) == 2, "копятся лишние реплики"
+
+    async def test_navigation_removes_the_notice(self) -> None:
+        """Переход по кнопке означает: прошлый результат больше не нужен."""
+        message = FakeMessage()
+        await ui.say(message, "готово")
+        notice_id = ui.known_transient(message.chat_id)
+
+        await ui.safe_edit(message, "экран")
+
+        assert (message.chat_id, notice_id) in message.bot.deleted
+
+    async def test_error_message_is_a_notice_not_a_screen(self) -> None:
+        message = FakeMessage()
+        await ui.report_error(message, ValueError("что-то пошло не так"))
+
+        assert ui.known_transient(message.chat_id) is not None, (
+            "ошибка осталась в переписке навсегда"
+        )
+
+    async def test_notice_already_removed_does_not_break_the_scenario(self) -> None:
+        """Человек мог удалить реплику сам, а Telegram не даёт удалять старое.
+
+        Ни то, ни другое не повод ломать сценарий, ради которого нажали кнопку.
+        """
+        message = FakeMessage()
+        await ui.say(message, "готово")
+        message.bot.fail_delete = True
+
+        await ui.safe_edit(message, "экран")
+
+        assert message.last_edit.text == "экран"
+
+
+class TestScreen:
+    async def test_repeated_command_edits_the_same_screen(self) -> None:
+        """Повторный /start не должен оставлять второе меню."""
+        message = FakeMessage()
+
+        await ui.show_screen(message, "меню 1")
+        await ui.show_screen(message, "меню 2")
+
+        assert len(message.sent) == 1, "появилось второе меню"
+        assert message.bot.edited[-1][2] == "меню 2"
+
+    async def test_screen_is_remembered_per_chat(self) -> None:
+        first = FakeMessage(chat_id=1)
+        second = FakeMessage(chat_id=2)
+
+        await ui.show_screen(first, "меню 1")
+        await ui.show_screen(second, "меню 2")
+
+        assert len(first.sent) == 1
+        assert len(second.sent) == 1, "второй чат получил чужой экран"
+
+    async def test_missing_screen_is_sent_again(self) -> None:
+        """Экран мог быть удалён вручную — тогда его надо отправить заново."""
+        message = FakeMessage()
+        await ui.show_screen(message, "меню 1")
+        message.bot.fail_edit = True
+
+        await ui.show_screen(message, "меню 2")
+
+        assert len(message.sent) == 2, "экран исчез и не вернулся"
+
+    async def test_navigation_registers_the_screen(self) -> None:
+        message = FakeMessage()
+        await ui.safe_edit(message, "экран")
+        assert ui.known_screen(message.chat_id) == message.message_id
+
+
+class TestIncomingMessages:
+    async def test_consumed_input_is_removed(self) -> None:
+        """Введённый адрес после разбора в переписке не нужен."""
+        message = FakeMessage(text="TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t")
+
+        await ui.drop_incoming(message)
+
+        assert message.deleted == 1
+
+    async def test_failed_removal_does_not_break_the_scenario(self) -> None:
+        message = FakeMessage()
+        message.delete = _failing_delete  # type: ignore[method-assign]
+
+        await ui.drop_incoming(message)  # не должно бросить
+
+
+async def _failing_delete(self) -> None:  # noqa: ANN001
+    raise RuntimeError("Telegram отказал в удалении")
+
+
+class TestReset:
+    def test_reset_forgets_everything(self) -> None:
+        ui.remember_transient(1, 10)
+        ui.remember_screen(1, 20)
+
+        ui.reset_transient_tracking()
+
+        assert ui.known_transient(1) is None
+        assert ui.known_screen(1) is None
+
+
+@pytest.mark.parametrize("value", ["", "   "])
+def test_alert_is_limited(value: str) -> None:
+    """Telegram ограничивает всплывающий ответ 200 символами."""
+    assert len(value[: ui.ALERT_LIMIT]) <= 190

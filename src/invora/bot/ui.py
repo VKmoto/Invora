@@ -1,14 +1,30 @@
-"""Помощники отправки сообщений.
+"""Помощники отправки сообщений: экран, служебная реплика и уборка за собой.
 
-Правка сообщения падает с TelegramBadRequest, если текст не изменился —
-а это штатная ситуация: пользователь нажал ту же кнопку дважды. Без этой
-обёртки бот отвечал бы ошибкой в лог вместо тихого «ничего не поменялось».
+ДВА ВИДА СООБЩЕНИЙ, и разница между ними — не косметика.
+
+**Экран** — то, по чему ходят кнопками. Он один на диалог и правится на месте
+(`safe_edit`), поэтому лента меню не растёт, сколько бы раз вы ни нажали
+«назад».
+
+**Служебная реплика** — результат действия: «кошелёк добавлен», «ключ выпущен»,
+«не удалось». Её смысл исчерпывается следующим нажатием. Такие реплики
+запоминаются по одной на чат и удаляются, как только начинается следующее
+действие. Иначе в переписке копится стена устаревших подтверждений, в которой
+невозможно найти актуальное состояние.
+
+Отдельно убираются сообщения САМОГО человека, если они были частью сценария:
+введённый адрес кошелька или URL вебхука больше не нужны после того, как их
+приняли, а в переписке остаются навсегда. В личном чате бот вправе удалять
+входящие (Telegram разрешает это именно для приватных чатов), и мы этим
+пользуемся. Сообщения вне сценария не трогаем: человек может просто писать
+боту, и удалять его слова было бы хамством.
 """
 
 from __future__ import annotations
 
 import logging
 
+from aiogram import Bot
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 
@@ -19,20 +35,143 @@ logger = logging.getLogger(__name__)
 #: Telegram ограничивает текст всплывающего ответа 200 символами.
 ALERT_LIMIT = 190
 
+#: Номер последней служебной реплики по каждому чату.
+#:
+#: В памяти процесса, а не в базе: это состояние интерфейса, а не данные
+#: сервиса. На Amvera процесс один, поэтому словарь не расходится с реальностью;
+#: после перезапуска в худшем случае останется одна лишняя реплика.
+_transient: dict[int, int] = {}
+
+#: Номер текущего экрана по каждому чату.
+#:
+#: Нужен командам: `/start`, отправленный второй раз, должен ПРАВИТЬ то же
+#: сообщение, а не добавлять второе меню. Без этого переписка с ботом
+#: превращается в стопку одинаковых меню, и в ней теряется актуальное.
+_screen: dict[int, int] = {}
+
+
+def reset_transient_tracking() -> None:
+    """Забыть все запомненные реплики и экраны. Нужно тестам и перезапуску."""
+    _transient.clear()
+    _screen.clear()
+
+
+def remember_transient(chat_id: int, message_id: int) -> None:
+    _transient[chat_id] = message_id
+
+
+def known_transient(chat_id: int) -> int | None:
+    return _transient.get(chat_id)
+
+
+def remember_screen(chat_id: int, message_id: int) -> None:
+    _screen[chat_id] = message_id
+
+
+def known_screen(chat_id: int) -> int | None:
+    return _screen.get(chat_id)
+
+
+async def show_screen(
+    message: Message, text: str, reply_markup: InlineKeyboardMarkup | None = None
+) -> None:
+    """Показать экран по команде: правит прошлый экран, иначе отправляет новый.
+
+    Так повторный `/start` не оставляет за собой второе меню: в переписке
+    всегда ровно один экран, по которому и ходят кнопками.
+    """
+    bot = message.bot
+    chat_id = message.chat.id
+    await drop_transient(bot, chat_id)
+
+    screen_id = _screen.get(chat_id)
+    if screen_id is not None:
+        try:
+            await bot.edit_message_text(
+                chat_id=chat_id,
+                message_id=screen_id,
+                text=text,
+                reply_markup=reply_markup,
+            )
+            return
+        except TelegramBadRequest as exc:
+            if "message is not modified" in str(exc):
+                return
+            # Экран мог быть удалён вручную — тогда просто отправим новый.
+            _screen.pop(chat_id, None)
+
+    sent = await message.answer(text, reply_markup=reply_markup)
+    remember_screen(chat_id, sent.message_id)
+
+
+async def drop_transient(bot: Bot, chat_id: int) -> None:
+    """Удалить прошлую служебную реплику, если она ещё существует.
+
+    Ошибку удаления глотаем осознанно: реплику могли уже удалить вручную,
+    а сообщение старше 48 часов Telegram удалять не даёт. Ни то, ни другое
+    не повод ломать сценарий, ради которого человек нажал кнопку.
+    """
+    message_id = _transient.pop(chat_id, None)
+    if message_id is None:
+        return
+    try:
+        await bot.delete_message(chat_id, message_id)
+    except TelegramBadRequest as exc:
+        logger.debug("служебная реплика %s не удалена: %s", message_id, exc)
+    except Exception as exc:  # noqa: BLE001 — уборка не должна ломать сценарий
+        logger.debug("служебная реплика %s не удалена: %s", message_id, exc)
+
+
+async def drop_incoming(message: Message) -> None:
+    """Удалить сообщение человека, смысл которого исчерпан.
+
+    Вызывается только там, где сообщение было частью сценария: введённый
+    адрес, URL, номер инвойса. Вне сценария сообщения не трогаются.
+    """
+    try:
+        await message.delete()
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("сообщение %s не удалено: %s", message.message_id, exc)
+
 
 async def safe_edit(
-    message: Message, text: str, markup: InlineKeyboardMarkup | None = None
+    message: Message, text: str, reply_markup: InlineKeyboardMarkup | None = None
 ) -> None:
+    """Показать экран. Перед этим убирается прошлая служебная реплика.
+
+    Уборка именно здесь, а не в каждом обработчике: любой переход по кнопке
+    означает, что предыдущий результат больше не нужен. Одно место — одно
+    правило, и забыть его в новом обработчике невозможно.
+    """
+    if message.bot is not None and message.chat is not None:
+        await drop_transient(message.bot, message.chat.id)
+        remember_screen(message.chat.id, message.message_id)
     try:
-        await message.edit_text(text, reply_markup=markup)
+        await message.edit_text(text, reply_markup=reply_markup)
     except TelegramBadRequest as exc:
         if "message is not modified" in str(exc):
             return
         # Сообщение могло быть слишком старым для правки — тогда шлём новое.
         if "message can't be edited" in str(exc) or "message to edit not found" in str(exc):
-            await message.answer(text, reply_markup=markup)
+            await show_screen(message, text, reply_markup)
             return
         raise
+
+
+async def say(
+    message: Message, text: str, reply_markup: InlineKeyboardMarkup | None = None
+) -> Message | None:
+    """Служебная реплика вместо экрана: живёт до следующего действия.
+
+    Используется для результатов, которые не являются экраном: подтверждений,
+    предупреждений, ошибок. Прошлая реплика при этом удаляется, поэтому
+    в переписке всегда не больше одной.
+    """
+    if message.bot is not None and message.chat is not None:
+        await drop_transient(message.bot, message.chat.id)
+    sent = await message.answer(text, reply_markup=reply_markup)
+    remember_transient(sent.chat.id, sent.message_id)
+    return sent
 
 
 async def alert(callback: CallbackQuery, message: str) -> None:
@@ -41,11 +180,15 @@ async def alert(callback: CallbackQuery, message: str) -> None:
 
 
 async def report_error(target: Message | CallbackQuery, error: Exception) -> None:
-    """Единая реакция на доменную ошибку."""
+    """Единая реакция на доменную ошибку.
+
+    Ошибка — это служебная реплика, а не экран: она должна исчезнуть, как
+    только человек сделает следующий шаг, а не остаться в переписке навсегда.
+    """
     text = texts.error_text(str(error))
     if isinstance(target, CallbackQuery):
         if target.message is not None:
-            await target.message.answer(text)
+            await say(target.message, text)
         await target.answer()
     else:
-        await target.answer(text)
+        await say(target, text)

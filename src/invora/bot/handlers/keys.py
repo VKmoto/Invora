@@ -62,7 +62,10 @@ async def issue(
 
     await _render(callback, session, merchant)
     if callback.message is not None:
-        # Отдельным сообщением — чтобы ключ остался в истории чата.
+        # Второе намеренное исключение из правила «служебные сообщения
+        # исчезают»: ключ показывается ОДИН раз, и его нужно успеть
+        # скопировать. Хранить его больше негде — в базе лежит только хеш.
+        await ui.drop_transient(callback.message.bot, callback.message.chat.id)
         await callback.message.answer(texts.key_issued_text(issued.full_key))
     await callback.answer("Ключ выпущен")
 

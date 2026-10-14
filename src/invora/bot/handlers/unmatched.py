@@ -85,9 +85,12 @@ async def receive_invoice(
 ) -> None:
     data = await state.get_data()
     unmatched_id = data.get("unmatched_id")
+    # Присланный номер инвойса — часть сценария: после разбора он не нужен.
+    await ui.drop_incoming(message)
     if unmatched_id is None:
         await state.clear()
-        await message.answer(
+        await ui.say(
+            message,
             "Сессия устарела, откройте раздел заново.",
             reply_markup=keyboards.back_to_menu(),
         )
@@ -101,7 +104,8 @@ async def receive_invoice(
             invoice_public_id=message.text or "",
         )
     except MerchantError as exc:
-        await message.answer(
+        await ui.say(
+            message,
             f"{texts.error_text(str(exc))}\n\n"
             "Пришлите другой ID инвойса или нажмите «Отмена».",
             reply_markup=keyboards.cancel_only(),
@@ -109,7 +113,8 @@ async def receive_invoice(
         return
 
     await state.clear()
-    await message.answer(
+    await ui.say(
+        message,
         texts.unmatched_bound_text(transfer, invoice, kind),
         reply_markup=keyboards.back_to_menu(),
     )

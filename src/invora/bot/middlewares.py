@@ -53,7 +53,13 @@ class DbSessionMiddleware(BaseMiddleware):
 
 
 class MerchantMiddleware(BaseMiddleware):
-    """Подложить обработчику мерчанта, соответствующего отправителю."""
+    """Подложить обработчику мерчанта, соответствующего отправителю.
+
+    Здесь же определяется, владелец ли это сервиса. Признак идёт обработчикам
+    как `is_admin`, и по нему открывается админ-пульт. Список владельцев —
+    `INVORA_ADMIN_TELEGRAM_IDS`; пустой список означает, что пульта нет ни
+    у кого, и это безопасное состояние по умолчанию.
+    """
 
     async def __call__(
         self,
@@ -63,18 +69,32 @@ class MerchantMiddleware(BaseMiddleware):
     ) -> Any:
         session: AsyncSession | None = data.get("session")
         user = data.get("event_from_user")
+        settings = data.get("settings")
         if session is None or user is None:
             return await handler(event, data)
+
+        admins = set(getattr(settings, "admin_telegram_ids", []) or [])
+        is_admin = user.id in admins
+        data["is_admin"] = is_admin
 
         merchant, created = await get_or_create_merchant(
             session, user.id, title=user.full_name
         )
-        if merchant.status is not MerchantStatus.ACTIVE:
+        # Владельца сервиса приостановка не останавливает: иначе он не сможет
+        # снять приостановку — ни с себя, ни с кого-либо ещё. Это не лазейка,
+        # а условие восстановления после ошибки.
+        if merchant.status is not MerchantStatus.ACTIVE and not is_admin:
             logger.warning("мерчант %s в статусе %s", merchant.id, merchant.status.value)
-            if isinstance(event, Message):
-                await event.answer("⛔️ Доступ к сервису приостановлен.")
-            elif isinstance(event, CallbackQuery):
-                await event.answer("Доступ приостановлен", show_alert=True)
+            # Отвечаем по наличию метода, а не по классу события. Причина
+            # прозаичная: в тестах события заменены заглушками, и проверка
+            # через isinstance оставляла бы отказ непроверенным — а это ровно
+            # то поведение, которое видит приостановленный мерчант.
+            answer = getattr(event, "answer", None)
+            if callable(answer):
+                if isinstance(event, CallbackQuery):
+                    await answer("Доступ приостановлен", show_alert=True)
+                else:
+                    await answer("⛔️ Доступ к сервису приостановлен.")
             return None
 
         data["merchant"] = merchant

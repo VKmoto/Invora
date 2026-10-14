@@ -105,10 +105,15 @@ async def receive_address(
     data = await state.get_data()
     network = data.get("network")
     symbol = data.get("asset")
+    # Присланный адрес — часть сценария, и после разбора он в переписке
+    # не нужен: длинная строка, которая остаётся навсегда и мешает читать.
+    await ui.drop_incoming(message)
     if not network or not symbol:
         await state.clear()
-        await message.answer(
-            "Сессия устарела, начните заново.", reply_markup=keyboards.back_to_menu()
+        await ui.say(
+            message,
+            "Сессия устарела, начните заново.",
+            reply_markup=keyboards.back_to_menu(),
         )
         return
 
@@ -122,7 +127,8 @@ async def receive_address(
         )
     except MerchantError as exc:
         # Состояние не сбрасываем: пользователь может просто прислать другой адрес.
-        await message.answer(
+        await ui.say(
+            message,
             f"{texts.error_text(str(exc))}\n\n"
             "Пришлите другой адрес или нажмите «Отмена».",
             reply_markup=keyboards.cancel_only(),
@@ -130,8 +136,8 @@ async def receive_address(
         return
 
     await state.clear()
-    await message.answer(
-        texts.wallet_added_text(wallet), reply_markup=keyboards.back_to_menu()
+    await ui.say(
+        message, texts.wallet_added_text(wallet), reply_markup=keyboards.back_to_menu()
     )
 
 

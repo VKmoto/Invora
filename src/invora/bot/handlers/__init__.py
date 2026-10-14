@@ -4,16 +4,18 @@ from __future__ import annotations
 
 from aiogram import Router
 
-from invora.bot.handlers import keys, menu, stats, unmatched, wallets, webhook
+from invora.bot.handlers import admin, keys, menu, stats, unmatched, wallets, webhook
 
 
 def build_router() -> Router:
     """Собрать корневой роутер.
 
-    Порядок важен: `menu` идёт первым, чтобы команды не перехватывались
-    обработчиками состояний.
+    Порядок важен. `admin` идёт первым: у него команда `/admin` и свои
+    callback-данные, и он не должен перехватываться обработчиками состояний.
+    Дальше `menu`, чтобы команды не достались сценариям ввода.
     """
     root = Router(name="invora")
+    root.include_router(admin.router)
     root.include_router(menu.router)
     root.include_router(wallets.router)
     root.include_router(keys.router)

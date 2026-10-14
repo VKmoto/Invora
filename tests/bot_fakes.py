@@ -21,27 +21,84 @@ class SentMessage:
 
 
 @dataclass
+class FakeBot:
+    """Заглушка бота: помнит удалённые и отредактированные по номеру сообщения.
+
+    Нужна потому, что правила эфемерности проверяются именно здесь: удалил ли
+    бот прошлую служебную реплику, убрал ли сообщение человека, поправил ли
+    существующий экран вместо отправки второго меню.
+    """
+
+    deleted: list[tuple[int, int]] = field(default_factory=list)
+    edited: list[tuple[int, int, str]] = field(default_factory=list)
+    fail_delete: bool = False
+    fail_edit: bool = False
+
+    async def delete_message(self, chat_id: int, message_id: int, **kwargs: Any) -> None:
+        if self.fail_delete:
+            from aiogram.exceptions import TelegramBadRequest
+
+            raise TelegramBadRequest(method=None, message="message to delete not found")
+        self.deleted.append((chat_id, message_id))
+
+    async def edit_message_text(
+        self,
+        chat_id: int,
+        message_id: int,
+        text: str,
+        reply_markup: Any = None,
+        **kwargs: Any,
+    ) -> None:
+        if self.fail_edit:
+            from aiogram.exceptions import TelegramBadRequest
+
+            raise TelegramBadRequest(method=None, message="message can't be edited")
+        self.edited.append((chat_id, message_id, text))
+
+
+@dataclass
 class FakeMessage:
     text: str = ""
     user_id: int = 1
     full_name: str = "Тестовый владелец"
+    message_id: int = 100
+    chat_id: int = 1
     sent: list[SentMessage] = field(default_factory=list)
     edits: list[SentMessage] = field(default_factory=list)
+    deleted: int = 0
 
     def __post_init__(self) -> None:
         from types import SimpleNamespace
 
         self.from_user = SimpleNamespace(id=self.user_id, full_name=self.full_name)
+        self.chat = SimpleNamespace(id=self.chat_id)
+        self.bot = FakeBot()
+        self._next_id = self.message_id
 
     async def answer(self, text: str, reply_markup: Any = None, **kwargs: Any) -> FakeMessage:
         self.sent.append(SentMessage(text=text, markup=reply_markup))
-        return self
+        # Ответ получает свой номер: именно его бот запоминает, чтобы удалить
+        # реплику при следующем действии.
+        self._next_id += 1
+        self.message_id = self._next_id
+        child = FakeMessage(
+            text=text,
+            user_id=self.user_id,
+            full_name=self.full_name,
+            message_id=self._next_id,
+            chat_id=self.chat_id,
+        )
+        child.bot = self.bot
+        return child
 
     async def edit_text(
         self, text: str, reply_markup: Any = None, **kwargs: Any
     ) -> FakeMessage:
         self.edits.append(SentMessage(text=text, markup=reply_markup))
         return self
+
+    async def delete(self) -> None:
+        self.deleted += 1
 
     @property
     def last_sent(self) -> SentMessage:

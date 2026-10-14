@@ -29,19 +29,25 @@ async def cmd_start(
     state: FSMContext,
 ) -> None:
     await state.clear()
+    # Команда — это тоже введённые данные: после неё в переписке остаётся
+    # ровно один экран, а не «/start» и меню под ним.
+    await ui.drop_incoming(message)
     if merchant_created:
-        await message.answer(
-            texts.welcome(merchant, created=True), reply_markup=keyboards.main_menu()
+        await ui.show_screen(
+            message, texts.welcome(merchant, created=True), keyboards.main_menu()
         )
         return
     text, markup = await _render_main(session, merchant)
-    await message.answer(text, reply_markup=markup)
+    await ui.show_screen(message, text, markup)
 
 
 @router.message(Command("help"))
 async def cmd_help(message: Message, state: FSMContext) -> None:
     await state.clear()
-    await message.answer(texts.help_text(), reply_markup=keyboards.back_to_menu())
+    await ui.drop_incoming(message)
+    await ui.show_screen(
+        message, texts.help_text(), keyboards.back_to_menu()
+    )
 
 
 @router.message(Command("menu"))
@@ -49,8 +55,9 @@ async def cmd_menu(
     message: Message, session: AsyncSession, merchant: Merchant, state: FSMContext
 ) -> None:
     await state.clear()
+    await ui.drop_incoming(message)
     text, markup = await _render_main(session, merchant)
-    await message.answer(text, reply_markup=markup)
+    await ui.show_screen(message, text, markup)
 
 
 @router.callback_query(F.data == "menu:main")
