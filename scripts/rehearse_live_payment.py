@@ -96,6 +96,14 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--confirmations", type=int, default=3, help="сколько подтверждений требовать"
     )
+    parser.add_argument(
+        "--wait",
+        action="store_true",
+        help="не отправлять самому, а показать сумму и ждать перевода из кошелька",
+    )
+    parser.add_argument(
+        "--wait-minutes", type=int, default=30, help="сколько минут ждать перевода в режиме --wait"
+    )
     return parser.parse_args()
 
 
@@ -129,20 +137,26 @@ async def main() -> int:
         return 1
 
     raw_key = os.environ.get(KEY_VARIABLE, "").strip()
-    if not raw_key:
-        print(f"ОТКАЗ: не задан {KEY_VARIABLE}")
-        return 1
+    private_key = None
+    if raw_key:
+        from tronpy.keys import PrivateKey
 
-    from tronpy.keys import PrivateKey
-
-    try:
-        private_key = PrivateKey(bytes.fromhex(raw_key))
-    except Exception as exc:  # noqa: BLE001
-        print(f"ОТКАЗ: ключ не разобран: {type(exc).__name__}")
+        try:
+            private_key = PrivateKey(bytes.fromhex(raw_key))
+        except Exception as exc:  # noqa: BLE001
+            print(f"ОТКАЗ: ключ не разобран: {type(exc).__name__}")
+            return 1
+    elif not args.wait:
+        print(
+            f"ОТКАЗ: не задан {KEY_VARIABLE}. Либо задайте его, либо запустите "
+            "с --wait: тогда перевод отправляете вы, а скрипт только ждёт."
+        )
         return 1
 
     asset = get_asset("tron", "USDT")
-    sender = private_key.public_key.to_base58check_address()
+    sender = (
+        private_key.public_key.to_base58check_address() if private_key else "отправляете вы"
+    )
     mode = "мягкий путь (округлённая сумма)" if args.soft else "точное совпадение суммы"
 
     print(f"сеть:       {settings.tron_network}")
@@ -231,19 +245,38 @@ async def main() -> int:
             print(f"    курсор установлен на вершину {head}")
 
             to_send = invoice_base if args.soft else invoice_amount
-            print(
-                f"\n[4/6] отправляю {format_raw(to_send, asset.decimals)} USDT "
-                f"({to_send} младших единиц)"
-            )
-            if args.soft:
-                print(f"    на {tail} меньше инвойса: так поступил бы плательщик, округливший сумму")
+            if args.wait:
+                # Отправляет человек из своего кошелька. Так проверяется и то,
+                # что плательщик видит правильную сумму в своём кошельке.
+                print()
+                print("  " + "=" * 58)
+                print("  ОТПРАВЬТЕ ПЕРЕВОД В КОШЕЛЬКЕ:")
+                print(f"    сумма:  {format_raw(to_send, asset.decimals)} USDT")
+                print(f"            ({to_send} младших единиц, если кошелёк спросит)")
+                print(f"    кому:   {args.to}")
+                print(f"    сеть:   Nile (тестовая)")
+                print(f"  Жду до {args.wait_minutes} мин. Скрипт сам увидит платёж.")
+                print("  " + "=" * 58)
+                print(flush=True)
+                transfer_timeout = args.wait_minutes * 60
+            else:
+                print(
+                    f"\n[4/6] отправляю {format_raw(to_send, asset.decimals)} USDT "
+                    f"({to_send} младших единиц)"
+                )
+                if args.soft:
+                    print(
+                        f"    на {tail} меньше инвойса: так поступил бы плательщик, "
+                        "округливший сумму"
+                    )
 
-            client = build_client(settings.tron_network, settings.trongrid_api_key)
-            accepted, info = send(private_key, client, asset, args.to, to_send)
-            if not accepted:
-                print(f"    ОТКАЗ УЗЛА: {info}")
-                return 1
-            print(f"    принято сетью, txID {info}")
+                client = build_client(settings.tron_network, settings.trongrid_api_key)
+                accepted, info = send(private_key, client, asset, args.to, to_send)
+                if not accepted:
+                    print(f"    ОТКАЗ УЗЛА: {info}")
+                    return 1
+                print(f"    принято сетью, txID {info}")
+                transfer_timeout = TRANSFER_TIMEOUT
 
             print("\n[5/6] матчер, конфирмер, доставка")
             matcher = ChainMatcher(
@@ -273,9 +306,9 @@ async def main() -> int:
                 max_attempts=settings.webhook_max_attempts,
             )
 
-            print(f"    ищу перевод в цепи (до {TRANSFER_TIMEOUT} с)…")
+            print(f"    ищу перевод в цепи (до {transfer_timeout} с)…")
             found = False
-            deadline = time.monotonic() + TRANSFER_TIMEOUT
+            deadline = time.monotonic() + transfer_timeout
             while time.monotonic() < deadline:
                 scan = await matcher.scan_once()
                 if scan.transfers_seen or scan.matched or scan.unmatched:

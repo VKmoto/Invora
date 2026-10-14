@@ -92,6 +92,7 @@ class ChainMatcher:
         safe_lag: int = 1,
         start_lag: int = 1,
         max_blocks_per_pass: int = 50,
+        lag_warn_blocks: int = 200,
     ) -> None:
         self._session_factory = session_factory
         self._client = client
@@ -100,6 +101,7 @@ class ChainMatcher:
         self._safe_lag = safe_lag
         self._start_lag = start_lag
         self._max_blocks_per_pass = max_blocks_per_pass
+        self._lag_warn_blocks = max(1, lag_warn_blocks)
 
     async def scan_once(self) -> ScanResult:
         """Один проход: прочитать цепь и записать найденное.
@@ -148,6 +150,25 @@ class ChainMatcher:
 
         result.from_block = from_block
         result.cursor = cursor_block
+
+        # Отставание от вершины. Молчать об этом нельзя: если чтение цепи
+        # медленнее, чем она растёт, разрыв увеличивается, и платежи
+        # не находятся вообще — при этом воркер выглядит работающим.
+        # Проверено на живой сети: перевод пролежал ненайденным 9 минут,
+        # потому что последовательное чтение блоков не успевало за цепью.
+        lag = latest - cursor_block
+        if lag > self._lag_warn_blocks:
+            logger.warning(
+                "%s: матчер отстаёт от вершины на %s блоков (курсор %s, вершина %s). "
+                "Если разрыв растёт, платежи не будут находиться: чтение цепи "
+                "идёт медленнее, чем она растёт. Проверьте параллельность чтения "
+                "блоков и потолок блоков за проход.",
+                self._network,
+                lag,
+                cursor_block,
+                latest,
+            )
+
         if to_block < from_block:
             return result
 

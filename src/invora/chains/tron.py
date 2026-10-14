@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 from dataclasses import dataclass
@@ -265,6 +266,10 @@ class TronClient:
     #: Не путать с `tron_network` (mainnet/nile): в базе сеть всегда "tron".
     network = "tron"
 
+    #: Сколько блоков читать одновременно. Восемь — компромисс: заметно быстрее
+    #: последовательного чтения и не злит публичные узлы пачкой запросов.
+    DEFAULT_CONCURRENCY = 8
+
     def __init__(
         self,
         rpc_urls: list[str],
@@ -272,6 +277,7 @@ class TronClient:
         api_key: str = "",
         timeout: float = 15.0,
         transport: httpx.AsyncBaseTransport | None = None,
+        concurrency: int = DEFAULT_CONCURRENCY,
     ) -> None:
         if not rpc_urls:
             raise ChainError("не задано ни одного Tron RPC")
@@ -279,6 +285,7 @@ class TronClient:
         self._api_key = api_key
         self._timeout = timeout
         self._transport = transport
+        self._concurrency = max(1, concurrency)
         self._preferred = 0
 
     def _headers(self) -> dict[str, str]:
@@ -341,30 +348,65 @@ class TronClient:
         to_block: int,
         addresses: set[str] | frozenset[str],
     ) -> RangeResult:
-        """Читает блоки по одному, останавливаясь на первой ошибке.
+        """Читает блоки пачками по несколько одновременно.
 
-        Этапность здесь принципиальна: адаптер сообщает последний реально
+        Этапность здесь принципиальна: адаптер сообщает последний **непрерывно**
         прочитанный блок, иначе матчер сдвинул бы курсор за пределы прочитанного
-        и платежи из пропущенного блока исчезли бы навсегда.
+        и платежи из пропущенного блока исчезли бы навсегда. Блок после ошибки
+        не засчитывается, даже если успел прочитаться.
+
+        Почему пачками, а не по одному. Tron делает блок каждые 3 секунды.
+        Один запрос `gettransactioninfobyblocknum` из медленной сети идёт около
+        4 секунд, то есть последовательное чтение **медленнее самой цепи**:
+        курсор отстаёт всё сильнее и не догоняет никогда, а платежи не
+        находятся. Проверено на живой сети: матчер отставал на 55 блоков,
+        и разрыв рос. Параллельное чтение превращает 10 блоков из 40 секунд
+        в 4.
 
         Контракты не фильтруются: проверка «тот ли это токен» остаётся
         в матчере, где есть доступ к реестру активов.
         """
         if not addresses:
             return RangeResult(last_block=from_block - 1, complete=True)
+        if to_block < from_block:
+            return RangeResult(last_block=from_block - 1, complete=True)
 
         events: list[TransferEvent] = []
         last_block = from_block - 1
-        for number in range(from_block, to_block + 1):
-            try:
-                block_events = await self.transfers_in_block(number)
-            except ChainError as exc:
-                return RangeResult(
-                    events=events,
-                    last_block=last_block,
-                    complete=False,
-                    error=str(exc),
+        semaphore = asyncio.Semaphore(self._concurrency)
+
+        async def fetch(number: int) -> list[TransferEvent]:
+            async with semaphore:
+                return await self.transfers_in_block(number)
+
+        for start in range(from_block, to_block + 1, self._concurrency):
+            numbers = list(
+                range(start, min(start + self._concurrency, to_block + 1))
+            )
+            results = await asyncio.gather(
+                *(fetch(number) for number in numbers), return_exceptions=True
+            )
+            for number, outcome in zip(numbers, results, strict=True):
+                if isinstance(outcome, BaseException):
+                    reason = (
+                        str(outcome)
+                        if isinstance(outcome, ChainError)
+                        else f"{type(outcome).__name__}: {outcome}"
+                    )
+                    logger.warning(
+                        "блок %s не прочитан (%s): дальше читать нельзя, "
+                        "иначе платежи из пропущенных блоков потеряются",
+                        number,
+                        reason,
+                    )
+                    return RangeResult(
+                        events=events,
+                        last_block=last_block,
+                        complete=False,
+                        error=reason,
+                    )
+                last_block = number
+                events.extend(
+                    event for event in outcome if event.to_address in addresses
                 )
-            last_block = number
-            events.extend(event for event in block_events if event.to_address in addresses)
         return RangeResult(events=events, last_block=last_block, complete=True)

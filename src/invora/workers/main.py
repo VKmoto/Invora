@@ -73,6 +73,7 @@ def build_adapters(settings: Settings) -> list[ChainAdapter]:
                 settings.tron_rpc_urls,
                 api_key=settings.trongrid_api_key,
                 timeout=timeout,
+                concurrency=settings.tron_concurrency,
             )
         )
 
@@ -121,6 +122,7 @@ def build_plan(settings: Settings, session_factory) -> list[tuple[str, float, Ac
             safe_lag=safe_lag,
             start_lag=safe_lag,
             max_blocks_per_pass=max_blocks,
+            lag_warn_blocks=settings.matcher_lag_warn_blocks,
         )
         confirmer = Confirmer(
             session_factory=session_factory,
