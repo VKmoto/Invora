@@ -413,6 +413,13 @@ class UnmatchedTransfer(Base):
     to_address: Mapped[str] = mapped_column(String(128), nullable=False)
     contract: Mapped[str] = mapped_column(String(128), nullable=False)
     amount_raw: Mapped[int] = mapped_column(RawAmount, nullable=False)
+    #: Комментарий к переводу, если сеть его несёт (TON, Solana).
+    #:
+    #: Хранится ради ручной привязки: плательщик часто пишет номер заказа
+    #: прямо в переводе, и если автоматика не сопоставила платёж, мерчант
+    #: должен увидеть эту подсказку, а не гадать по сумме. В Tron и EVM
+    #: комментария у перевода токена нет, там поле остаётся пустым.
+    comment: Mapped[str | None] = mapped_column(String(256))
     resolved_invoice_id: Mapped[int | None] = mapped_column(
         ForeignKey("invoices.id", ondelete="SET NULL")
     )

@@ -283,6 +283,31 @@ class TestFormatting:
         assert "#1" in text
         assert "10.000000 USDT" in text
 
+    def test_unmatched_shows_the_payer_comment(self) -> None:
+        """Комментарий плательщика — главная подсказка при ручной привязке."""
+        transfer = sample_transfer()
+        transfer.comment = "Ref#ch35YTEYb"
+        text = texts.unmatched_text([transfer], {1: sample_wallet()})
+        assert "Ref#ch35YTEYb" in text
+
+    def test_unmatched_without_comment_has_no_empty_line(self) -> None:
+        transfer = sample_transfer()
+        transfer.comment = None
+        text = texts.unmatched_text([transfer], {1: sample_wallet()})
+        assert "💬" not in text
+
+    def test_unmatched_escapes_the_comment(self) -> None:
+        """Комментарий приходит от плательщика, то есть извне.
+
+        Неэкранированный текст сломает разметку сообщения целиком, а в худшем
+        случае позволит вставить чужую ссылку в интерфейс мерчанта.
+        """
+        transfer = sample_transfer()
+        transfer.comment = "<a href='https://зло.example'>клик</a>"
+        text = texts.unmatched_text([transfer], {1: sample_wallet()})
+        assert "<a href" not in text
+        assert "&lt;a href" in text
+
     def test_unmatched_shows_native_coin_not_the_wallet_asset(self) -> None:
         """Монету сети нельзя показывать как актив кошелька.
 

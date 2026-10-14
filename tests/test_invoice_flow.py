@@ -12,7 +12,13 @@ from decimal import Decimal
 from sqlalchemy import func, select
 
 from invora.core.money import to_raw
-from invora.db.models import Invoice, InvoiceStatus, Transaction, UnmatchedTransfer
+from invora.db.models import (
+    Invoice,
+    InvoiceStatus,
+    Transaction,
+    UnmatchedTransfer,
+    Wallet,
+)
 from invora.services.invoices import create_invoice
 from invora.chains.base import NATIVE_CONTRACT
 from invora.services.matching import (
@@ -247,6 +253,206 @@ class TestMatching:
         )
         assert invoice.overpaid_raw == extra
         assert invoice.status is InvoiceStatus.CONFIRMING
+
+
+class TestCommentMatching:
+    """Комментарий к переводу как признак привязки.
+
+    Есть не во всех сетях: в TON и Solana плательщик может приложить текст
+    к переводу, и он доезжает; в Tron и EVM у перевода токена комментария нет
+    вовсе. Где он есть, он надёжнее подбора суммы: сумму человек вводит
+    руками, а номер заказа — копирует.
+    """
+
+    async def test_comment_binds_the_named_invoice(
+        self, session, merchant, wallet, usdt, make_transfer
+    ) -> None:
+        first, _, _ = await make_invoice(session, merchant, wallet, usdt)
+        second, _, _ = await make_invoice(session, merchant, wallet, usdt)
+        # Сумма не совпадает ни с одним инвойсом — спасает только комментарий.
+        amount = first.amount_base_raw // 2
+        assert amount not in (first.amount_raw, second.amount_raw)
+
+        outcome = await record_transfer(
+            session,
+            wallet=wallet,
+            event=make_transfer(amount, comment=f"Ref#{second.public_id}"),
+            expected_contract=usdt.contract,
+        )
+
+        assert outcome.kind is MatchKind.MATCHED
+        assert outcome.invoice_id == second.id, "привязано не к тому инвойсу"
+        assert first.received_raw == 0
+
+    async def test_real_world_comment_format_is_understood(
+        self, session, merchant, wallet, usdt, make_transfer
+    ) -> None:
+        """Формат взят из живой сети: '91 Telegram Stars \\n\\nRef#ch35YTEYb'.
+
+        Именно так выглядят настоящие комментарии к переводам jetton.
+        """
+        invoice, _, _ = await make_invoice(session, merchant, wallet, usdt)
+        comment = f"91 Telegram Stars \n\nRef#{invoice.public_id}"
+
+        outcome = await record_transfer(
+            session,
+            wallet=wallet,
+            event=make_transfer(invoice.amount_base_raw // 3, comment=comment),
+            expected_contract=usdt.contract,
+        )
+
+        assert outcome.kind is MatchKind.MATCHED
+        assert outcome.invoice_id == invoice.id
+
+    async def test_comment_is_stored_for_manual_resolution(
+        self, session, merchant, wallet, usdt, make_transfer
+    ) -> None:
+        """Подсказка плательщика должна дойти до мерчанта.
+
+        Если платёж не сопоставлен автоматически, номер заказа, написанный
+        самим плательщиком, — единственное, по чему мерчант поймёт, куда
+        отнести деньги. Потерять его значит заставить человека угадывать.
+        """
+        await make_invoice(session, merchant, wallet, usdt)
+        await make_invoice(session, merchant, wallet, usdt)
+
+        await record_transfer(
+            session,
+            wallet=wallet,
+            event=make_transfer(1, comment="заказ №77, спасибо"),
+            expected_contract=usdt.contract,
+        )
+
+        stored = (await session.execute(select(UnmatchedTransfer))).scalars().one()
+        assert stored.comment == "заказ №77, спасибо"
+
+    async def test_empty_comment_is_stored_as_nothing(
+        self, session, merchant, wallet, usdt, make_transfer
+    ) -> None:
+        """Пробелы вместо комментария — это отсутствие комментария."""
+        await make_invoice(session, merchant, wallet, usdt)
+        await make_invoice(session, merchant, wallet, usdt)
+        await record_transfer(
+            session,
+            wallet=wallet,
+            event=make_transfer(1, comment="   "),
+            expected_contract=usdt.contract,
+        )
+        stored = (await session.execute(select(UnmatchedTransfer))).scalars().one()
+        assert not stored.comment
+
+    async def test_comment_on_an_inactive_invoice_is_not_matched(
+        self, session, merchant, wallet, usdt, make_transfer
+    ) -> None:
+        """Истёкший инвойс не притягивает платёж, даже если его назвали.
+
+        Иначе оплата уходила бы в закрытый заказ: деньги пришли бы, а товар
+        по ним никто бы не выдал.
+        """
+        expired, _, _ = await make_invoice(session, merchant, wallet, usdt)
+        expired.status = InvoiceStatus.EXPIRED
+        await session.flush()
+
+        outcome = await record_transfer(
+            session,
+            wallet=wallet,
+            event=make_transfer(1, comment=f"Ref#{expired.public_id}"),
+            expected_contract=usdt.contract,
+        )
+
+        assert outcome.kind is MatchKind.UNMATCHED
+        assert expired.received_raw == 0
+
+    async def test_conflicting_signals_are_not_guessed(
+        self, session, merchant, wallet, usdt, make_transfer
+    ) -> None:
+        """Противоречие между комментарием и суммой решает человек, а не мы.
+
+        Комментарий называет один инвойс, сумма совпала с другим. Одно из двух
+        написано ошибочно, и неверная привязка зачислила бы деньги не на тот
+        заказ — это хуже, чем попросить мерчанта подтвердить.
+        """
+        first, _, _ = await make_invoice(session, merchant, wallet, usdt)
+        second, _, _ = await make_invoice(session, merchant, wallet, usdt)
+
+        outcome = await record_transfer(
+            session,
+            wallet=wallet,
+            event=make_transfer(first.amount_raw, comment=f"Ref#{second.public_id}"),
+            expected_contract=usdt.contract,
+        )
+
+        assert outcome.kind is MatchKind.UNMATCHED
+        assert "противоречие" in outcome.reason
+        assert first.received_raw == 0 and second.received_raw == 0
+        count = await session.scalar(select(func.count(UnmatchedTransfer.id)))
+        assert count == 1, "противоречивый перевод не попал в очередь ручной привязки"
+
+    async def test_foreign_invoice_number_is_not_matched(
+        self, session, merchant, wallet, usdt, make_transfer
+    ) -> None:
+        """Чужой номер инвойса ничего не значит."""
+        await make_invoice(session, merchant, wallet, usdt)
+        outcome = await record_transfer(
+            session,
+            wallet=wallet,
+            event=make_transfer(1, comment="Ref#ZZZZZZZZ"),
+            expected_contract=usdt.contract,
+        )
+        # Единственный активный инвойс притянет платёж мягким путём, но
+        # НЕ потому, что номер угадан: причина должна быть про мягкий путь.
+        assert "комментари" not in outcome.reason
+
+    async def test_empty_comment_changes_nothing(
+        self, session, merchant, wallet, usdt, make_transfer
+    ) -> None:
+        invoice, _, _ = await make_invoice(session, merchant, wallet, usdt)
+        outcome = await record_transfer(
+            session,
+            wallet=wallet,
+            event=make_transfer(invoice.amount_raw, comment="   "),
+            expected_contract=usdt.contract,
+        )
+        assert outcome.kind is MatchKind.MATCHED
+        assert outcome.invoice_id == invoice.id
+
+    async def test_comment_is_case_insensitive(
+        self, session, merchant, wallet, usdt, make_transfer
+    ) -> None:
+        invoice, _, _ = await make_invoice(session, merchant, wallet, usdt)
+        await make_invoice(session, merchant, wallet, usdt)
+        outcome = await record_transfer(
+            session,
+            wallet=wallet,
+            event=make_transfer(1, comment=f"ref#{invoice.public_id.upper()}"),
+            expected_contract=usdt.contract,
+        )
+        assert outcome.invoice_id == invoice.id
+
+    async def test_foreign_wallet_invoice_is_not_matched(
+        self, session, merchant, wallet, usdt, make_transfer
+    ) -> None:
+        """Инвойс другого кошелька не должен притягивать наш перевод."""
+        other_wallet = Wallet(
+            merchant_id=merchant.id,
+            network="tron",
+            asset="USDT",
+            address="TXFBqBbqJommqZf7BV8NNYzePh97UmJodJ",
+            address_norm="TXFBqBbqJommqZf7BV8NNYzePh97UmJodJ",
+        )
+        session.add(other_wallet)
+        await session.flush()
+        foreign, _, _ = await make_invoice(session, merchant, other_wallet, usdt)
+
+        outcome = await record_transfer(
+            session,
+            wallet=wallet,
+            event=make_transfer(1, comment=f"Ref#{foreign.public_id}"),
+            expected_contract=usdt.contract,
+        )
+
+        assert outcome.kind is MatchKind.UNMATCHED
+        assert foreign.received_raw == 0
 
 
 class TestNativeTransfers:

@@ -164,6 +164,65 @@ async def record_native_transfer(
     return MatchOutcome(kind=MatchKind.UNMATCHED, reason=reason)
 
 
+def _referenced_invoice(invoices: list[Invoice], comment: str | None) -> Invoice | None:
+    """Инвойс, номер которого плательщик назвал в комментарии к переводу.
+
+    Сравнение идёт по вхождению номера в текст, а не по строгому формату.
+    Причина: люди пишут по-разному — «Ref#ch35YTEYb», «заказ ch35YTEYb»,
+    «ch35YTEYb». Требовать один формат значило бы не понять плательщика там,
+    где он всё сделал правильно.
+
+    Номер инвойса короткий и случайный, поэтому случайное совпадение в тексте
+    маловероятно. И даже при совпадении это не беда: привязка возможна только
+    к АКТИВНОМУ инвойсу ЭТОГО кошелька.
+    """
+    if not comment:
+        return None
+    text = comment.lower()
+    for invoice in invoices:
+        public_id = (invoice.public_id or "").lower()
+        if public_id and public_id in text:
+            return invoice
+    return None
+
+
+async def _queue_unmatched(
+    session: AsyncSession,
+    *,
+    wallet: Wallet,
+    event,
+    reason: str,
+) -> MatchOutcome:
+    """Отправить перевод в очередь ручной привязки.
+
+    Отдельной функцией, потому что причин попасть в неё несколько: нет
+    подходящего инвойса, противоречие между комментарием и суммой. Поведение
+    при этом одно и то же, и повторять вставку в трёх местах не нужно.
+    """
+    session.add(
+        UnmatchedTransfer(
+            wallet_id=wallet.id,
+            network=event.network,
+            tx_hash=event.tx_hash,
+            log_index=event.log_index,
+            block_number=event.block_number,
+            from_address=event.from_address,
+            to_address=event.to_address,
+            contract=event.contract,
+            amount_raw=event.amount_raw,
+            # Подсказка для ручной привязки: плательщик мог написать номер
+            # заказа в комментарии. Терять её нельзя — именно по ней мерчант
+            # и поймёт, к какому заказу отнести деньги.
+            #
+            # Комментарий из одних пробелов — это отсутствие комментария:
+            # иначе в интерфейсе появилась бы пустая строка с подсказкой.
+            comment=(getattr(event, "comment", None) or "").strip() or None,
+        )
+    )
+    await session.flush()
+    return MatchOutcome(kind=MatchKind.UNMATCHED, reason=reason)
+
+
 async def _active_invoices(session: AsyncSession, wallet_id: int) -> list[Invoice]:
     result = await session.execute(
         select(Invoice).where(
@@ -230,9 +289,38 @@ async def record_transfer(
 
     invoices = await _active_invoices(session, wallet.id)
 
-    # 3. Точное совпадение уникальной суммы.
-    matched = next((inv for inv in invoices if inv.amount_raw == event.amount_raw), None)
-    reason = "точное совпадение уникальной суммы"
+    # 3. Комментарий к переводу. Самый явный признак из возможных: плательщик
+    # САМ назвал инвойс, а не мы угадали его по сумме.
+    #
+    # Есть не во всех сетях: в TON и Solana комментарий прикладывается
+    # к переводу и доезжает, в Tron и EVM его у перевода токена нет вовсе.
+    # Поэтому это не замена подбору суммы, а дополнение — и там, где он есть,
+    # он надёжнее: сумма зависит от того, введёт ли человек хвост вручную.
+    referenced = _referenced_invoice(invoices, getattr(event, "comment", None))
+    exact = next((inv for inv in invoices if inv.amount_raw == event.amount_raw), None)
+
+    # 3а. Конфликт признаков разрешается НЕ в пользу одного из них.
+    # Комментарий называет один инвойс, а сумма совпала с другим. Одно из двух
+    # написано ошибочно, и угадывать здесь нельзя: неверная привязка зачислит
+    # деньги не на тот заказ, а это хуже, чем попросить мерчанта подтвердить.
+    if referenced is not None and exact is not None and referenced.id != exact.id:
+        return await _queue_unmatched(
+            session,
+            wallet=wallet,
+            event=event,
+            reason=(
+                f"противоречие: в комментарии указан инвойс #{referenced.id}, "
+                f"а сумма совпала с инвойсом #{exact.id}. Нужна ручная привязка"
+            ),
+        )
+
+    matched = referenced
+    reason = "номер инвойса указан в комментарии к переводу"
+
+    # 4. Точное совпадение уникальной суммы.
+    if matched is None:
+        matched = exact
+        reason = "точное совпадение уникальной суммы"
 
     # 5. Мягкий путь: если активный инвойс ровно один, неоднозначности нет.
     # Привязываем любую положительную сумму, чтобы недоплата стала `partial`,
@@ -243,22 +331,10 @@ async def record_transfer(
 
     if matched is None:
         # 6. Не теряем платёж: он попадёт в очередь ручной привязки.
-        session.add(
-            UnmatchedTransfer(
-                wallet_id=wallet.id,
-                network=event.network,
-                tx_hash=event.tx_hash,
-                log_index=event.log_index,
-                block_number=event.block_number,
-                from_address=event.from_address,
-                to_address=event.to_address,
-                contract=event.contract,
-                amount_raw=event.amount_raw,
-            )
-        )
-        await session.flush()
-        return MatchOutcome(
-            kind=MatchKind.UNMATCHED,
+        return await _queue_unmatched(
+            session,
+            wallet=wallet,
+            event=event,
             reason=f"нет активного инвойса на сумму {event.amount_raw}",
         )
 

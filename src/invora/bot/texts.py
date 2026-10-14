@@ -292,6 +292,10 @@ def unmatched_text(
             f"   от <code>{esc(short_hash(transfer.from_address, 12))}</code>\n"
             f"   tx <code>{esc(short_hash(transfer.tx_hash, 16))}</code>, блок {transfer.block_number}"
         )
+        # Комментарий плательщика — лучшая подсказка при ручной привязке:
+        # номер заказа, написанный им самим, надёжнее любых догадок по сумме.
+        if getattr(transfer, "comment", None):
+            lines.append(f"   💬 <i>{esc(transfer.comment)}</i>")
     return "\n".join(lines)
 
 

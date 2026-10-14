@@ -152,6 +152,7 @@ def make_transfer() -> Callable[..., TransferEvent]:
         tx_hash: str | None = None,
         log_index: int = 0,
         block_number: int = 100,
+        comment: str | None = None,
     ) -> TransferEvent:
         return TransferEvent(
             network="tron",
@@ -162,6 +163,7 @@ def make_transfer() -> Callable[..., TransferEvent]:
             tx_hash=tx_hash or secrets.token_hex(32),
             log_index=log_index,
             block_number=block_number,
+            comment=comment,
         )
 
     return _make

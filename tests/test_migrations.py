@@ -128,6 +128,21 @@ class TestPostgresDdl:
         assert "uq_webhook_dedup" in postgres_ddl
         assert "uq_notification_dedup" in postgres_ddl
 
+    def test_comment_column_exists_on_both_dialects(
+        self, postgres_ddl: str, sqlite_ddl: str
+    ) -> None:
+        """Комментарий к переводу должен появиться в обеих ветках DDL.
+
+        Проверяется отдельно, потому что миграция добавления колонки — это
+        ровно тот случай, когда на SQLite всё работает, а на PostgreSQL
+        колонки нет: тесты идут на SQLite и разницы не заметили бы.
+        """
+        for name, ddl in (("postgres", postgres_ddl), ("sqlite", sqlite_ddl)):
+            assert "comment" in ddl, f"{name}: колонки comment нет в DDL"
+            assert re.search(
+                r"comment\s+VARCHAR\(256\)", ddl, re.IGNORECASE
+            ), f"{name}: comment объявлен не как VARCHAR(256)"
+
     def test_all_tables_present(self, postgres_ddl: str) -> None:
         for table in (
             "merchants",
