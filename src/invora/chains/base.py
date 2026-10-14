@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Protocol
 
@@ -89,6 +90,49 @@ class BlockReader(Protocol):
     async def latest_block(self) -> int: ...
 
     async def block_hash(self, block_number: int) -> str | None: ...
+
+
+class BalanceReader(Protocol):
+    """Минимум, нужный экрану «наши адреса»: сколько на них лежит.
+
+    Отдельный протокол, а не часть `ChainAdapter`. Причина: умение читать
+    переводы нужно воркерам всегда, а баланс — только пульту владельца.
+    Требовать его от каждого адаптера значило бы ломать сборку там, где
+    баланс не нужен вовсе.
+    """
+
+    async def balances(
+        self,
+        addresses: set[str] | frozenset[str],
+        tokens: Sequence[tuple[str, str, int]] = (),
+    ) -> list["AddressBalance"]: ...
+
+
+@dataclass(frozen=True, slots=True)
+class Balance:
+    """Сколько одного актива лежит на адресе, в младших единицах."""
+
+    #: Контракт токена. Пустая строка означает монету сети.
+    contract: str
+    amount_raw: int
+    decimals: int
+    symbol: str
+
+
+@dataclass(frozen=True, slots=True)
+class AddressBalance:
+    """Балансы одного адреса.
+
+    Ошибка лежит рядом с данными, а не вместо них: если монету сети прочитать
+    удалось, а токен — нет, владелец должен увидеть и число, и причину.
+    Молча показать ноль вместо «не смог прочитать» — худшее из возможного:
+    пустой адрес и сломанный провайдер выглядели бы одинаково.
+    """
+
+    network: str
+    address: str
+    balances: list[Balance] = field(default_factory=list)
+    error: str | None = None
 
 
 class ChainAdapter(BlockReader, Protocol):

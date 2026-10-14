@@ -17,17 +17,21 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 
 import httpx
 
 from invora.chains.base import (
     NATIVE_CONTRACT,
+    AddressBalance,
+    Balance,
     ChainError,
     RangeResult,
     TransferEvent,
     UnsupportedAddress,
 )
+from invora.core.assets import NATIVE_DECIMALS, NATIVE_SYMBOLS
 
 logger = logging.getLogger(__name__)
 
@@ -505,6 +509,111 @@ class TronClient:
                     events.append(event)
 
         return RangeResult(events=events, last_block=to_block, complete=True)
+
+    async def balances(
+        self,
+        addresses: set[str] | frozenset[str],
+        tokens: Sequence[tuple[str, str, int]] = (),
+    ) -> list[AddressBalance]:
+        """Балансы адресов: монета сети и указанные токены.
+
+        По одному запросу на адрес и на токен. Для пульта это нормально:
+        адресов у сервиса единицы, и экран открывают руками, а не в цикле
+        воркера.
+
+        Монета сети показывается ВСЕГДА, даже когда на счету ноль: без TRX
+        адрес не может оплатить комиссию, и «0 TRX» — это не пустая строка,
+        а предупреждение. Токены с нулём не показываются: их перечисление
+        ничего не сообщает.
+        """
+        result: list[AddressBalance] = []
+        for raw in sorted(addresses):
+            try:
+                address = normalize_address(str(raw))
+            except UnsupportedAddress as exc:
+                result.append(
+                    AddressBalance(network=self.network, address=str(raw), error=str(exc))
+                )
+                continue
+
+            balances: list[Balance] = []
+            errors: list[str] = []
+            try:
+                amount = await self._native_balance(address)
+                balances.append(
+                    Balance(
+                        contract="",
+                        amount_raw=amount,
+                        decimals=NATIVE_DECIMALS.get(self.network, 6),
+                        symbol=NATIVE_SYMBOLS.get(self.network, "?"),
+                    )
+                )
+            except ChainError as exc:
+                errors.append(f"монета сети: {exc}")
+
+            for contract, symbol, decimals in tokens:
+                try:
+                    amount = await self._trc20_balance(address, contract)
+                except ChainError as exc:
+                    errors.append(f"{symbol}: {exc}")
+                    continue
+                if amount:
+                    balances.append(
+                        Balance(
+                            contract=contract,
+                            amount_raw=amount,
+                            decimals=decimals,
+                            symbol=symbol,
+                        )
+                    )
+
+            result.append(
+                AddressBalance(
+                    network=self.network,
+                    address=address,
+                    balances=balances,
+                    error="; ".join(errors) if errors else None,
+                )
+            )
+        return result
+
+    async def _native_balance(self, address: str) -> int:
+        """Баланс монеты сети в младших единицах (sun)."""
+        data = await self._call("/wallet/getaccount", {"address": address, "visible": True})
+        if data is None or not isinstance(data, dict):
+            # Пустой ответ у Tron означает «аккаунта ещё нет», и это честный
+            # ноль. А вот отсутствие ответа нулём считать нельзя: пустой счёт
+            # и сломанный узел выглядели бы одинаково.
+            raise ChainError(f"getaccount вернул не объект: {data!r}")
+        return int(data.get("balance") or 0)
+
+    async def _trc20_balance(self, address: str, contract: str) -> int:
+        """Баланс TRC20-токена: вызов balanceOf через узел."""
+        try:
+            body = b58check_decode(normalize_address(address))[1:].hex()
+        except UnsupportedAddress as exc:
+            raise ChainError(f"адрес не разобран: {exc}") from exc
+        data = await self._call(
+            "/wallet/triggerconstantcontract",
+            {
+                "owner_address": address,
+                "contract_address": contract,
+                "function_selector": "balanceOf(address)",
+                "parameter": "00" * 12 + body,
+                "visible": True,
+            },
+        )
+        if not isinstance(data, dict):
+            raise ChainError("неожиданный ответ triggerconstantcontract")
+        results = data.get("constant_result") or []
+        if not results:
+            # Пустой результат означает неудачный вызов: контракт мог не
+            # ответить или адрес не подойти. Это ошибка чтения, а не ноль.
+            raise ChainError("контракт не вернул баланс")
+        try:
+            return int(str(results[0]), 16)
+        except ValueError as exc:
+            raise ChainError(f"баланс не разобран: {results[0]!r}") from exc
 
     async def _transfers_by_block(
         self,

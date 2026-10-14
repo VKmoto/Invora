@@ -41,10 +41,19 @@ import asyncio
 import base64
 import binascii
 import re
+from collections.abc import Sequence
 
 import httpx
 
-from invora.chains.base import ChainError, RangeResult, TransferEvent, UnsupportedAddress
+from invora.chains.base import (
+    AddressBalance,
+    Balance,
+    ChainError,
+    RangeResult,
+    TransferEvent,
+    UnsupportedAddress,
+)
+from invora.core.assets import NATIVE_DECIMALS, NATIVE_SYMBOLS
 
 #: Канонический jetton USDT в TON. Проверено на цепи: name = "Tether USD",
 #: symbol = "USD₮", decimals = 6. Адрес сверен с raw-формой, которую отдаёт
@@ -388,6 +397,105 @@ class TonClient:
             complete=complete,
             error=error,
         )
+
+    async def balances(
+        self,
+        addresses: set[str] | frozenset[str],
+        tokens: Sequence[tuple[str, str, int]] = (),
+    ) -> list[AddressBalance]:
+        """Балансы адресов: монета сети и указанные jetton.
+
+        ОСТОРОЖНО С ПАРАМЕТРОМ ФИЛЬТРА, здесь он не тот же, что при чтении
+        переводов. У `/jetton/transfers` фильтр называется `jetton_master`
+        и работает. У `/jetton/wallets` параметр `jetton_master` МОЛЧА
+        ИГНОРИРУЕТСЯ: узел возвращает все кошельки владельца. Проверено
+        запросом — с `jetton_master` вернулось шесть разных монет, и первая
+        из них чужая. Если бы мы взяли её за USDT, на экране оказался бы
+        баланс постороннего токена. Рабочий параметр — `jetton_address`.
+
+        И всё равно результат проверяется на стороне клиента: молча
+        проигнорированный параметр не должен превращаться в неверное число.
+        """
+        result: list[AddressBalance] = []
+        for raw in sorted(addresses):
+            try:
+                address = normalize_address(str(raw))
+            except UnsupportedAddress as exc:
+                result.append(
+                    AddressBalance(network=self.network, address=str(raw), error=str(exc))
+                )
+                continue
+
+            balances: list[Balance] = []
+            errors: list[str] = []
+            try:
+                amount = await self._native_balance(address)
+                balances.append(
+                    Balance(
+                        contract="",
+                        amount_raw=amount,
+                        decimals=NATIVE_DECIMALS.get(self.network, 9),
+                        symbol=NATIVE_SYMBOLS.get(self.network, "?"),
+                    )
+                )
+            except ChainError as exc:
+                errors.append(f"монета сети: {exc}")
+
+            for contract, symbol, decimals in tokens:
+                try:
+                    amount = await self._jetton_balance(address, contract)
+                except ChainError as exc:
+                    errors.append(f"{symbol}: {exc}")
+                    continue
+                if amount:
+                    balances.append(
+                        Balance(
+                            contract=contract,
+                            amount_raw=amount,
+                            decimals=decimals,
+                            symbol=symbol,
+                        )
+                    )
+
+            result.append(
+                AddressBalance(
+                    network=self.network,
+                    address=address,
+                    balances=balances,
+                    error="; ".join(errors) if errors else None,
+                )
+            )
+        return result
+
+    async def _native_balance(self, address: str) -> int:
+        """Баланс монеты сети в нанотонах."""
+        data = await self._get("/accountStates", {"address": address})
+        accounts = data.get("accounts") if isinstance(data, dict) else None
+        if not accounts:
+            # Аккаунта ещё нет: это ноль, а не ошибка чтения.
+            return 0
+        balance = accounts[0].get("balance")
+        if balance is None:
+            raise ChainError("в accountStates нет баланса")
+        return int(balance)
+
+    async def _jetton_balance(self, address: str, contract: str) -> int:
+        """Баланс jetton: кошелёк владельца по конкретному контракту."""
+        data = await self._get(
+            "/jetton/wallets",
+            {"owner_address": address, "jetton_address": contract, "limit": 10},
+        )
+        rows = data.get("jetton_wallets") if isinstance(data, dict) else None
+        wanted = normalize_address(contract)
+        for row in rows or []:
+            if not isinstance(row, dict):
+                continue
+            # Проверка обязательна: если узел проигнорирует фильтр, здесь
+            # окажется чужая монета, и её баланс нельзя показывать как наш.
+            if normalize_address(str(row.get("jetton"))) != wanted:
+                continue
+            return int(row.get("balance") or 0)
+        return 0
 
     async def _transfers_for(
         self, address: str, from_utime: int, to_utime: int

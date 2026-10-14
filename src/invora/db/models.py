@@ -31,6 +31,19 @@ class MerchantStatus(str, enum.Enum):
     BLOCKED = "blocked"
 
 
+class WatchedKind(str, enum.Enum):
+    """Зачем владелец сервиса следит за адресом.
+
+    Разделение не косметическое: «наши» адреса — это деньги бизнеса, и к ним
+    и относится управление балансом. Адреса мерчантов нужны для разбора,
+    и средства на них нам не принадлежат.
+    """
+
+    OURS = "ours"
+    MERCHANT = "merchant"
+    OTHER = "other"
+
+
 class Plan(str, enum.Enum):
     FREE = "free"
     STARTER = "starter"
@@ -629,19 +642,48 @@ class LedgerEntry(Base):
     __tablename__ = "ledger_entries"
 
     id: Mapped[int] = mapped_column(_pk_type(), primary_key=True, autoincrement=True)
-    merchant_id: Mapped[int] = mapped_column(
-        ForeignKey("merchants.id", ondelete="CASCADE"), index=True, nullable=False
+    #: Мерчант, которому принадлежит движение. Пусто — это деньги БИЗНЕСА:
+    #: оплата пакетов, доход на наших адресах. Складывать их с балансом
+    #: мерчанта нельзя, поэтому пустое значение здесь осмысленное, а не забытое.
+    merchant_id: Mapped[int | None] = mapped_column(
+        ForeignKey("merchants.id", ondelete="CASCADE"), index=True
     )
     kind: Mapped[LedgerKind] = mapped_column(_enum(LedgerKind, "ledger_kind"), nullable=False)
     #: Знак задаётся kind: topup положительный, charge отрицательный.
     amount_minor: Mapped[int] = mapped_column(RawAmount, nullable=False)
     currency: Mapped[str] = mapped_column(String(16), nullable=False)
+    #: Знаков после запятой у этой монеты.
+    #:
+    #: Хранится рядом с суммой, потому что без него сумма нечитаема: у USDT
+    #: в Tron шесть знаков, у USDT в BSC — восемнадцать, и «5000000» означает
+    #: 5 USDT в одном случае и 0.000000000005 в другом. Складывать такие числа
+    #: под одним названием нельзя, а восстановить знаковость задним числом
+    #: невозможно: контракт в записи не сохранён.
+    decimals: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
     ref_invoice_id: Mapped[int | None] = mapped_column(
         ForeignKey("invoices.id", ondelete="SET NULL")
     )
+    #: Ссылка на внешний объект, к которому относится движение.
+    #:
+    #: Для дохода бизнеса это «хеш транзакции:индекс лога» — то, по чему
+    #: зачисление опознаётся повторно. Уникальность держит ИНДЕКС, а не
+    #: проверка перед вставкой: две одновременные попытки зачислить один
+    #: перевод прошли бы проверку обе и создали две записи, то есть удвоили
+    #: доход. Проверка остаётся лишь ради понятного сообщения об отказе.
+    external_ref: Mapped[str | None] = mapped_column(String(160))
     description: Mapped[str | None] = mapped_column(String(255))
     created_at: Mapped[datetime] = mapped_column(
         UtcDateTime, default=utcnow, server_default=sa.func.now(), nullable=False
+    )
+
+    __table_args__ = (
+        Index(
+            "uq_ledger_external_ref",
+            "external_ref",
+            unique=True,
+            postgresql_where=sa.text("external_ref IS NOT NULL"),
+            sqlite_where=sa.text("external_ref IS NOT NULL"),
+        ),
     )
 
 
@@ -657,6 +699,41 @@ class AuditLog(Base):
     meta: Mapped[dict | None] = mapped_column(sa.JSON)
     created_at: Mapped[datetime] = mapped_column(
         UtcDateTime, default=utcnow, server_default=sa.func.now(), nullable=False
+    )
+
+
+class WatchedAddress(Base):
+    """Адрес, который владелец сервиса решил помнить.
+
+    Зачем это в базе, а не в голове. Адреса живут дольше сессии: адрес приёма
+    собственных платежей, кошелёк для газа на комиссии, адрес мерчанта,
+    за которым надо присмотреть при разборе. Вставлять длинную строку руками
+    каждый раз — значит однажды вставить не ту и потом искать, почему баланс
+    не сходится.
+
+    Адрес хранится в двух формах: как его ввёл человек (чтобы показать
+    знакомое) и в канонической (чтобы сравнивать и запрашивать). Уникальность
+    по паре «сеть + канонический адрес»: один и тот же адрес в двух написаниях
+    не должен превращаться в две записи.
+    """
+
+    __tablename__ = "watched_addresses"
+
+    id: Mapped[int] = mapped_column(_pk_type(), primary_key=True, autoincrement=True)
+    network: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    address: Mapped[str] = mapped_column(String(128), nullable=False)
+    address_norm: Mapped[str] = mapped_column(String(128), nullable=False)
+    label: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    kind: Mapped[WatchedKind] = mapped_column(
+        _enum(WatchedKind, "watched_kind"), default=WatchedKind.OURS, nullable=False
+    )
+    is_active: Mapped[bool] = mapped_column(default=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        UtcDateTime, default=utcnow, server_default=sa.func.now(), nullable=False
+    )
+
+    __table_args__ = (
+        sa.UniqueConstraint("network", "address_norm", name="uq_watched_address"),
     )
 
 

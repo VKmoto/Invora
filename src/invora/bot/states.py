@@ -29,3 +29,7 @@ class AdminForm(StatesGroup):
 
     bind_invoice = State()
     search_invoice = State()
+    #: Добавление запоминаемого адреса: сеть, адрес, подпись.
+    vault_network = State()
+    vault_address = State()
+    vault_label = State()

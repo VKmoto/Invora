@@ -26,6 +26,7 @@ def admin_menu(*, has_merchants: bool = True) -> InlineKeyboardMarkup:
     builder.button(text="🧾 Платежи", callback_data="admin:invoices:0")
     builder.button(text="⚠️ Несопоставленные", callback_data="admin:unmatched:0")
     builder.button(text="📤 Очередь", callback_data="admin:queue")
+    builder.button(text="💼 Наши адреса", callback_data="admin:vault")
     builder.button(text="⛓ Сети", callback_data="admin:networks")
     builder.button(text="🔄 Обновить", callback_data="admin:main")
     builder.button(text="🕓 Журнал", callback_data="admin:journal")
@@ -173,6 +174,70 @@ def networks(heads_loaded: bool) -> InlineKeyboardMarkup:
 def back_to_admin() -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
     builder.button(text="🏠 Пульт", callback_data="admin:main")
+    builder.adjust(1)
+    return builder.as_markup()
+
+
+def vault_list(rows: list) -> InlineKeyboardMarkup:
+    """Список запомненных адресов: по кнопке на адрес плюс добавление."""
+    builder = InlineKeyboardBuilder()
+    for row in rows:
+        builder.button(
+            text=f"{row.network} · {row.title[:26]}",
+            callback_data=f"admin:vault_card:{row.id}",
+        )
+    builder.adjust(1)
+
+    navigation = InlineKeyboardBuilder()
+    navigation.button(text="➕ Запомнить адрес", callback_data="admin:vault_add")
+    navigation.button(text="🔄 Обновить балансы", callback_data="admin:vault")
+    navigation.button(text="🏠 Пульт", callback_data="admin:main")
+    navigation.adjust(1)
+    builder.attach(navigation)
+    return builder.as_markup()
+
+
+def vault_networks() -> InlineKeyboardMarkup:
+    """Сети, для которых есть адаптер: только они и могут быть запомнены."""
+    builder = InlineKeyboardBuilder()
+    for network in ("tron", "bsc", "ton", "solana"):
+        builder.button(text=network.upper(), callback_data=f"admin:vault_net:{network}")
+    builder.button(text="Отмена", callback_data="admin:vault")
+    builder.adjust(2, 2, 1)
+    return builder.as_markup()
+
+
+def vault_card(*, address_id: int, events: list, is_ours: bool) -> InlineKeyboardMarkup:
+    """Карточка адреса: переводы и учёт дохода.
+
+    В callback-данных кнопки зачисления лежит НЕ индекс в списке, а начало
+    хеша транзакции ВМЕСТЕ с номером лога. Индекс — это ссылка на состояние
+    диалога, которое могло смениться: человек открыл другой адрес, а потом
+    нажал кнопку из старого сообщения, и зачислился бы совсем другой перевод.
+    Номер лога нужен потому, что в одной транзакции может быть несколько
+    переводов на один адрес, и по одному началу хеша они неразличимы.
+    """
+    builder = InlineKeyboardBuilder()
+    for event in events:
+        builder.button(
+            text=f"💳 Зачислить {event.amount_raw} ({event.tx_hash[:8]}…)",
+            callback_data=(
+                f"admin:vault_credit:{address_id}:{event.tx_hash[:12]}:{event.log_index}"
+            ),
+        )
+    if events:
+        builder.adjust(1)
+    builder.button(
+        text="🗑 Убрать из памяти", callback_data=f"admin:vault_forget:{address_id}"
+    )
+    builder.button(text="◀️ К адресам", callback_data="admin:vault")
+    builder.adjust(1)
+    return builder.as_markup()
+
+
+def vault_kind_prompt(*, network: str) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    builder.button(text="Отмена", callback_data="admin:vault")
     builder.adjust(1)
     return builder.as_markup()
 
