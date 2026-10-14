@@ -22,6 +22,7 @@ from datetime import datetime, timezone
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from invora.core.assets import NATIVE_SYMBOLS
 from invora.core.money import classify_payment, covers_invoice
 from invora.db.models import (
     ACTIVE_INVOICE_STATUSES,
@@ -55,12 +56,112 @@ class MatchOutcome:
 
 
 async def _already_recorded(session: AsyncSession, tx_hash: str, log_index: int) -> bool:
-    result = await session.execute(
-        select(Transaction.id).where(
+    """Перевод уже зачислен в инвойс (таблица транзакций).
+
+    Отдельно от `_already_seen`, и это не дублирование. При РУЧНОЙ привязке
+    нас интересует ровно одно: не зачислен ли перевод уже. Сама очередь
+    ручной привязки при этом содержит тот перевод, который мы привязываем,
+    поэтому учитывать её здесь было бы ошибкой — привязка отвергалась бы
+    всегда. Проверено: тесты ручной привязки падают с NameError, если
+    подставить сюда проверку обеих таблиц.
+    """
+    found = await session.scalar(
+        select(Transaction.id)
+        .where(
             Transaction.tx_hash == tx_hash, Transaction.log_index == log_index
         )
+        .limit(1)
     )
-    return result.first() is not None
+    return found is not None
+
+
+async def _already_seen(session: AsyncSession, tx_hash: str, log_index: int) -> bool:
+    """Перевод уже обработан — в инвойсе ИЛИ в очереди ручной привязки.
+
+    Проверять только таблицу транзакций нельзя. Несопоставленный перевод живёт
+    в `unmatched_transfers`, поэтому при повторном чтении того же диапазона
+    вторая вставка нарушила бы уникальность пары (хеш транзакции, индекс лога):
+    проход падал бы с IntegrityError, и матчер перестал бы работать вовсе —
+    выглядя при этом работающим.
+
+    Повторное чтение диапазона — не крайний случай, а штатный режим: окно
+    чтения перекрывается назад, чтобы поймать переводы, появившиеся в индексе
+    с опозданием. Проверено тестом: без этой проверки падение воспроизводится.
+    """
+    if await _already_recorded(session, tx_hash, log_index):
+        return True
+    in_unmatched = await session.scalar(
+        select(UnmatchedTransfer.id)
+        .where(
+            UnmatchedTransfer.tx_hash == tx_hash,
+            UnmatchedTransfer.log_index == log_index,
+        )
+        .limit(1)
+    )
+    return in_unmatched is not None
+
+
+async def record_native_transfer(
+    session: AsyncSession,
+    *,
+    wallet: Wallet,
+    event,
+    now: datetime | None = None,
+) -> MatchOutcome:
+    """Записать нативный перевод (монеты сети) в очередь ручной привязки.
+
+    Зачислить его нельзя: в реестре активов такого контракта нет, и принимать
+    плату монетами сети мы не умеем. Но и молчать нельзя. Проверено на живом
+    платеже: плательщик отправил TRX вместо USDT на точную сумму инвойса,
+    деньги ушли на адрес приёма, а сервис не сказал об этом НИЧЕГО — инвойс
+    остался неоплаченным, в очереди ручной привязки ничего не появилось,
+    в логе тоже. Мерчант видел «деньги не пришли», хотя деньги пришли.
+    Ошибка плательщика опаснее самой себя, когда о ней никто не узнаёт.
+
+    Лишний повод не молчать: у получателя нет ключей, поэтому вернуть перевод
+    он не может. Единственное, что можно сделать, — сказать о нём.
+    """
+    current = now or datetime.now(timezone.utc)  # noqa: F841 — отметка времени
+    if event.to_address != wallet.address_norm:
+        return MatchOutcome(
+            kind=MatchKind.REJECTED,
+            reason=f"получатель {event.to_address} не совпадает с кошельком {wallet.address_norm}",
+        )
+    if await _already_seen(session, event.tx_hash, event.log_index):
+        return MatchOutcome(
+            kind=MatchKind.DUPLICATE, reason="перевод уже обработан ранее"
+        )
+
+    symbol = NATIVE_SYMBOLS.get(event.network, event.contract.upper())
+    invoices = await _active_invoices(session, wallet.id)
+    exact = next((inv for inv in invoices if inv.amount_raw == event.amount_raw), None)
+    if exact is not None:
+        reason = (
+            f"похоже, плательщик отправил {symbol} вместо токена: сумма "
+            f"совпадает с инвойсом #{exact.id} до последней цифры. "
+            "Вернуть перевод нельзя — у сервиса нет ключей от адреса"
+        )
+    else:
+        reason = (
+            f"перевод {symbol} не является оплатой токеном; активного инвойса "
+            f"на сумму {event.amount_raw} нет"
+        )
+
+    session.add(
+        UnmatchedTransfer(
+            wallet_id=wallet.id,
+            network=event.network,
+            tx_hash=event.tx_hash,
+            log_index=event.log_index,
+            block_number=event.block_number,
+            from_address=event.from_address,
+            to_address=event.to_address,
+            contract=event.contract,
+            amount_raw=event.amount_raw,
+        )
+    )
+    await session.flush()
+    return MatchOutcome(kind=MatchKind.UNMATCHED, reason=reason)
 
 
 async def _active_invoices(session: AsyncSession, wallet_id: int) -> list[Invoice]:
@@ -122,8 +223,10 @@ async def record_transfer(
         )
 
     # 2. Идемпотентность.
-    if await _already_recorded(session, event.tx_hash, event.log_index):
-        return MatchOutcome(kind=MatchKind.DUPLICATE, reason="лог уже обработан")
+    if await _already_seen(session, event.tx_hash, event.log_index):
+        return MatchOutcome(
+            kind=MatchKind.DUPLICATE, reason="перевод уже обработан ранее"
+        )
 
     invoices = await _active_invoices(session, wallet.id)
 

@@ -12,6 +12,8 @@ from __future__ import annotations
 
 from html import escape
 
+from invora.chains.base import NATIVE_CONTRACT
+from invora.core.assets import NATIVE_DECIMALS, NATIVE_SYMBOLS
 from invora.core.money import format_raw
 from invora.db.models import ApiKey, Invoice, Merchant, UnmatchedTransfer, Wallet
 from invora.services.merchants import MerchantStats
@@ -268,8 +270,25 @@ def unmatched_text(
         wallet = wallets_by_id.get(transfer.wallet_id)
         asset = wallet.asset if wallet else "?"
         decimals = 6
+        header = f"<b>#{transfer.id}</b>"
+        if transfer.contract == NATIVE_CONTRACT:
+            # Монета сети, а не токен. Показать её как актив кошелька значило бы
+            # соврать: мерчант прочитал бы «1.006897 USDT» там, где пришло
+            # 1.006897 TRX, и решил бы, что платёж дошёл.
+            symbol = NATIVE_SYMBOLS.get(transfer.network, "монета сети")
+            native_decimals = NATIVE_DECIMALS.get(transfer.network, 6)
+            lines.append(
+                f"{header} — {money(transfer.amount_raw, native_decimals)} {esc(symbol)} ⚠️\n"
+                "   <b>Это монета сети, а не токен.</b> Оплатой не считается, "
+                "инвойс не закрыт. Вернуть перевод нельзя: ключей от адреса "
+                "у сервиса нет.\n"
+                f"   от <code>{esc(short_hash(transfer.from_address, 12))}</code>\n"
+                f"   tx <code>{esc(short_hash(transfer.tx_hash, 16))}</code>, "
+                f"блок {transfer.block_number}"
+            )
+            continue
         lines.append(
-            f"<b>#{transfer.id}</b> — {money(transfer.amount_raw, decimals)} {esc(asset)}\n"
+            f"{header} — {money(transfer.amount_raw, decimals)} {esc(asset)}\n"
             f"   от <code>{esc(short_hash(transfer.from_address, 12))}</code>\n"
             f"   tx <code>{esc(short_hash(transfer.tx_hash, 16))}</code>, блок {transfer.block_number}"
         )

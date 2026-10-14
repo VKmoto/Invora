@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import pytest
 
-from invora.chains.base import ChainError, TransferEvent
+from invora.chains.base import NATIVE_CONTRACT, ChainError, TransferEvent
 from invora.chains.tron import (
     TRC20_TRANSFER_TOPIC,
     TronClient,
@@ -284,6 +284,97 @@ class TestModeEquivalence:
         first = await client.transfers_in_range(BLOCK, BLOCK + 1, {TARGET})
         second = await client.transfers_in_range(BLOCK, BLOCK + 1, {TARGET})
         assert [e.dedup_key for e in first.events] == [e.dedup_key for e in second.events]
+
+
+def hex41(address: str) -> str:
+    """Адрес Tron в hex-форме с префиксом 41: так его отдаёт узел."""
+    return "41" + b58check_decode(normalize_address(address))[1:].hex()
+
+
+class TestNativeTransfers:
+    """Нативные переводы TRX: монеты сети вместо токена.
+
+    Зачислять их нельзя — в реестре активов такого контракта нет. Но замечать
+    нужно: на живом платеже плательщик отправил TRX вместо USDT на точную сумму
+    инвойса, и сервис не сказал об этом ничего.
+    """
+
+    @staticmethod
+    def row(
+        *,
+        amount: int = 1_006_897,
+        block: int = BLOCK,
+        contract_type: str = "TransferContract",
+        ret: str = "SUCCESS",
+        to_address: str | None = None,
+        tx: str = "a" * 64,
+    ) -> dict:
+        return {
+            "txID": tx,
+            "blockNumber": block,
+            "ret": [{"contractRet": ret}],
+            "raw_data": {
+                "contract": [
+                    {
+                        "type": contract_type,
+                        "parameter": {
+                            "value": {
+                                "amount": amount,
+                                "owner_address": hex41(SENDER),
+                                "to_address": hex41(to_address or TARGET),
+                            }
+                        },
+                    }
+                ]
+            },
+        }
+
+    async def test_transfer_is_decoded(self) -> None:
+        client = FakeAddressClient(rows=[self.row()])
+        events = await client.native_transfers_in_range(BLOCK, BLOCK + 1, {TARGET})
+
+        assert len(events) == 1
+        event = events[0]
+        assert event.amount_raw == 1_006_897
+        assert event.contract == NATIVE_CONTRACT
+        assert event.to_address == TARGET, "адрес не приведён к base58"
+        assert event.from_address == SENDER
+        assert event.block_number == BLOCK
+        assert event.log_index == 0
+
+    async def test_one_request_per_address(self) -> None:
+        client = FakeAddressClient(rows=[])
+        await client.native_transfers_in_range(BLOCK, BLOCK + 1, {TARGET})
+        assert [path for path, _ in client.v1_calls] == [
+            f"/v1/accounts/{TARGET}/transactions"
+        ]
+
+    async def test_smart_contract_call_is_skipped(self) -> None:
+        """Вызов контракта — это перевод токена, а не монеты сети."""
+        client = FakeAddressClient(rows=[self.row(contract_type="TriggerSmartContract")])
+        assert await client.native_transfers_in_range(BLOCK, BLOCK + 1, {TARGET}) == []
+
+    async def test_failed_transaction_is_skipped(self) -> None:
+        """Упавшая транзакция денег не двигала."""
+        client = FakeAddressClient(rows=[self.row(ret="REVERT")])
+        assert await client.native_transfers_in_range(BLOCK, BLOCK + 1, {TARGET}) == []
+
+    async def test_transfer_outside_range_is_skipped(self) -> None:
+        client = FakeAddressClient(rows=[self.row(block=BLOCK + 500)])
+        assert await client.native_transfers_in_range(BLOCK, BLOCK + 1, {TARGET}) == []
+
+    async def test_zero_amount_is_skipped(self) -> None:
+        client = FakeAddressClient(rows=[self.row(amount=0)])
+        assert await client.native_transfers_in_range(BLOCK, BLOCK + 1, {TARGET}) == []
+
+    async def test_foreign_recipient_is_skipped(self) -> None:
+        client = FakeAddressClient(rows=[self.row(to_address=SENDER)])
+        assert await client.native_transfers_in_range(BLOCK, BLOCK + 1, {TARGET}) == []
+
+    async def test_empty_addresses_make_no_requests(self) -> None:
+        client = FakeAddressClient(rows=[self.row()])
+        assert await client.native_transfers_in_range(BLOCK, BLOCK + 1, set()) == []
+        assert client.v1_calls == []
 
 
 class TestFallbackToBlocks:

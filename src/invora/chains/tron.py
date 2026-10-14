@@ -21,7 +21,13 @@ from dataclasses import dataclass, replace
 
 import httpx
 
-from invora.chains.base import ChainError, RangeResult, TransferEvent, UnsupportedAddress
+from invora.chains.base import (
+    NATIVE_CONTRACT,
+    ChainError,
+    RangeResult,
+    TransferEvent,
+    UnsupportedAddress,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -547,7 +553,108 @@ class TronClient:
                 )
         return RangeResult(events=events, last_block=last_block, complete=True)
 
-    # --- Вспомогательное для чтения по адресам ---
+    async def native_transfers_in_range(
+        self,
+        from_block: int,
+        to_block: int,
+        addresses: set[str] | frozenset[str],
+    ) -> list[TransferEvent]:
+        """Нативные переводы TRX на указанные адреса.
+
+        Нужны не для зачисления — ими платить нельзя, — а чтобы **не молчать**.
+        Плательщик может отправить TRX вместо USDT, и это не редкость:
+        на живом тесте так и произошло. Прежнее поведение было опаснее самой
+        ошибки: перевод приходил на адрес, инвойс оставался неоплаченным,
+        и нигде не появлялось ни строчки — ни в логе, ни в очереди ручной
+        привязки. Мерчант видел «деньги не пришли», хотя деньги пришли.
+
+        Возвращаются события с признаком `NATIVE_CONTRACT` вместо контракта:
+        у нативного перевода контракта нет, а поле обязательное. В реестре
+        активов такого контракта нет, поэтому зачислить его нельзя by design.
+        """
+        if not addresses:
+            return []
+        if to_block < from_block:
+            return []
+
+        window_start = max(0, from_block - self._address_overlap)
+        start_ts = await self._block_timestamp(window_start)
+        end_ts = await self._block_timestamp(to_block)
+
+        events: list[TransferEvent] = []
+        for address in sorted(addresses):
+            body = await self._get(
+                f"/v1/accounts/{address}/transactions",
+                {
+                    "only_to": "true",
+                    "only_confirmed": "true",
+                    "min_timestamp": start_ts,
+                    "max_timestamp": end_ts,
+                    "limit": self._v1_page_size,
+                },
+            )
+            rows = body.get("data") if isinstance(body, dict) else None
+            for row in rows or []:
+                if not isinstance(row, dict):
+                    continue
+                for event in self._decode_native(row, address, window_start, to_block):
+                    if event.to_address != address:
+                        continue  # перевод не на тот адрес, о котором спрашивали
+                    events.append(event)
+        return events
+
+    def _decode_native(
+        self, row: dict, address: str, from_block: int, to_block: int
+    ) -> list[TransferEvent]:
+        """Разобрать один ответ v1: нужны только успешные TransferContract."""
+        block_number = row.get("blockNumber")
+        if not isinstance(block_number, int):
+            return []
+        if not from_block <= block_number <= to_block:
+            return []
+        for ret in row.get("ret") or []:
+            if ret.get("contractRet") not in (None, "SUCCESS"):
+                return []  # перевод не состоялся
+        tx_id = str(row.get("txID") or "")
+        if not tx_id:
+            return []
+        raw_data = row.get("raw_data") or {}
+        events: list[TransferEvent] = []
+        for contract in raw_data.get("contract") or []:
+            if contract.get("type") != "TransferContract":
+                continue  # не нативный перевод: вызов контракта и прочее
+            value = (contract.get("parameter") or {}).get("value") or {}
+            amount = value.get("amount")
+            owner = value.get("owner_address")
+            recipient_raw = value.get("to_address")
+            if not amount or not owner or not recipient_raw:
+                continue
+            try:
+                # Получатель берётся ИЗ ПЕРЕВОДА, а не из запрошенного адреса.
+                # Иначе фильтр «перевод не на наш адрес» перестал бы работать:
+                # получателем всегда оказывался бы тот, кого мы спросили.
+                recipient = normalize_address(str(recipient_raw))
+                sender = normalize_address(str(owner))
+            except UnsupportedAddress:
+                continue
+            events.append(
+                TransferEvent(
+                    network=self.network,
+                    contract=NATIVE_CONTRACT,
+                    from_address=sender,
+                    to_address=recipient,
+                    amount_raw=int(amount),
+                    tx_hash=tx_id,
+                    # У нативного перевода логов нет вовсе, поэтому индекс
+                    # всегда нулевой. Столкновения с токен-переводом быть
+                    # не может: у транзакции один тип контракта.
+                    log_index=0,
+                    block_number=block_number,
+                    block_hash=None,
+                )
+            )
+        return events
+
 
     async def _get(self, path: str, params: dict) -> object:
         """GET к TronGrid v1: другой API и другой формат ответа, чем у узла."""

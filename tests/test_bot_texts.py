@@ -10,6 +10,7 @@ import pytest
 
 from invora.bot import keyboards, texts
 from invora.bot.app import check_settings
+from invora.chains.base import NATIVE_CONTRACT
 from invora.core.assets import assets_for_network
 from invora.core.config import Settings
 from invora.core.security import SecretBox
@@ -281,6 +282,29 @@ class TestFormatting:
         assert "округлил сумму" in text
         assert "#1" in text
         assert "10.000000 USDT" in text
+
+    def test_unmatched_shows_native_coin_not_the_wallet_asset(self) -> None:
+        """Монету сети нельзя показывать как актив кошелька.
+
+        В очереди ручной привязки сумма выводится вместе с активом кошелька,
+        а кошелёк у нас токен-ный. Без отдельной ветки мерчант прочитал бы
+        «10.000000 USDT» там, где пришло 10 TRX, и решил бы, что платёж дошёл.
+        Проверено на живом платеже: так и отправили — TRX вместо USDT.
+        """
+        transfer = sample_transfer()
+        transfer.contract = NATIVE_CONTRACT
+
+        text = texts.unmatched_text([transfer], {1: sample_wallet()})
+
+        assert "USDT" not in text, "монета сети показана как токен"
+        assert "TRX" in text
+        assert "монета сети" in text.lower()
+
+    def test_unmatched_native_explains_it_cannot_be_returned(self) -> None:
+        transfer = sample_transfer()
+        transfer.contract = NATIVE_CONTRACT
+        text = texts.unmatched_text([transfer], {1: sample_wallet()})
+        assert "ключей" in text, "не сказано, что вернуть перевод нельзя"
 
     def test_unmatched_bound_reports_result(self) -> None:
         from invora.db.models import Invoice

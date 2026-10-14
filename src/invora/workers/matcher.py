@@ -21,7 +21,11 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from invora.chains.base import ChainAdapter
 from invora.core.assets import UnknownAsset, get_asset, is_verified
 from invora.db.models import ChainCursor, Wallet
-from invora.services.matching import MatchKind, record_transfer
+from invora.services.matching import (
+    MatchKind,
+    record_native_transfer,
+    record_transfer,
+)
 from invora.workers.cursor import get_or_init_cursor, next_range
 
 logger = logging.getLogger(__name__)
@@ -210,6 +214,31 @@ class ChainMatcher:
                     result.duplicates += 1
                 else:
                     result.rejected += 1
+
+            # 5б. Нативные переводы (монеты сети). Зачислить их нельзя, но
+            # молчать нельзя тем более: плательщик может отправить TRX вместо
+            # USDT — на живом платеже так и произошло, и сервис не сказал
+            # об этом ничего. Способность необязательная: у EVM и TON такого
+            # метода пока нет, и это не должно ломать проход.
+            native_reader = getattr(self._client, "native_transfers_in_range", None)
+            if native_reader is not None:
+                for event in await native_reader(
+                    from_block, outcome.last_block, set(bindings)
+                ):
+                    binding = bindings.get(event.to_address)
+                    if binding is None:
+                        continue
+                    native_match = await record_native_transfer(
+                        session, wallet=binding.wallet, event=event
+                    )
+                    if native_match.kind is MatchKind.UNMATCHED:
+                        result.unmatched += 1
+                        logger.warning(
+                            "нативный перевод на адрес приёма: %s",
+                            native_match.reason,
+                        )
+                    elif native_match.kind is MatchKind.DUPLICATE:
+                        result.duplicates += 1
 
             if outcome.last_block >= from_block:
                 stored = await session.get(ChainCursor, self._network)

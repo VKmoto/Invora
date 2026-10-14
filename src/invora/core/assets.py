@@ -64,6 +64,26 @@ VERIFIED_ASSETS: tuple[Asset, ...] = (TRON_USDT, BSC_USDT, SOLANA_USDC, SOLANA_U
 #: Активы, которые ещё нельзя включать в проде.
 UNVERIFIED_ASSETS: tuple[Asset, ...] = (TON_USDT,)
 
+#: Монеты сетей: как они называются в кошельке и сколько у них знаков после
+#: запятой. Нужны не для приёма платежей — принимать монеты сети мы не умеем, —
+#: а чтобы СКАЗАТЬ плательщику, что он отправил не то.
+#:
+#: Без этого несопоставленный перевод TRX показался бы мерчанту как «USDT»:
+#: в очереди ручной привязки сумма выводится вместе с активом кошелька, а
+#: кошелёк у нас токен-ный. Мерчант прочитал бы «1.006897 USDT» там, где
+#: пришло 1.006897 TRX, и решил бы, что платёж дошёл. Проверено на живом
+#: платеже: именно так и отправили.
+NATIVE_SYMBOLS: dict[str, str] = {
+    "tron": "TRX",
+    "bsc": "BNB",
+    "ton": "TON",
+    "solana": "SOL",
+}
+
+#: Знаков после запятой у монеты сети: TRX считается в sun (6), BNB в wei (18),
+#: TON и SOL в нано (9).
+NATIVE_DECIMALS: dict[str, int] = {"tron": 6, "bsc": 18, "ton": 9, "solana": 9}
+
 REGISTRY: dict[tuple[str, str], Asset] = {
     (asset.network, asset.symbol.upper()): asset
     for asset in (*VERIFIED_ASSETS, *UNVERIFIED_ASSETS)
