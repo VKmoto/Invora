@@ -10,12 +10,14 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from html import escape
 
 from invora.chains.base import NATIVE_CONTRACT
 from invora.core.assets import NATIVE_DECIMALS, NATIVE_SYMBOLS
 from invora.core.money import format_raw
 from invora.db.models import ApiKey, Invoice, Merchant, UnmatchedTransfer, Wallet
+from invora.db.models import utcnow
 from invora.services.merchants import MerchantStats
 
 STATUS_LABELS = {
@@ -325,6 +327,136 @@ def recent_payments_text(rows: list[tuple]) -> str:
             f"<code>{esc(short_hash(invoice.public_id, 12))}</code>\n"
             f"  tx <code>{esc(short_hash(tx_hash, 16))}</code>"
         )
+    return "\n".join(lines)
+
+
+#: Что делать по каждому состоянию счёта. Подсказка адресована мерчанту,
+#: а не покупателю: он перескажет её клиенту своими словами.
+STATUS_HINTS = {
+    "pending": "ждём оплату — отправьте клиенту точную сумму с «хвостом»",
+    "partial": "пришла часть суммы: доплата зачтётся, если клиент дошлёт остаток",
+    "confirming": "платёж найден в цепи, ждём подтверждений — товар пока не выдавайте",
+    "paid": "оплачен — можно выдавать товар",
+    "expired": "срок вышел: создайте новый счёт, этот уже не оплатится по хвосту",
+    "cancelled": "счёт отменён",
+}
+
+
+#: Значок состояния перевода. Откат помечен отдельно и заметно: платёж,
+#: исчезнувший из цепи, — это отозванный товар, и узнать о нём надо сразу.
+TRANSFER_MARKS = {
+    "detected": "⏳",
+    "confirming": "🔄",
+    "confirmed": "✅",
+    "reorged": "⚠️",
+}
+
+
+def payments_text(
+    rows: list[tuple], *, page: int, pages: int, total: int
+) -> str:
+    """Список зачислений с листанием.
+
+    Пустой список и отсутствие страниц — разные вещи, поэтому общее число
+    показывается всегда: иначе непонятно, платежей правда нет или их
+    не видно из-за листания.
+    """
+    if not total:
+        return (
+            "💸 <b>Платежи</b>\n\nПлатежей пока нет.\n\n"
+            "<i>Как только клиент оплатит счёт, платёж появится здесь, "
+            "а ваш бот получит событие вебхука.</i>"
+        )
+    lines = [
+        f"💸 <b>Платежи</b> — всего {total}, страница {page + 1} из {max(1, pages)}",
+        "",
+    ]
+    for invoice, transfer in rows:
+        status = getattr(transfer.status, "value", str(transfer.status))
+        mark = TRANSFER_MARKS.get(status, "•")
+        stamp = ""
+        if invoice.paid_at:
+            stamp = " · " + invoice.paid_at.strftime("%d.%m %H:%M")
+        lines.append(
+            f"{mark} <b>{money(transfer.amount_raw, invoice.decimals)} "
+            f"{esc(invoice.asset)}</b>{stamp}\n"
+            f"  счёт <code>{esc(invoice.public_id)}</code>, "
+            f"tx <code>{esc(short_hash(transfer.tx_hash, 12))}</code>"
+        )
+    if any(
+        getattr(transfer.status, "value", "") == "reorged" for _inv, transfer in rows
+    ):
+        lines += [
+            "",
+            "⚠️ <i>Перевод исчез из цепи (реорг). Товар по такому платежу "
+            "надо отозвать.</i>",
+        ]
+    return "\n".join(lines)
+
+
+def invoice_card_text(card, *, now: datetime | None = None) -> str:  # noqa: ANN001
+    """Карточка счёта: всё, что нужно, чтобы ответить «что с ним?».
+
+    Сумма показывается ровно та, которую должен отправить клиент, вместе
+    с адресом: без этого мерчанту нечего переслать покупателю, и он идёт
+    читать логи своего бота.
+    """
+    invoice = card.invoice
+    current = now or utcnow()
+    status = invoice.status.value
+    lines = [
+        f"🧾 <b>Счёт {esc(invoice.public_id)}</b>",
+        "",
+        f"Состояние: <b>{esc(STATUS_LABELS.get(status, status))}</b> "
+        f"— {esc(STATUS_HINTS.get(status, ''))}",
+        f"К оплате: <b>{money(invoice.amount_raw, invoice.decimals)} "
+        f"{esc(invoice.asset)}</b> ({esc(invoice.network)})",
+    ]
+    if invoice.received_raw:
+        lines.append(
+            f"Получено: <b>{money(invoice.received_raw, invoice.decimals)}</b>"
+            + (
+                f", переплата {money(invoice.overpaid_raw, invoice.decimals)}"
+                if invoice.overpaid_raw
+                else ""
+            )
+        )
+    if card.wallet is not None:
+        lines.append(f"Адрес: <code>{esc(card.wallet.address_norm)}</code>")
+
+    if status in ("pending", "partial"):
+        left = invoice.expires_at - current
+        minutes = int(left.total_seconds() // 60)
+        if minutes > 0:
+            lines.append(f"Осталось: <b>{minutes} мин</b>")
+        else:
+            lines.append("Срок истёк — обновите состояние.")
+        if card.transactions:
+            # Перевод уже виден, а состояние ещё не сменилось: показываем это
+            # прямо, чтобы карточка не противоречила сама себе. Мерчант должен
+            # понимать, что деньги на подходе, даже если статус отстал.
+            lines.append(
+                f"Найден перевод: подтверждений <b>{card.confirmations}</b> "
+                f"из {invoice.confirmations_required}"
+            )
+    if status == "confirming":
+        lines.append(
+            f"Подтверждений: <b>{card.confirmations}</b> "
+            f"из {invoice.confirmations_required}"
+        )
+    if invoice.paid_at:
+        lines.append(f"Оплачен: {invoice.paid_at.strftime('%d.%m %H:%M UTC')}")
+
+    if card.transactions:
+        lines += ["", "<b>Переводы</b>"]
+        for item in card.transactions:
+            lines.append(
+                f"· {money(item.amount_raw, invoice.decimals)} {esc(invoice.asset)} "
+                f"— <code>{esc(short_hash(item.tx_hash, 16))}</code>, "
+                f"подтверждений {item.confirmations}"
+            )
+    else:
+        lines += ["", "<i>Переводов по этому счёту ещё не было.</i>"]
     return "\n".join(lines)
 
 

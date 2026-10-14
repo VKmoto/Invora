@@ -412,8 +412,10 @@ class TestStatsFlow:
         assert "Всего инвойсов: <b>1</b>" in callback.message.last_edit.text
 
     async def test_payments_without_data(self, session, merchant) -> None:
+        from invora.bot.handlers import payments
+
         callback = FakeCallbackQuery(data="menu:payments")
-        await stats.show_payments(callback, session, merchant)
+        await payments.show_payments(callback, session, merchant)
         assert "пока нет" in callback.message.last_edit.text
 
 

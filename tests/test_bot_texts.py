@@ -56,6 +56,12 @@ HANDLED_CALLBACKS = {
     "hook:clear",
     "hook:resend:1",
     "unm:bind:1",
+    # Платежи и счета.
+    "pay:list:0",
+    "pay:list:1",
+    "pay:list:2",
+    "pay:card:1",
+    "pay:find",
     # Пульт владельца сервиса.
     "admin:main",
     "admin:networks",
@@ -387,6 +393,34 @@ class TestFormatting:
         assert "ровно её" in text
 
 
+def _payments_callbacks() -> set[str]:
+    """Кнопки раздела платежей: список, листание, карточка, поиск."""
+    from types import SimpleNamespace
+
+    invoice = SimpleNamespace(
+        id=1, public_id="inv_test_0001", asset="USDT", network="tron", decimals=6
+    )
+    transfer = SimpleNamespace(
+        amount_raw=1_000_000,
+        tx_hash="ab" * 32,
+        status=SimpleNamespace(value="confirmed"),
+    )
+    row = (invoice, transfer)
+
+    produced: set[str] = set()
+    # Одна страница: листания нет.
+    produced |= callback_data_of(
+        keyboards.payments_menu([row], page=0, pages=1)
+    )
+    # Середина: обе стрелки.
+    produced |= callback_data_of(keyboards.payments_menu([row], page=1, pages=3))
+    # Последняя страница: только «назад».
+    produced |= callback_data_of(keyboards.payments_menu([row], page=2, pages=3))
+    produced |= callback_data_of(keyboards.payments_menu([], page=0, pages=1))
+    produced |= callback_data_of(keyboards.invoice_card_menu(invoice_id=1))
+    return produced
+
+
 def _admin_callbacks() -> set[str]:
     """Все кнопки админ-пульта: они тоже обязаны иметь обработчик.
 
@@ -543,6 +577,7 @@ class TestCallbackConsistency:
             )
         )
         produced |= callback_data_of(keyboards.unmatched_menu([sample_transfer()]))
+        produced |= _payments_callbacks()
         produced |= _admin_callbacks()
         return produced
 
@@ -556,9 +591,18 @@ class TestCallbackConsistency:
     def test_no_handler_is_orphaned(self) -> None:
         produced = self._all_produced()
         orphans = HANDLED_CALLBACKS - produced
-        # menu:payments и menu:help достижимы не с главного экрана, остальное
-        # должно быть доступно кнопкой.
-        assert orphans <= {"menu:payments", "menu:help"}, f"мёртвые обработчики: {orphans}"
+        # menu:help достижим только из главного меню, которое здесь уже
+        # собрано, поэтому в списке исключений его быть не должно.
+        assert orphans <= {"menu:help"}, f"мёртвые обработчики: {orphans}"
+
+    def test_payments_screen_is_reachable(self) -> None:
+        """Экран платежей обязан быть достижим кнопкой.
+
+        Он уже был написан и недостижим: обработчик `menu:payments` жил,
+        а кнопки к нему не было ни в одной клавиатуре. Тест следит, чтобы
+        это не повторилось ни с этим экраном, ни с новым.
+        """
+        assert "menu:payments" in callback_data_of(keyboards.main_menu())
 
     def test_callback_data_fits_telegram_limit(self) -> None:
         too_long = {value for value in self._all_produced() if len(value.encode()) > CALLBACK_LIMIT}

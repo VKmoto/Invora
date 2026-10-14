@@ -1,0 +1,345 @@
+"""Платежи и счета: список, поиск по номеру, карточка счёта.
+
+Главное свойство, которое здесь проверяется: **чужой счёт не открывается**.
+Счета мерчантов лежат в одной таблице, и поиск по номеру — первое место, где
+ошибка в фильтре показала бы одному мерчанту адрес кошелька и суммы другого.
+"""
+
+from __future__ import annotations
+
+from datetime import timedelta
+from decimal import Decimal
+
+import pytest
+
+from invora.bot import texts
+from invora.bot.handlers import payments as handler
+from invora.bot.states import InvoiceForm
+from invora.core.money import Asset, to_raw
+from invora.db.models import (
+    Invoice,
+    InvoiceStatus,
+    Merchant,
+    Transaction,
+    TransactionStatus,
+    utcnow,
+)
+from invora.services.invoices import create_invoice
+from invora.services.merchants import (
+    MerchantError,
+    add_wallet,
+    invoice_card,
+    invoice_card_by_public_id,
+    payments_count,
+    recent_payments,
+)
+from tests.bot_fakes import FakeCallbackQuery, FakeMessage, FakeState
+
+USDT_CONTRACT = "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t"
+USDT = Asset(network="tron", symbol="USDT", contract=USDT_CONTRACT, decimals=6)
+PAYER = "TXFBqBbqJommqZf7BV8NNYzePh97UmJodJ"
+
+
+async def _wallet(session, merchant):  # noqa: ANN001, ANN202
+    return await add_wallet(
+        session, merchant, network="tron", asset_symbol="USDT", address=USDT_CONTRACT
+    )
+
+
+async def _invoice(session, merchant, wallet, *, amount: str = "10"):  # noqa: ANN001, ANN202
+    invoice, _, _ = await create_invoice(
+        session,
+        merchant=merchant,
+        wallet=wallet,
+        asset=USDT,
+        amount_base_raw=to_raw(Decimal(amount), 6),
+        confirmations_required=19,
+        ttl_seconds=1800,
+        tolerance_bps=100,
+    )
+    return invoice
+
+
+async def _transfer(
+    session,  # noqa: ANN001
+    invoice: Invoice,
+    wallet,  # noqa: ANN001
+    *,
+    amount_raw: int = 10_000_000,
+    tx_hash: str = "ab" * 32,
+    status: TransactionStatus = TransactionStatus.CONFIRMED,
+    confirmations: int = 19,
+) -> Transaction:
+    transfer = Transaction(
+        invoice_id=invoice.id,
+        wallet_id=wallet.id,
+        network=invoice.network,
+        tx_hash=tx_hash,
+        log_index=0,
+        block_number=1,
+        from_address=PAYER,
+        to_address=wallet.address_norm,
+        contract=invoice.contract,
+        amount_raw=amount_raw,
+        confirmations=confirmations,
+        status=status,
+    )
+    session.add(transfer)
+    await session.flush()
+    return transfer
+
+
+class TestList:
+    async def test_empty_list_says_so(self, session, merchant) -> None:
+        callback = FakeCallbackQuery(data="menu:payments", message=FakeMessage())
+
+        await handler.show_payments(callback, session, merchant)
+
+        assert "Платежей пока нет" in callback.message.last_edit.text
+
+    async def test_paid_invoice_is_listed_with_its_number(self, session, merchant) -> None:
+        wallet = await _wallet(session, merchant)
+        invoice = await _invoice(session, merchant, wallet)
+        await _transfer(session, invoice, wallet)
+
+        callback = FakeCallbackQuery(data="menu:payments", message=FakeMessage())
+        await handler.show_payments(callback, session, merchant)
+
+        text = callback.message.last_edit.text
+        assert invoice.public_id in text
+        assert "10.000000 USDT" in text
+
+    async def test_pending_transfer_is_marked_not_hidden(self, session, merchant) -> None:
+        """«Пришёл, но подтверждается» — это другой ответ покупателю."""
+        wallet = await _wallet(session, merchant)
+        invoice = await _invoice(session, merchant, wallet)
+        await _transfer(
+            session, invoice, wallet, status=TransactionStatus.CONFIRMING, confirmations=3
+        )
+
+        callback = FakeCallbackQuery(data="menu:payments", message=FakeMessage())
+        await handler.show_payments(callback, session, merchant)
+
+        assert "🔄" in callback.message.last_edit.text
+
+    async def test_reorged_transfer_is_warned_about(self, session, merchant) -> None:
+        """Платёж, исчезнувший из цепи, обязан быть заметен."""
+        wallet = await _wallet(session, merchant)
+        invoice = await _invoice(session, merchant, wallet)
+        await _transfer(session, invoice, wallet, status=TransactionStatus.REORGED)
+
+        callback = FakeCallbackQuery(data="menu:payments", message=FakeMessage())
+        await handler.show_payments(callback, session, merchant)
+
+        text = callback.message.last_edit.text
+        assert "⚠️" in text
+        assert "реорг" in text
+
+    async def test_pagination_walks_pages(self, session, merchant) -> None:
+        wallet = await _wallet(session, merchant)
+        for index in range(handler.PER_PAGE + 2):
+            invoice = await _invoice(session, merchant, wallet)
+            await _transfer(session, invoice, wallet, tx_hash=f"{index:02x}" * 32)
+
+        assert await payments_count(session, merchant) == handler.PER_PAGE + 2
+
+        first = FakeCallbackQuery(data="menu:payments", message=FakeMessage())
+        await handler.show_payments(first, session, merchant)
+        assert f"страница 1 из 2" in first.message.last_edit.text
+
+        second = FakeCallbackQuery(data="pay:list:1", message=FakeMessage())
+        await handler.show_page(second, session, merchant)
+        assert "страница 2 из 2" in second.message.last_edit.text
+
+    async def test_page_beyond_the_end_is_clamped(self, session, merchant) -> None:
+        """Кнопка со старым номером страницы не должна показывать пустоту."""
+        wallet = await _wallet(session, merchant)
+        invoice = await _invoice(session, merchant, wallet)
+        await _transfer(session, invoice, wallet)
+
+        callback = FakeCallbackQuery(data="pay:list:99", message=FakeMessage())
+        await handler.show_page(callback, session, merchant)
+
+        assert "страница 1 из 1" in callback.message.last_edit.text
+
+    async def test_only_own_payments_are_counted(self, session, merchant) -> None:
+        """В списке не должно быть платежей другого мерчанта."""
+        other = Merchant(telegram_id=999_111, title="Чужой")
+        session.add(other)
+        await session.flush()
+        other_wallet = await _wallet(session, other)
+        other_invoice = await _invoice(session, other, other_wallet)
+        await _transfer(session, other_invoice, other_wallet)
+
+        assert await payments_count(session, merchant) == 0
+        assert await recent_payments(session, merchant) == []
+
+
+class TestCard:
+    async def test_card_shows_amount_address_and_hint(self, session, merchant) -> None:
+        wallet = await _wallet(session, merchant)
+        invoice = await _invoice(session, merchant, wallet)
+
+        callback = FakeCallbackQuery(
+            data=f"pay:card:{invoice.id}", message=FakeMessage()
+        )
+        await handler.show_card(callback, session, merchant)
+
+        text = callback.message.last_edit.text
+        assert invoice.public_id in text
+        # Сумма со «хвостом» уникальности — ровно та, которую должен отправить
+        # покупатель, а не круговая базовая.
+        assert texts.money(invoice.amount_raw, invoice.decimals) in text
+        assert wallet.address_norm in text
+        assert "ждём оплату" in text
+
+    async def test_card_shows_exact_amount_with_tail(self, session, merchant) -> None:
+        """Мерчант пересылает покупателю ТУ ЖЕ сумму, что требует система."""
+        wallet = await _wallet(session, merchant)
+        invoice = await _invoice(session, merchant, wallet)
+        expected = texts.money(invoice.amount_raw, invoice.decimals)
+
+        card = await invoice_card(session, merchant, invoice_id=invoice.id)
+
+        assert expected in texts.invoice_card_text(card)
+        assert invoice.amount_raw % 10**6 != 0, "хвост уникальности потерялся"
+
+    async def test_card_shows_confirmations_while_confirming(self, session, merchant) -> None:
+        wallet = await _wallet(session, merchant)
+        invoice = await _invoice(session, merchant, wallet)
+        invoice.status = InvoiceStatus.CONFIRMING
+        await _transfer(
+            session, invoice, wallet, status=TransactionStatus.CONFIRMING, confirmations=7
+        )
+
+        card = await invoice_card(session, merchant, invoice_id=invoice.id)
+
+        assert "7" in texts.invoice_card_text(card)
+
+    async def test_card_does_not_contradict_itself(self, session, merchant) -> None:
+        """Перевод виден, а состояние ещё «ожидает оплаты» — это надо сказать.
+
+        Такое случается, когда состояние счёта отстало от цепи. Карточка,
+        которая молчит об уже найденном переводе, выглядит как ошибка.
+        """
+        wallet = await _wallet(session, merchant)
+        invoice = await _invoice(session, merchant, wallet)
+        await _transfer(
+            session, invoice, wallet, status=TransactionStatus.DETECTED, confirmations=0
+        )
+
+        card = await invoice_card(session, merchant, invoice_id=invoice.id)
+
+        assert "Найден перевод" in texts.invoice_card_text(card)
+
+    async def test_card_shows_remaining_time(self, session, merchant) -> None:
+        wallet = await _wallet(session, merchant)
+        invoice = await _invoice(session, merchant, wallet)
+
+        card = await invoice_card(session, merchant, invoice_id=invoice.id)
+        text = texts.invoice_card_text(card, now=invoice.expires_at - timedelta(minutes=5))
+
+        assert "5 мин" in text
+
+    async def test_expired_invoice_tells_what_to_do(self, session, merchant) -> None:
+        wallet = await _wallet(session, merchant)
+        invoice = await _invoice(session, merchant, wallet)
+        invoice.status = InvoiceStatus.EXPIRED
+
+        card = await invoice_card(session, merchant, invoice_id=invoice.id)
+
+        assert "создайте новый счёт" in texts.invoice_card_text(card)
+
+    async def test_card_is_built_even_without_a_wallet(self, session, merchant) -> None:
+        """Кошелёк мог быть удалён — карточка обязана открыться всё равно."""
+        wallet = await _wallet(session, merchant)
+        invoice = await _invoice(session, merchant, wallet)
+        await session.delete(wallet)
+        await session.flush()
+
+        card = await invoice_card(session, merchant, invoice_id=invoice.id)
+
+        assert texts.money(invoice.amount_raw, invoice.decimals) in texts.invoice_card_text(card)
+
+
+class TestAccess:
+    async def test_another_merchants_invoice_is_not_opened(self, session, merchant) -> None:
+        """Ключевое свойство: чужой счёт не открывается ни по номеру, ни по id.
+
+        Здесь лежат адреса кошельков и суммы. Ошибка в фильтре показала бы их
+        постороннему, который просто угадал номер.
+        """
+        other = Merchant(telegram_id=999_222, title="Чужой")
+        session.add(other)
+        await session.flush()
+        other_wallet = await _wallet(session, other)
+        other_invoice = await _invoice(session, other, other_wallet)
+
+        with pytest.raises(MerchantError, match="не найден"):
+            await invoice_card(session, merchant, invoice_id=other_invoice.id)
+        with pytest.raises(MerchantError, match="не найден"):
+            await invoice_card_by_public_id(
+                session, merchant, other_invoice.public_id
+            )
+
+    async def test_handler_refuses_another_merchants_invoice(self, session, merchant) -> None:
+        """Отказ доходит до экрана, а не превращается в пустую карточку."""
+        other = Merchant(telegram_id=999_333, title="Чужой")
+        session.add(other)
+        await session.flush()
+        other_wallet = await _wallet(session, other)
+        other_invoice = await _invoice(session, other, other_wallet)
+        callback = FakeCallbackQuery(
+            data=f"pay:card:{other_invoice.id}", message=FakeMessage()
+        )
+
+        await handler.show_card(callback, session, merchant)
+
+        assert callback.message.edits == [], "чужой счёт всё-таки показан"
+        assert "не найден" in callback.last_answer[0]
+
+
+class TestSearch:
+    async def test_search_finds_invoice_by_number(self, session, merchant) -> None:
+        wallet = await _wallet(session, merchant)
+        invoice = await _invoice(session, merchant, wallet)
+        state = FakeState()
+        message = FakeMessage(text=invoice.public_id)
+
+        await handler.receive_number(message, state, session, merchant)
+
+        assert invoice.public_id in message.last_sent.text
+        assert state.clear_calls == 1
+
+    async def test_unknown_number_keeps_search_open(self, session, merchant) -> None:
+        """Опечатка не должна заставлять начинать поиск заново."""
+        state = FakeState()
+        message = FakeMessage(text="нет-такого-счёта")
+
+        await handler.receive_number(message, state, session, merchant)
+
+        assert "не найден" in message.last_sent.text
+        assert state.clear_calls == 0
+
+    async def test_search_does_not_leak_another_merchants_invoice(
+        self, session, merchant
+    ) -> None:
+        other = Merchant(telegram_id=999_444, title="Чужой")
+        session.add(other)
+        await session.flush()
+        other_wallet = await _wallet(session, other)
+        other_invoice = await _invoice(session, other, other_wallet)
+        message = FakeMessage(text=other_invoice.public_id)
+
+        await handler.receive_number(message, FakeState(), session, merchant)
+
+        assert "не найден" in message.last_sent.text
+
+    async def test_search_prompt_sets_the_state(self, session, merchant) -> None:
+        state = FakeState()
+        callback = FakeCallbackQuery(data="pay:find", message=FakeMessage())
+
+        await handler.ask_number(callback, state, merchant)
+
+        assert state.state == InvoiceForm.search
+        assert "Поиск счёта" in callback.message.last_edit.text

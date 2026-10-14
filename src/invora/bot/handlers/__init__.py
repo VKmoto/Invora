@@ -4,7 +4,16 @@ from __future__ import annotations
 
 from aiogram import Router
 
-from invora.bot.handlers import admin, keys, menu, stats, unmatched, wallets, webhook
+from invora.bot.handlers import (
+    admin,
+    keys,
+    menu,
+    payments,
+    stats,
+    unmatched,
+    wallets,
+    webhook,
+)
 
 
 def build_router() -> Router:
@@ -13,6 +22,8 @@ def build_router() -> Router:
     Порядок важен. `admin` идёт первым: у него команда `/admin` и свои
     callback-данные, и он не должен перехватываться обработчиками состояний.
     Дальше `menu`, чтобы команды не достались сценариям ввода.
+    `payments` — перед `stats`: у поиска счёта своё состояние ввода, и оно
+    должно обрабатываться раньше общих сценариев.
     """
     root = Router(name="invora")
     root.include_router(admin.router)
@@ -20,6 +31,7 @@ def build_router() -> Router:
     root.include_router(wallets.router)
     root.include_router(keys.router)
     root.include_router(webhook.router)
+    root.include_router(payments.router)
     root.include_router(stats.router)
     root.include_router(unmatched.router)
     return root
