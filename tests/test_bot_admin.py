@@ -410,6 +410,285 @@ class TestNetworks:
         assert "не включена" in text
 
 
+class TestInvoices:
+    async def _invoice(self, session, merchant, wallet):  # noqa: ANN001
+        invoice, _, _ = await create_invoice(
+            session,
+            merchant=merchant,
+            wallet=wallet,
+            asset=USDT,
+            amount_base_raw=to_raw(Decimal("10"), 6),
+            confirmations_required=19,
+            ttl_seconds=1800,
+            tolerance_bps=100,
+        )
+        return invoice
+
+    async def test_list_renders(self, session) -> None:
+        merchant = await seed(session, telegram_id=OTHER_ID, title="Клиент")
+        wallet = await seed_wallet(session, merchant)
+        invoice = await self._invoice(session, merchant, wallet)
+        message = FakeMessage()
+
+        await admin.show_invoices(
+            FakeCallbackQuery(data="admin:invoices:0", message=message), session, True
+        )
+
+        assert invoice.public_id in message.last_edit.text
+        assert "Клиент" in message.last_edit.text
+
+    async def test_empty_list_says_so(self, session) -> None:
+        message = FakeMessage()
+        await admin.show_invoices(
+            FakeCallbackQuery(data="admin:invoices:0", message=message), session, True
+        )
+        assert "ни одного" in message.last_edit.text
+
+    async def test_search_finds_invoice_by_number(self, session) -> None:
+        """Ради этого поиск и нужен: мерчант присылает номер из своего бота."""
+        merchant = await seed(session, telegram_id=OTHER_ID, title="Клиент")
+        wallet = await seed_wallet(session, merchant)
+        invoice = await self._invoice(session, merchant, wallet)
+        message = FakeMessage(text=invoice.public_id)
+        state = FakeState()
+
+        await admin.receive_invoice_number(message, state, session, True)
+
+        assert invoice.public_id in message.last_sent.text
+
+    async def test_search_of_unknown_number_is_reported(self, session) -> None:
+        message = FakeMessage(text="НЕТТАКОГО")
+        await admin.receive_invoice_number(message, FakeState(), session, True)
+        assert "не найден" in message.last_sent.text
+
+
+class TestUnmatchedScreens:
+    async def _unmatched(self, session, merchant, wallet, *, comment=None):  # noqa: ANN001
+        from invora.db.models import UnmatchedTransfer
+
+        transfer = UnmatchedTransfer(
+            wallet_id=wallet.id,
+            network="tron",
+            tx_hash="cd" * 32,
+            log_index=0,
+            block_number=1,
+            from_address="TXFBqBbqJommqZf7BV8NNYzePh97UmJodJ",
+            to_address=wallet.address_norm,
+            contract=USDT.contract,
+            amount_raw=777,
+            comment=comment,
+        )
+        session.add(transfer)
+        await session.flush()
+        return transfer
+
+    async def test_list_shows_the_payer_comment(self, session) -> None:
+        merchant = await seed(session, telegram_id=OTHER_ID, title="Клиент")
+        wallet = await seed_wallet(session, merchant)
+        await self._unmatched(session, merchant, wallet, comment="Ref#ch35YTEYb")
+        message = FakeMessage()
+
+        await admin.show_unmatched(
+            FakeCallbackQuery(data="admin:unmatched:0", message=message), session, True
+        )
+
+        assert "Ref#ch35YTEYb" in message.last_edit.text
+        assert "Клиент" in message.last_edit.text
+
+    async def test_empty_list_says_so(self, session) -> None:
+        message = FakeMessage()
+        await admin.show_unmatched(
+            FakeCallbackQuery(data="admin:unmatched:0", message=message), session, True
+        )
+        assert "Пусто" in message.last_edit.text
+
+    async def test_card_shows_comment_and_offers_binding(self, session) -> None:
+        merchant = await seed(session, telegram_id=OTHER_ID, title="Клиент")
+        wallet = await seed_wallet(session, merchant)
+        transfer = await self._unmatched(session, merchant, wallet, comment="заказ 42")
+        message = FakeMessage()
+
+        await admin.show_unmatched_card(
+            FakeCallbackQuery(
+                data=f"admin:unmatched_card:{transfer.id}", message=message
+            ),
+            session,
+            True,
+        )
+
+        assert "заказ 42" in message.last_edit.text
+        assert "Привязать" in str(message.last_edit.markup)
+
+    async def test_binding_pays_the_invoice_and_writes_journal(self, session) -> None:
+        merchant = await seed(session, telegram_id=OTHER_ID, title="Клиент")
+        wallet = await seed_wallet(session, merchant)
+        transfer = await self._unmatched(session, merchant, wallet)
+        invoice, _, _ = await create_invoice(
+            session,
+            merchant=merchant,
+            wallet=wallet,
+            asset=USDT,
+            amount_base_raw=transfer.amount_raw,
+            confirmations_required=19,
+            ttl_seconds=1800,
+            tolerance_bps=100,
+        )
+        state = FakeState()
+        state.data["admin_transfer_id"] = transfer.id
+        message = FakeMessage(text=invoice.public_id, user_id=ADMIN_ID)
+
+        await admin.receive_bind(message, state, session, True, Settings(secret_key=""))
+        await session.flush()
+
+        assert invoice.received_raw == transfer.amount_raw
+        assert transfer.resolved_at is not None
+        actions = await service.recent_actions(session)
+        assert any(item.action == "unmatched.bind" for item in actions)
+
+    async def test_binding_to_another_merchants_invoice_is_refused(self, session) -> None:
+        """Ключевое свойство: владелец сервиса не может перепутать мерчантов.
+
+        Перевод одного мерчанта нельзя зачислить на инвойс другого — это была бы
+        не помощь, а порча чужих данных.
+        """
+        first = await seed(session, telegram_id=OTHER_ID, title="Первый")
+        first_wallet = await seed_wallet(session, first)
+        transfer = await self._unmatched(session, first, first_wallet)
+
+        second = await seed(session, telegram_id=ADMIN_ID, title="Второй")
+        second_wallet = await seed_wallet(session, second)
+        foreign, _, _ = await create_invoice(
+            session,
+            merchant=second,
+            wallet=second_wallet,
+            asset=USDT,
+            amount_base_raw=transfer.amount_raw,
+            confirmations_required=19,
+            ttl_seconds=1800,
+            tolerance_bps=100,
+        )
+
+        with pytest.raises(service.AdminError, match="не найден"):
+            await service.bind_unmatched_as_admin(
+                session,
+                unmatched_id=transfer.id,
+                invoice_public_id=foreign.public_id,
+                admin_id=ADMIN_ID,
+            )
+
+        assert foreign.received_raw == 0
+        assert transfer.resolved_at is None
+
+    async def test_binding_to_unknown_invoice_keeps_state(self, session) -> None:
+        merchant = await seed(session, telegram_id=OTHER_ID, title="Клиент")
+        wallet = await seed_wallet(session, merchant)
+        transfer = await self._unmatched(session, merchant, wallet)
+        state = FakeState()
+        state.data["admin_transfer_id"] = transfer.id
+        message = FakeMessage(text="НЕТТАКОГО", user_id=ADMIN_ID)
+
+        await admin.receive_bind(message, state, session, True, Settings(secret_key=""))
+
+        assert state.clear_calls == 0, "состояние сброшено, номер придётся вводить заново"
+        assert "не найден" in message.last_sent.text
+
+    async def test_double_binding_is_refused(self, session) -> None:
+        merchant = await seed(session, telegram_id=OTHER_ID, title="Клиент")
+        wallet = await seed_wallet(session, merchant)
+        transfer = await self._unmatched(session, merchant, wallet)
+        invoice, _, _ = await create_invoice(
+            session,
+            merchant=merchant,
+            wallet=wallet,
+            asset=USDT,
+            amount_base_raw=transfer.amount_raw,
+            confirmations_required=19,
+            ttl_seconds=1800,
+            tolerance_bps=100,
+        )
+        await service.bind_unmatched_as_admin(
+            session,
+            unmatched_id=transfer.id,
+            invoice_public_id=invoice.public_id,
+            admin_id=ADMIN_ID,
+        )
+
+        with pytest.raises(service.AdminError, match="уже привязан"):
+            await service.bind_unmatched_as_admin(
+                session,
+                unmatched_id=transfer.id,
+                invoice_public_id=invoice.public_id,
+                admin_id=ADMIN_ID,
+            )
+
+
+class TestQueue:
+    async def _delivery(self, session, merchant, *, status):  # noqa: ANN001
+        from invora.db.models import WebhookDelivery
+
+        delivery = WebhookDelivery(
+            merchant_id=merchant.id,
+            event_type="payment.confirmed",
+            url="https://merchant.example/hook",
+            payload={"id": 1},
+            status=status,
+            attempt=3,
+            status_code=500,
+            error="сервер ответил 500",
+            dedup_key=f"key-{merchant.id}",
+            next_attempt_at=utcnow(),
+        )
+        session.add(delivery)
+        await session.flush()
+        return delivery
+
+    async def test_queue_shows_failures_with_reason(self, session) -> None:
+        from invora.db.models import DeliveryStatus
+
+        merchant = await seed(session, telegram_id=OTHER_ID, title="Клиент")
+        await self._delivery(session, merchant, status=DeliveryStatus.FAILED)
+        message = FakeMessage()
+
+        await admin.show_queue(
+            FakeCallbackQuery(data="admin:queue", message=message), session, True
+        )
+
+        assert "сервер ответил 500" in message.last_edit.text
+        assert "Повторить" in str(message.last_edit.markup)
+
+    async def test_requeue_returns_delivery_to_the_queue(self, session) -> None:
+        from invora.db.models import DeliveryStatus
+
+        merchant = await seed(session, telegram_id=OTHER_ID)
+        delivery = await self._delivery(session, merchant, status=DeliveryStatus.FAILED)
+        callback = FakeCallbackQuery(
+            data=f"admin:requeue:{delivery.id}", message=FakeMessage(), user_id=ADMIN_ID
+        )
+
+        await admin.requeue(callback, session, True)
+        await session.flush()
+
+        assert delivery.status is DeliveryStatus.PENDING
+        assert delivery.attempt == 0
+        actions = await service.recent_actions(session)
+        assert any(item.action == "queue.requeue" for item in actions)
+
+    async def test_requeue_of_delivered_is_refused(self, session) -> None:
+        """Доставленное повторять нельзя: мерчант получил бы дубль события."""
+        from invora.db.models import DeliveryStatus
+
+        merchant = await seed(session, telegram_id=OTHER_ID)
+        delivery = await self._delivery(session, merchant, status=DeliveryStatus.DELIVERED)
+        callback = FakeCallbackQuery(
+            data=f"admin:requeue:{delivery.id}", message=FakeMessage(), user_id=ADMIN_ID
+        )
+
+        await admin.requeue(callback, session, True)
+
+        assert delivery.status is DeliveryStatus.DELIVERED
+        assert callback.last_answer[0], "причина отказа не показана"
+
+
 def _admin_menu(summary) -> str:  # noqa: ANN001
     from invora.bot import admin_texts
 

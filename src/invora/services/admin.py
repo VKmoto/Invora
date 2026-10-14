@@ -40,6 +40,8 @@ from invora.db.models import (
     WebhookDelivery,
     utcnow,
 )
+from invora.services.matching import bind_unmatched_transfer
+from invora.services.webhooks import requeue_delivery
 
 #: Сколько мерчантов на страницу списка. Восемь — это две колонки по четыре
 #: кнопки: влезает на экран телефона, не превращаясь в список мелких кнопок.
@@ -115,6 +117,70 @@ class MerchantCard:
     balance_minor: int
     ledger: list[LedgerEntry]
     last_actions: list[AuditLog]
+
+
+class AdminError(Exception):
+    """Отказ действия в пульте с причиной, понятной человеку."""
+
+
+@dataclass(frozen=True, slots=True)
+class InvoiceRow:
+    """Строка списка инвойсов: чей, на сколько и в каком состоянии."""
+
+    id: int
+    public_id: str
+    merchant_id: int
+    merchant_title: str | None
+    merchant_telegram_id: int
+    network: str
+    asset: str
+    decimals: int
+    amount_raw: int
+    received_raw: int
+    status: str
+    created_at: datetime | None
+    paid_at: datetime | None
+
+
+@dataclass(frozen=True, slots=True)
+class UnmatchedRow:
+    """Несопоставленный перевод с подсказкой плательщика."""
+
+    id: int
+    merchant_id: int
+    merchant_title: str | None
+    merchant_telegram_id: int
+    network: str
+    asset: str
+    decimals: int
+    amount_raw: int
+    from_address: str
+    tx_hash: str
+    block_number: int
+    comment: str | None
+    created_at: datetime | None
+
+
+@dataclass(frozen=True, slots=True)
+class FailedDelivery:
+    id: int
+    merchant_id: int
+    merchant_title: str | None
+    event_type: str
+    attempt: int
+    status_code: int | None
+    error: str | None
+    url: str
+    next_attempt_at: datetime | None
+
+
+@dataclass(frozen=True, slots=True)
+class QueueState:
+    pending: int = 0
+    delivered: int = 0
+    failed: int = 0
+    failed_recent: list[FailedDelivery] = field(default_factory=list)
+    oldest_pending_at: datetime | None = None
 
 
 def _count(column) -> object:  # noqa: ANN001 — внутренний помощник
@@ -530,3 +596,290 @@ def format_moment(moment: datetime | None) -> str:
     if moment.tzinfo is None:
         moment = moment.replace(tzinfo=timezone.utc)
     return moment.astimezone(timezone.utc).strftime("%d.%m %H:%M UTC")
+
+
+async def invoice_page(
+    session: AsyncSession, *, page: int = 0, per_page: int = 8
+) -> tuple[list[InvoiceRow], int]:
+    """Последние инвойсы по всем мерчантам вместе с числом страниц.
+
+    Показываются самые свежие: владельцу сервиса нужен текущий поток,
+    а не архив. Для разбора конкретного случая есть поиск по номеру.
+    """
+    total = await session.scalar(select(_count(Invoice.id))) or 0
+    rows = (
+        await session.execute(
+            select(Invoice, Merchant)
+            .join(Merchant, Merchant.id == Invoice.merchant_id)
+            .order_by(Invoice.created_at.desc(), Invoice.id.desc())
+            .offset(max(0, page) * per_page)
+            .limit(per_page)
+        )
+    ).all()
+    return [
+        InvoiceRow(
+            id=invoice.id,
+            public_id=invoice.public_id,
+            merchant_id=invoice.merchant_id,
+            merchant_title=merchant.title,
+            merchant_telegram_id=merchant.telegram_id,
+            network=invoice.network,
+            asset=invoice.asset,
+            decimals=invoice.decimals,
+            amount_raw=invoice.amount_raw,
+            received_raw=invoice.received_raw,
+            status=getattr(invoice.status, "value", str(invoice.status)),
+            created_at=invoice.created_at,
+            paid_at=invoice.paid_at,
+        )
+        for invoice, merchant in rows
+    ], total
+
+
+async def find_invoice(session: AsyncSession, public_id: str) -> InvoiceRow | None:
+    """Найти инвойс по номеру, у любого мерчанта.
+
+    Ради этого экран и нужен: мерчант присылает номер из своего бота,
+    и владелец сервиса должен увидеть, чей это инвойс и что с ним.
+    """
+    row = (
+        await session.execute(
+            select(Invoice, Merchant)
+            .join(Merchant, Merchant.id == Invoice.merchant_id)
+            .where(Invoice.public_id == public_id.strip())
+        )
+    ).first()
+    if row is None:
+        return None
+    invoice, merchant = row
+    return InvoiceRow(
+        id=invoice.id,
+        public_id=invoice.public_id,
+        merchant_id=invoice.merchant_id,
+        merchant_title=merchant.title,
+        merchant_telegram_id=merchant.telegram_id,
+        network=invoice.network,
+        asset=invoice.asset,
+        decimals=invoice.decimals,
+        amount_raw=invoice.amount_raw,
+        received_raw=invoice.received_raw,
+        status=getattr(invoice.status, "value", str(invoice.status)),
+        created_at=invoice.created_at,
+        paid_at=invoice.paid_at,
+    )
+
+
+async def unmatched_page(
+    session: AsyncSession, *, page: int = 0, per_page: int = 8
+) -> tuple[list[UnmatchedRow], int]:
+    """Несопоставленные переводы по всем мерчантам, с подсказкой плательщика.
+
+    Свежие сверху: старые разбираются в первую очередь, но увидеть надо
+    в первую очередь новые — по ним ещё можно успеть ответить клиенту.
+    """
+    base = select(UnmatchedTransfer).where(
+        UnmatchedTransfer.resolved_invoice_id.is_(None)
+    )
+    total = await session.scalar(select(_count(UnmatchedTransfer.id)).where(
+        UnmatchedTransfer.resolved_invoice_id.is_(None)
+    )) or 0
+    rows = (
+        await session.execute(
+            base.add_columns(Merchant, Wallet)
+            .join(Wallet, Wallet.id == UnmatchedTransfer.wallet_id)
+            .join(Merchant, Merchant.id == Wallet.merchant_id)
+            .order_by(UnmatchedTransfer.created_at.desc(), UnmatchedTransfer.id.desc())
+            .offset(max(0, page) * per_page)
+            .limit(per_page)
+        )
+    ).all()
+    return [
+        UnmatchedRow(
+            id=transfer.id,
+            merchant_id=merchant.id,
+            merchant_title=merchant.title,
+            merchant_telegram_id=merchant.telegram_id,
+            network=transfer.network,
+            asset=wallet.asset,
+            decimals=6,
+            amount_raw=transfer.amount_raw,
+            from_address=transfer.from_address,
+            tx_hash=transfer.tx_hash,
+            block_number=transfer.block_number,
+            comment=transfer.comment,
+            created_at=transfer.created_at,
+        )
+        for transfer, merchant, wallet in rows
+    ], total
+
+
+async def unmatched_row(session: AsyncSession, transfer_id: int) -> UnmatchedRow | None:
+    """Одна строка списка несопоставленных по её номеру."""
+    row = (
+        await session.execute(
+            select(UnmatchedTransfer, Merchant, Wallet)
+            .join(Wallet, Wallet.id == UnmatchedTransfer.wallet_id)
+            .join(Merchant, Merchant.id == Wallet.merchant_id)
+            .where(UnmatchedTransfer.id == transfer_id)
+        )
+    ).first()
+    if row is None:
+        return None
+    transfer, merchant, wallet = row
+    return UnmatchedRow(
+        id=transfer.id,
+        merchant_id=merchant.id,
+        merchant_title=merchant.title,
+        merchant_telegram_id=merchant.telegram_id,
+        network=transfer.network,
+        asset=wallet.asset,
+        decimals=6,
+        amount_raw=transfer.amount_raw,
+        from_address=transfer.from_address,
+        tx_hash=transfer.tx_hash,
+        block_number=transfer.block_number,
+        comment=transfer.comment,
+        created_at=transfer.created_at,
+    )
+
+
+async def bind_unmatched_as_admin(
+    session: AsyncSession,
+    *,
+    unmatched_id: int,
+    invoice_public_id: str,
+    admin_id: int,
+) -> tuple[UnmatchedTransfer, Invoice, str]:
+    """Привязать несопоставленный перевод к инвойсу от имени владельца сервиса.
+
+    Отличие от мерчантской версии одно, но важное: границы задаёт не «мой
+    кошелёк», а сам перевод. Мерчант берётся из кошелька, и инвойс ищется
+    у него же. Иначе владелец сервиса мог бы привязать платёж одного мерчанта
+    к инвойсу другого — это была бы не помощь, а порча чужих данных.
+    """
+    transfer = await session.get(UnmatchedTransfer, unmatched_id)
+    if transfer is None:
+        raise AdminError("перевод не найден")
+    if transfer.resolved_at is not None:
+        raise AdminError("этот перевод уже привязан")
+
+    wallet = await session.get(Wallet, transfer.wallet_id)
+    if wallet is None:
+        raise AdminError("кошелёк перевода не найден")
+
+    invoice = await session.scalar(
+        select(Invoice).where(
+            Invoice.public_id == invoice_public_id.strip(),
+            Invoice.merchant_id == wallet.merchant_id,
+        )
+    )
+    if invoice is None:
+        raise AdminError(
+            f"инвойс {invoice_public_id} не найден у этого мерчанта"
+        )
+    if invoice.network != transfer.network or invoice.contract != transfer.contract:
+        raise AdminError(
+            f"перевод и инвойс из разных сетей или активов: "
+            f"{transfer.network} против {invoice.network}"
+        )
+
+    try:
+        kind = await bind_unmatched_transfer(
+            session, wallet=wallet, unmatched=transfer, invoice=invoice
+        )
+    except ValueError as exc:
+        raise AdminError(str(exc)) from exc
+
+    await record_action(
+        session,
+        admin_id=admin_id,
+        action="unmatched.bind",
+        target=f"unmatched:{transfer.id}",
+        details=f"к инвойсу {invoice.public_id} ({kind})",
+    )
+    logger.warning(
+        "владелец %s привязал перевод %s к инвойсу %s",
+        admin_id,
+        transfer.id,
+        invoice.public_id,
+    )
+    return transfer, invoice, kind
+
+
+async def queue_state(session: AsyncSession, *, limit: int = 5) -> QueueState:
+    """Состояние очереди вебхуков.
+
+    Показываются не только счётчики, но и ПОСЛЕДНИЕ ОШИБКИ: «провалено 3»
+    без причины не подсказывает, что делать, а текст ошибки подсказывает.
+    """
+    counts = dict(
+        (
+            await session.execute(
+                select(WebhookDelivery.status, _count(WebhookDelivery.id)).group_by(
+                    WebhookDelivery.status
+                )
+            )
+        ).all()
+    )
+    failures = (
+        await session.execute(
+            select(WebhookDelivery, Merchant)
+            .join(Merchant, Merchant.id == WebhookDelivery.merchant_id)
+            .where(WebhookDelivery.status == DeliveryStatus.FAILED)
+            .order_by(WebhookDelivery.created_at.desc(), WebhookDelivery.id.desc())
+            .limit(limit)
+        )
+    ).all()
+    oldest = await session.scalar(
+        select(func.min(WebhookDelivery.next_attempt_at)).where(
+            WebhookDelivery.status == DeliveryStatus.PENDING
+        )
+    )
+    return QueueState(
+        pending=counts.get(DeliveryStatus.PENDING, 0),
+        delivered=counts.get(DeliveryStatus.DELIVERED, 0),
+        failed=counts.get(DeliveryStatus.FAILED, 0),
+        failed_recent=[
+            FailedDelivery(
+                id=delivery.id,
+                merchant_id=merchant.id,
+                merchant_title=merchant.title,
+                event_type=delivery.event_type,
+                attempt=delivery.attempt,
+                status_code=delivery.status_code,
+                error=delivery.error,
+                url=delivery.url,
+                next_attempt_at=delivery.next_attempt_at,
+            )
+            for delivery, merchant in failures
+        ],
+        oldest_pending_at=oldest,
+    )
+
+
+async def requeue_delivery_as_admin(
+    session: AsyncSession, *, delivery_id: int, admin_id: int
+) -> WebhookDelivery:
+    """Поставить проваленную доставку в очередь заново от имени владельца.
+
+    Мерчант определяется по самой доставке: повтор под чужого мерчанта
+    был бы попыткой отправить событие не тому, кто его ждёт.
+    """
+    delivery = await session.get(WebhookDelivery, delivery_id)
+    if delivery is None:
+        raise AdminError("доставка не найдена")
+    merchant = await session.get(Merchant, delivery.merchant_id)
+    if merchant is None:
+        raise AdminError("мерчант доставки не найден")
+    try:
+        result = await requeue_delivery(session, merchant, delivery_id)
+    except Exception as exc:  # noqa: BLE001 — доменный отказ, показываем как есть
+        raise AdminError(str(exc)) from exc
+    await record_action(
+        session,
+        admin_id=admin_id,
+        action="queue.requeue",
+        target=f"delivery:{delivery_id}",
+        details=f"{delivery.event_type} для мерчанта {merchant.id}",
+    )
+    return result

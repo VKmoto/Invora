@@ -23,10 +23,84 @@ def admin_menu(*, has_merchants: bool = True) -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
     if has_merchants:
         builder.button(text="👥 Мерчанты", callback_data="admin:merchants:0")
+    builder.button(text="🧾 Платежи", callback_data="admin:invoices:0")
+    builder.button(text="⚠️ Несопоставленные", callback_data="admin:unmatched:0")
+    builder.button(text="📤 Очередь", callback_data="admin:queue")
     builder.button(text="⛓ Сети", callback_data="admin:networks")
     builder.button(text="🔄 Обновить", callback_data="admin:main")
     builder.button(text="🕓 Журнал", callback_data="admin:journal")
     builder.button(text="🏠 В меню", callback_data="menu:main")
+    builder.adjust(1)
+    return builder.as_markup()
+
+
+def invoices_list(rows: list, *, page: int, pages: int) -> InlineKeyboardMarkup:
+    """Список инвойсов.
+
+    Кнопок-строк здесь нет намеренно: инвойс — это запись для чтения, а не
+    действие, и открывать в нём нечего. Для разбора конкретного случая есть
+    поиск по номеру, он появится рядом со списком.
+    """
+    builder = InlineKeyboardBuilder()
+    navigation = InlineKeyboardBuilder()
+    if page > 0:
+        navigation.button(text="◀️", callback_data=f"admin:invoices:{page - 1}")
+    if page + 1 < pages:
+        navigation.button(text="▶️", callback_data=f"admin:invoices:{page + 1}")
+    navigation.button(text="🔍 По номеру", callback_data="admin:find_invoice")
+    navigation.button(text="🏠 Пульт", callback_data="admin:main")
+    navigation.adjust(2, 1, 1)
+    builder.attach(navigation)
+    return builder.as_markup()
+
+
+def unmatched_list(rows: list, *, page: int, pages: int) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    for row in rows:
+        title = row.merchant_title or f"id {row.merchant_telegram_id}"
+        builder.button(
+            text=f"#{row.id} · {row.amount_raw} · {title[:18]}",
+            callback_data=f"admin:unmatched_card:{row.id}",
+        )
+    builder.adjust(1)
+
+    navigation = InlineKeyboardBuilder()
+    if page > 0:
+        navigation.button(text="◀️", callback_data=f"admin:unmatched:{page - 1}")
+    if page + 1 < pages:
+        navigation.button(text="▶️", callback_data=f"admin:unmatched:{page + 1}")
+    navigation.button(text="🏠 Пульт", callback_data="admin:main")
+    navigation.adjust(2, 1)
+    builder.attach(navigation)
+    return builder.as_markup()
+
+
+def unmatched_card(*, transfer_id: int, page: int = 0) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    builder.button(text="🔗 Привязать к инвойсу", callback_data=f"admin:bind:{transfer_id}")
+    builder.button(text="◀️ К списку", callback_data=f"admin:unmatched:{page}")
+    builder.adjust(1)
+    return builder.as_markup()
+
+
+def bind_prompt(*, transfer_id: int) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    builder.button(text="Отмена", callback_data=f"admin:unmatched_card:{transfer_id}")
+    builder.adjust(1)
+    return builder.as_markup()
+
+
+def queue(state) -> InlineKeyboardMarkup:  # noqa: ANN001 — состояние очереди
+    builder = InlineKeyboardBuilder()
+    for item in state.failed_recent:
+        builder.button(
+            text=f"🔁 Повторить #{item.id} ({item.event_type[:16]})",
+            callback_data=f"admin:requeue:{item.id}",
+        )
+    if state.failed_recent:
+        builder.adjust(1)
+    builder.button(text="🔄 Обновить", callback_data="admin:queue")
+    builder.button(text="🏠 Пульт", callback_data="admin:main")
     builder.adjust(1)
     return builder.as_markup()
 

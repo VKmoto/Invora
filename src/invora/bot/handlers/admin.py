@@ -19,7 +19,7 @@ from __future__ import annotations
 import logging
 
 from aiogram import F, Router
-from aiogram.filters import Command
+from aiogram.filters import Command, StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -27,6 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from invora.bot import admin_keyboards as keyboards
 from invora.bot import admin_texts as texts
 from invora.bot import ui
+from invora.bot.states import AdminForm
 from invora.core.config import Settings
 from invora.db.models import Merchant, MerchantStatus
 from invora.services import admin as service
@@ -240,6 +241,235 @@ async def show_journal(
     await callback.answer()
 
 
+@router.callback_query(F.data.startswith("admin:invoices:"))
+async def show_invoices(
+    callback: CallbackQuery, session: AsyncSession, is_admin: bool
+) -> None:
+    if not is_admin or callback.message is None:
+        await callback.answer("Недоступно", show_alert=True)
+        return
+    page = _page_of(callback.data.rsplit(":", 1)[1])
+    await _render_invoices(callback.message, session, page)
+    await callback.answer()
+
+
+@router.callback_query(F.data == "admin:find_invoice")
+async def ask_invoice_number(
+    callback: CallbackQuery, state: FSMContext, is_admin: bool
+) -> None:
+    """Поиск инвойса по номеру: мерчант присылает номер из своего бота."""
+    if not is_admin or callback.message is None:
+        await callback.answer("Недоступно", show_alert=True)
+        return
+    await state.set_state(AdminForm.search_invoice)
+    await ui.safe_edit(
+        callback.message,
+        "🔍 <b>Поиск инвойса</b>\n\nПришлите номер инвойса — тот, что видит мерчант.",
+        keyboards.back_to_admin(),
+    )
+    await callback.answer()
+
+
+@router.message(StateFilter(AdminForm.search_invoice), F.text, ~F.text.startswith("/"))
+async def receive_invoice_number(
+    message: Message, state: FSMContext, session: AsyncSession, is_admin: bool
+) -> None:
+    await ui.drop_incoming(message)
+    await state.clear()
+    if not is_admin:
+        return
+    row = await service.find_invoice(session, message.text or "")
+    if row is None:
+        await ui.say(
+            message,
+            "Инвойс с таким номером не найден.",
+            reply_markup=keyboards.back_to_admin(),
+        )
+        return
+    await ui.say(
+        message, texts.invoices_text([row], page=0, total=1, pages=1),
+        reply_markup=keyboards.back_to_admin(),
+    )
+
+
+@router.callback_query(F.data.startswith("admin:unmatched:"))
+async def show_unmatched(
+    callback: CallbackQuery, session: AsyncSession, is_admin: bool
+) -> None:
+    if not is_admin or callback.message is None:
+        await callback.answer("Недоступно", show_alert=True)
+        return
+    page = _page_of(callback.data.rsplit(":", 1)[1])
+    await _render_unmatched(callback.message, session, page)
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("admin:unmatched_card:"))
+async def show_unmatched_card(
+    callback: CallbackQuery, session: AsyncSession, is_admin: bool
+) -> None:
+    if not is_admin or callback.message is None:
+        await callback.answer("Недоступно", show_alert=True)
+        return
+    transfer_id = _page_of(callback.data.rsplit(":", 1)[1])
+    row = await _unmatched_row(session, transfer_id)
+    if row is None:
+        await callback.answer("Перевод не найден", show_alert=True)
+        return
+    await ui.safe_edit(
+        callback.message,
+        texts.unmatched_card_text(row, pending=True),
+        keyboards.unmatched_card(transfer_id=transfer_id),
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("admin:bind:"))
+async def ask_bind(
+    callback: CallbackQuery, state: FSMContext, session: AsyncSession, is_admin: bool
+) -> None:
+    """Запросить номер инвойса. Привязка выполняется только после ответа.
+
+    Двумя шагами, а не кнопкой «привязать к первому подходящему»: зачисление
+    денег не на тот заказ — это уже не интерфейсная мелочь, и решать, к какому
+    инвойсу относятся деньги, должен человек.
+    """
+    if not is_admin or callback.message is None:
+        await callback.answer("Недоступно", show_alert=True)
+        return
+    transfer_id = _page_of(callback.data.rsplit(":", 1)[1])
+    row = await _unmatched_row(session, transfer_id)
+    if row is None:
+        await callback.answer("Перевод не найден", show_alert=True)
+        return
+    await state.set_state(AdminForm.bind_invoice)
+    await state.update_data(admin_transfer_id=transfer_id)
+    await ui.safe_edit(
+        callback.message,
+        texts.unmatched_card_text(row, pending=True)
+        + "\n\n🔗 Жду номер инвойса этого же мерчанта.",
+        keyboards.bind_prompt(transfer_id=transfer_id),
+    )
+    await callback.answer()
+
+
+@router.message(StateFilter(AdminForm.bind_invoice), F.text, ~F.text.startswith("/"))
+async def receive_bind(
+    message: Message,
+    state: FSMContext,
+    session: AsyncSession,
+    is_admin: bool,
+    settings: Settings,
+) -> None:
+    await ui.drop_incoming(message)
+    if not is_admin:
+        await state.clear()
+        return
+    data = await state.get_data()
+    transfer_id = data.get("admin_transfer_id")
+    if transfer_id is None:
+        await state.clear()
+        await ui.say(
+            message, "Сессия устарела, откройте раздел заново.",
+            reply_markup=keyboards.back_to_admin(),
+        )
+        return
+
+    actor = _admin_id(message)
+    try:
+        transfer, invoice, kind = await service.bind_unmatched_as_admin(
+            session,
+            unmatched_id=int(transfer_id),
+            invoice_public_id=message.text or "",
+            admin_id=actor,
+        )
+    except service.AdminError as exc:
+        # Состояние не сбрасываем: номер можно прислать другой.
+        await ui.say(
+            message,
+            f"{texts.esc(exc)}\n\nПришлите другой номер или нажмите «Отмена».",
+            reply_markup=keyboards.bind_prompt(transfer_id=int(transfer_id)),
+        )
+        return
+
+    await state.clear()
+    await ui.say(
+        message,
+        f"✅ Перевод <b>#{transfer.id}</b> зачислен на инвойс "
+        f"<code>{texts.esc(invoice.public_id)}</code> ({texts.esc(kind)}).",
+        reply_markup=keyboards.back_to_admin(),
+    )
+
+
+@router.callback_query(F.data == "admin:queue")
+async def show_queue(callback: CallbackQuery, session: AsyncSession, is_admin: bool) -> None:
+    if not is_admin or callback.message is None:
+        await callback.answer("Недоступно", show_alert=True)
+        return
+    state = await service.queue_state(session)
+    await ui.safe_edit(
+        callback.message, texts.queue_text(state), keyboards.queue(state)
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("admin:requeue:"))
+async def requeue(
+    callback: CallbackQuery, session: AsyncSession, is_admin: bool
+) -> None:
+    """Повторить проваленную доставку.
+
+    Повторяем ТОЛЬКО проваленное: доставленное повторять нельзя — мерчант
+    получил бы дубль события. Это проверяет сам сервис, и здесь мы его
+    не дублируем.
+    """
+    if not is_admin or callback.message is None:
+        await callback.answer("Недоступно", show_alert=True)
+        return
+    delivery_id = _page_of(callback.data.rsplit(":", 1)[1])
+    try:
+        await service.requeue_delivery_as_admin(
+            session, delivery_id=delivery_id, admin_id=_admin_id(callback)
+        )
+        note = "Поставлено в очередь заново"
+    except service.AdminError as exc:
+        note = str(exc)
+    await callback.answer(note[: ui.ALERT_LIMIT])
+    state = await service.queue_state(session)
+    await ui.safe_edit(
+        callback.message, texts.queue_text(state), keyboards.queue(state)
+    )
+
+
+async def _unmatched_row(session: AsyncSession, transfer_id: int):
+    """Одна строка списка несопоставленных по её номеру."""
+    return await service.unmatched_row(session, transfer_id)
+
+
+async def _render_invoices(message: Message, session: AsyncSession, page: int) -> None:
+    per_page = 8
+    rows, total = await service.invoice_page(session, page=page, per_page=per_page)
+    pages = max(1, (total + per_page - 1) // per_page)
+    page = min(page, pages - 1)
+    await ui.safe_edit(
+        message,
+        texts.invoices_text(rows, page=page, total=total, pages=pages),
+        keyboards.invoices_list(rows, page=page, pages=pages),
+    )
+
+
+async def _render_unmatched(message: Message, session: AsyncSession, page: int) -> None:
+    per_page = 8
+    rows, total = await service.unmatched_page(session, page=page, per_page=per_page)
+    pages = max(1, (total + per_page - 1) // per_page)
+    page = min(page, pages - 1)
+    await ui.safe_edit(
+        message,
+        texts.unmatched_text(rows, page=page, total=total, pages=pages),
+        keyboards.unmatched_list(rows, page=page, pages=pages),
+    )
+
+
 async def _render_menu(message: Message, session: AsyncSession) -> None:
     """Экран сводки для КОМАНДЫ: правит прошлый экран, иначе отправляет новый.
 
@@ -286,5 +516,6 @@ def _enabled_networks(settings: Settings) -> set[str]:
     return enabled
 
 
-def _admin_id(callback: CallbackQuery) -> int:
-    return callback.from_user.id if callback.from_user else 0
+def _admin_id(target) -> int:  # noqa: ANN001 — сообщение или нажатие
+    user = getattr(target, "from_user", None)
+    return user.id if user else 0

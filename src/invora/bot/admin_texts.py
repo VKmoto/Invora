@@ -14,10 +14,13 @@ from __future__ import annotations
 from invora.core.money import format_raw
 from invora.bot.texts import esc, short_hash
 from invora.services.admin import (
+    InvoiceRow,
     MerchantCard,
     MerchantRow,
     NetworkState,
+    QueueState,
     ServiceSummary,
+    UnmatchedRow,
     format_moment,
 )
 
@@ -214,6 +217,108 @@ def confirm_status_text(row: MerchantRow, *, target: str) -> str:
         f"{consequence}\n\n"
         "Действие попадёт в журнал пульта."
     )
+
+
+def invoices_text(
+    rows: list[InvoiceRow], *, page: int, total: int, pages: int
+) -> str:
+    if not rows:
+        return "🧾 <b>Инвойсы</b>\n\nПока ни одного."
+    lines = [
+        f"🧾 <b>Инвойсы</b> — всего {total}, страница {page + 1} из {max(1, pages)}",
+        "",
+    ]
+    for row in rows:
+        mark = {
+            "paid": "✅",
+            "pending": "⏳",
+            "partial": "🟡",
+            "confirming": "🔵",
+            "expired": "⌛️",
+            "cancelled": "🚫",
+        }.get(row.status, "❔")
+        owner = row.merchant_title or f"id {row.merchant_telegram_id}"
+        lines.append(
+            f"{mark} <code>{esc(row.public_id)}</code> — "
+            f"{format_raw(row.amount_raw, row.decimals)} {esc(row.asset)} "
+            f"({esc(row.network)})\n"
+            f"   {esc(owner)} · получено {format_raw(row.received_raw, row.decimals)} · "
+            f"{esc(row.status)} · {format_moment(row.created_at)}"
+        )
+    return "\n".join(lines)
+
+
+def unmatched_text(
+    rows: list[UnmatchedRow], *, page: int, total: int, pages: int
+) -> str:
+    if not rows:
+        return "⚠️ <b>Несопоставленные</b>\n\nПусто: все входящие переводы разобраны."
+    lines = [
+        f"⚠️ <b>Несопоставленные</b> — всего {total}, "
+        f"страница {page + 1} из {max(1, pages)}",
+        "",
+        "<i>Деньги на адресах мерчантов. Привязка зачисляет их на инвойс.</i>",
+        "",
+    ]
+    for row in rows:
+        owner = row.merchant_title or f"id {row.merchant_telegram_id}"
+        line = (
+            f"<b>#{row.id}</b> — {format_raw(row.amount_raw, row.decimals)} "
+            f"{esc(row.asset)} ({esc(row.network)})\n"
+            f"   {esc(owner)} · {format_moment(row.created_at)}"
+        )
+        if row.comment:
+            # Подсказка плательщика — первое, на что здесь смотрят.
+            line += f"\n   💬 <i>{esc(row.comment)}</i>"
+        lines.append(line)
+    return "\n".join(lines)
+
+
+def unmatched_card_text(row: UnmatchedRow, *, pending: bool) -> str:
+    lines = [
+        f"⚠️ <b>Перевод #{row.id}</b>",
+        "",
+        f"Мерчант: <b>{esc(row.merchant_title or f'id {row.merchant_telegram_id}')}</b>",
+        f"Сумма: <b>{format_raw(row.amount_raw, row.decimals)} {esc(row.asset)}</b> "
+        f"({esc(row.network)})",
+        f"От: <code>{esc(row.from_address)}</code>",
+        f"tx: <code>{esc(short_hash(row.tx_hash, 20))}</code>, блок {row.block_number}",
+        f"Когда: {format_moment(row.created_at)}",
+    ]
+    if row.comment:
+        lines += ["", f"💬 Плательщик написал: <i>{esc(row.comment)}</i>"]
+    if pending:
+        lines += [
+            "",
+            "Пришлите номер инвойса этого же мерчанта, чтобы зачислить перевод.",
+        ]
+    return "\n".join(lines)
+
+
+def queue_text(state: QueueState) -> str:
+    lines = [
+        "📤 <b>Очередь вебхуков</b>",
+        "",
+        f"В очереди: <b>{state.pending}</b>",
+        f"Доставлено: {state.delivered}",
+        f"С ошибкой: <b>{state.failed}</b>",
+    ]
+    if state.oldest_pending_at:
+        lines.append(f"Самая старая в очереди: {format_moment(state.oldest_pending_at)}")
+    if state.failed_recent:
+        lines += ["", "❌ <b>Последние ошибки</b>"]
+        for item in state.failed_recent:
+            owner = item.merchant_title or f"id {item.merchant_id}"
+            reason = item.error or (
+                f"код {item.status_code}" if item.status_code else "причина не записана"
+            )
+            lines.append(
+                f"• <code>{esc(item.event_type)}</code> — {esc(owner)}\n"
+                f"   попыток {item.attempt}, {esc(reason[:120])}"
+            )
+    elif state.failed == 0:
+        lines += ["", "Ошибок нет."]
+    return "\n".join(lines)
 
 
 def journal_text(actions: list) -> str:  # noqa: ANN001 — строки журнала

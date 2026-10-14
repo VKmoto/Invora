@@ -17,3 +17,15 @@ class WebhookForm(StatesGroup):
 
 class UnmatchedForm(StatesGroup):
     invoice = State()
+
+
+class AdminForm(StatesGroup):
+    """Состояния админ-пульта.
+
+    Своя группа, а не переиспользование мерчантской: владелец сервиса может
+    быть одновременно и мерчантом, и одна незакрытая форма не должна
+    подменять другую.
+    """
+
+    bind_invoice = State()
+    search_invoice = State()
