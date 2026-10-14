@@ -12,6 +12,13 @@
   * запрещаем localhost и служебные домены;
   * без следования редиректам — иначе проверка обходится через 302.
 
+Есть и режим разработки (`allow_local`): он разрешает http и адреса локальной
+сети, чтобы приёмник вебхуков можно было держать на `127.0.0.1`. Без него
+главную ценность сервиса — доставку событий — нельзя проверить, не выводя
+приёмник в интернет. Режим **запрещён в проде**, и это отдельно проверяет
+`core/preflight.py`: иначе одна переменная окружения превратила бы вебхуки
+в готовый инструмент SSRF.
+
 Остаточный риск: между проверкой и соединением DNS может измениться (TOCTOU).
 Полное закрытие требует привязки к проверенному IP с подменой SNI, что
 выходит за рамки MVP — риск зафиксирован сознательно.
@@ -30,6 +37,10 @@ Resolver = Callable[[str], Awaitable[list[str]]]
 
 FORBIDDEN_HOST_SUFFIXES = (".localhost", ".local", ".internal", ".home.arpa")
 FORBIDDEN_HOSTS = {"localhost", "metadata.google.internal"}
+#: Запрещено даже в режиме разработки: это облачные metadata-сервисы,
+#: и обращаться к ним с сервера нет ни одной законной причины.
+ALWAYS_FORBIDDEN_HOSTS = {"metadata.google.internal"}
+ALWAYS_FORBIDDEN_SUFFIXES = (".internal", ".home.arpa")
 MAX_URL_LENGTH = 2048
 
 
@@ -77,26 +88,55 @@ def _is_forbidden_ip(raw: str) -> bool:
 
 
 async def validate_webhook_url(
-    url: str, resolver: Resolver | None = None
+    url: str,
+    resolver: Resolver | None = None,
+    *,
+    allow_local: bool = False,
 ) -> ValidatedTarget:
-    """Проверить URL вебхука. Бросает WebhookUrlRejected с понятной причиной."""
+    """Проверить URL вебхука. Бросает WebhookUrlRejected с понятной причиной.
+
+    `allow_local` включает режим разработки: разрешает http и адреса локальной
+    сети. Включать его в проде нельзя — это проверяет preflight, а не только
+    комментарий здесь.
+    """
     if not url or len(url) > MAX_URL_LENGTH:
         raise WebhookUrlRejected(f"URL пустой или длиннее {MAX_URL_LENGTH} символов")
 
     parts = urlsplit(url)
-    if parts.scheme.lower() != "https":
+    scheme = parts.scheme.lower()
+    allowed = ("https", "http") if allow_local else ("https",)
+    if scheme not in allowed:
+        expected = "http или https" if allow_local else "https"
         raise WebhookUrlRejected(
-            f"разрешён только https, получено {parts.scheme or 'без схемы'!r}"
+            f"разрешён только {expected}, получено {parts.scheme or 'без схемы'!r}"
         )
     host = (parts.hostname or "").lower()
     if not host:
         raise WebhookUrlRejected("в URL нет имени хоста")
     if parts.username or parts.password:
         raise WebhookUrlRejected("учётные данные в URL вебхука запрещены")
-    if host in FORBIDDEN_HOSTS or host.endswith(FORBIDDEN_HOST_SUFFIXES):
+    if host in ALWAYS_FORBIDDEN_HOSTS or host.endswith(ALWAYS_FORBIDDEN_SUFFIXES):
+        raise WebhookUrlRejected(f"служебный хост запрещён: {host}")
+    if not allow_local and (
+        host in FORBIDDEN_HOSTS or host.endswith(FORBIDDEN_HOST_SUFFIXES)
+    ):
         raise WebhookUrlRejected(f"служебный хост запрещён: {host}")
 
-    port = parts.port or 443
+    port = parts.port or (443 if scheme == "https" else 80)
+
+    resolve = resolver or _default_resolver
+    if allow_local:
+        # Цель — приёмник разработчика. Адрес назначения не проверяем
+        # осознанно: в этом и смысл режима. Всё остальное проверено выше.
+        try:
+            addresses = await resolve(host)
+        except OSError:
+            # Локальный приёмник может быть ещё не поднят: это не причина
+            # отказывать в настройке, доставка всё равно перепроверит URL.
+            addresses = []
+        return ValidatedTarget(
+            url=url, host=host, port=port, resolved_ips=tuple(addresses)
+        )
 
     # Хост может быть уже IP-адресом — тогда резолв не нужен.
     try:
@@ -109,7 +149,6 @@ async def validate_webhook_url(
             raise WebhookUrlRejected(f"адрес назначения запрещён: {host}")
         return ValidatedTarget(url=url, host=host, port=port, resolved_ips=(str(literal),))
 
-    resolve = resolver or _default_resolver
     try:
         addresses = await resolve(host)
     except OSError as exc:

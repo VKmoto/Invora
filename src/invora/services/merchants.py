@@ -285,6 +285,17 @@ class WebhookSetup:
     rotated: bool = False
 
 
+def allow_local_targets() -> bool:
+    """Разрешены ли локальные цели вебхука.
+
+    Только для режима разработки: без этого репетицию нельзя провести
+    с приёмником на `127.0.0.1`. В проде запрещено — проверяет preflight.
+    """
+    from invora.core.config import get_settings
+
+    return get_settings().webhook_allow_local_targets
+
+
 async def set_webhook(
     session: AsyncSession,
     merchant: Merchant,
@@ -305,7 +316,9 @@ async def set_webhook(
 
     candidate = url.strip()
     try:
-        await validate_webhook_url(candidate, resolver=resolver)
+        await validate_webhook_url(
+            candidate, resolver=resolver, allow_local=allow_local_targets()
+        )
     except WebhookUrlRejected as exc:
         raise MerchantError(f"URL вебхука отклонён: {exc}") from exc
 

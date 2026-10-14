@@ -102,6 +102,12 @@ class Settings(BaseSettings):
     # заметен и бесполезен. Обычный клиент не ошибается ключом постоянно.
     rate_limit_auth_failures_per_minute: int = 10
 
+    # --- Режим разработки для вебхуков ---
+    # Разрешает http и адреса локальной сети как цель вебхука. Нужен, чтобы
+    # проверять доставку событий на приёмник в 127.0.0.1, не выводя его
+    # в интернет. В проде ЗАПРЕЩЕНО — это проверяет core/preflight.py.
+    webhook_allow_local_targets: bool = False
+
     @field_validator("admin_telegram_ids", mode="before")
     @classmethod
     def _split_admin_ids(cls, value: object) -> object:

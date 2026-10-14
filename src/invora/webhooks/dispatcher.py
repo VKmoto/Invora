@@ -60,6 +60,7 @@ class WebhookDispatcher:
         max_response_bytes: int = 65536,
         backoff_base: float = 2.0,
         backoff_factor: float = 5.0,
+        allow_local_targets: bool = False,
         transport: httpx.AsyncBaseTransport | None = None,
         sleeper: Sleeper | None = None,
         resolver: Resolver | None = None,
@@ -72,6 +73,9 @@ class WebhookDispatcher:
         self._max_response_bytes = max_response_bytes
         self._backoff_base = backoff_base
         self._backoff_factor = backoff_factor
+        #: Режим разработки: http и локальная сеть как цель вебхука.
+        #: В проде запрещён — preflight не даст запуститься.
+        self._allow_local_targets = allow_local_targets
         self._transport = transport
         self._sleeper = sleeper or asyncio.sleep
         self._resolver = resolver
@@ -128,7 +132,11 @@ class WebhookDispatcher:
             if attempt > 1:
                 await self._sleeper(self.backoff_delay(attempt - 1))
             try:
-                await validate_webhook_url(url, resolver=self._resolver)
+                await validate_webhook_url(
+                    url,
+                    resolver=self._resolver,
+                    allow_local=self._allow_local_targets,
+                )
             except WebhookUrlRejected as exc:
                 # URL отвергнут — повторять бессмысленно и опасно.
                 return DeliveryResult(

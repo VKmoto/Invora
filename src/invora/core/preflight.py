@@ -107,6 +107,20 @@ def collect_issues(settings: Settings, *, needs_telegram: bool = False) -> list[
             )
         )
 
+    if settings.is_production and settings.webhook_allow_local_targets:
+        issues.append(
+            Issue(
+                level=Level.ERROR,
+                code="production_with_local_webhooks",
+                message=(
+                    "INVORA_ENV=production вместе с INVORA_WEBHOOK_ALLOW_LOCAL_TARGETS: "
+                    "вебхуки разрешены на http и в локальную сеть, то есть любой "
+                    "мерчант может заставить сервер обратиться к внутренней "
+                    "инфраструктуре. Это готовый SSRF."
+                ),
+            )
+        )
+
     if not settings.tron_rpc_urls and not settings.bsc_rpc_urls:
         issues.append(
             Issue(

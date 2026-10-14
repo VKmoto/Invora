@@ -148,6 +148,8 @@ def build_plan(settings: Settings, session_factory) -> list[tuple[str, float, Ac
             # HTTP-вызова, удерживая аренду строки, нельзя.
             max_attempts=1,
             max_response_bytes=settings.webhook_response_max_bytes,
+            # Режим разработки. В проде запрещён и не даст запуститься.
+            allow_local_targets=settings.webhook_allow_local_targets,
         )
         delivery = WebhookDeliveryWorker(
             session_factory=session_factory,
