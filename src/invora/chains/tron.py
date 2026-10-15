@@ -707,16 +707,29 @@ class TronClient:
 
         events: list[TransferEvent] = []
         for address in sorted(addresses):
-            rows = await self._v1_pages(
-                f"/v1/accounts/{address}/transactions",
-                {
-                    "only_to": "true",
-                    "only_confirmed": "true",
-                    "min_timestamp": start_ts,
-                    "max_timestamp": end_ts,
-                    "limit": self._v1_page_size,
-                },
-            )
+            try:
+                rows = await self._v1_pages(
+                    f"/v1/accounts/{address}/transactions",
+                    {
+                        "only_to": "true",
+                        "only_confirmed": "true",
+                        "min_timestamp": start_ts,
+                        "max_timestamp": end_ts,
+                        "limit": self._v1_page_size,
+                    },
+                )
+            except ChainError as exc:
+                # Ошибка чтения здесь не должна прерывать проход: поиск монет
+                # идёт в том же проходе, что и платежи, а без сдвига курсора
+                # матчер перечитывал бы те же блоки и перестал находить ЛЮБЫЕ
+                # платежи. Раньше исключение отсюда роняло весь проход.
+                logger.error(
+                    "поиск переводов монеты сети остановлен на адресе %s: %s. "
+                    "Платежи токенами это не затрагивает",
+                    address,
+                    exc,
+                )
+                continue
             for row in rows:
                 if not isinstance(row, dict):
                     continue

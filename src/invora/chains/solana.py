@@ -41,6 +41,8 @@ from dataclasses import dataclass
 import httpx
 
 from invora.chains.base import (
+    NATIVE_CONTRACT,
+    NATIVE_LOG_INDEX,
     AddressBalance,
     Balance,
     ChainError,
@@ -236,6 +238,111 @@ def transfers_from_transaction(
             )
         )
     return events
+
+
+@dataclass(frozen=True, slots=True)
+class NativeDelta:
+    """Изменение баланса монеты сети (SOL) у одного счёта транзакции."""
+
+    pubkey: str
+    delta: int
+
+
+def account_keys(transaction: dict) -> list[str]:
+    """Публичные ключи счетов транзакции по порядку — как их нумерует meta.
+
+    Порядок здесь не деталь: массивы `preBalances` и `postBalances` ссылаются
+    на счета именно по номеру в этом списке, а не по адресу.
+    """
+    message = (transaction.get("transaction") or {}).get("message") or {}
+    keys: list[str] = []
+    for entry in message.get("accountKeys") or []:
+        pubkey = entry.get("pubkey") if isinstance(entry, dict) else entry
+        keys.append(str(pubkey) if pubkey else "")
+    return keys
+
+
+def native_deltas(transaction: dict) -> list[NativeDelta]:
+    """Изменения баланса монеты сети по каждому счёту транзакции.
+
+    Перевод монеты в Solana не оставляет ни лога, ни отдельной записи: след
+    один — разница между балансом до и после. Приём тот же, что и для токенов,
+    только массив другой (`preBalances`/`postBalances` вместо токен-счетов).
+    """
+    meta = transaction.get("meta") or {}
+    if meta.get("err"):
+        return []  # транзакция не состоялась: денег никто не двигал
+
+    before = meta.get("preBalances")
+    after = meta.get("postBalances")
+    if not isinstance(before, list) or not isinstance(after, list):
+        return []
+
+    deltas: list[NativeDelta] = []
+    for index, key in enumerate(account_keys(transaction)):
+        if index >= len(before) or index >= len(after):
+            break
+        was, became = before[index], after[index]
+        if not isinstance(was, int) or not isinstance(became, int):
+            continue
+        if became != was:
+            deltas.append(NativeDelta(pubkey=key, delta=became - was))
+    return deltas
+
+
+def native_transfers_from_transaction(
+    transaction: dict, *, owner: str, network: str = "solana"
+) -> list[TransferEvent]:
+    """Поступление монеты сети на адрес приёма, если оно было.
+
+    Зачислить его нельзя: принимать плату монетой сети мы не умеем — в реестре
+    активов такого контракта нет. Но молчать нельзя тем более: плательщик мог
+    отправить SOL вместо USDT, и тогда деньги ушли на адрес приёма, а сервис
+    не сказал об этом ни строчки.
+
+    Тонкость, которую видно только из устройства Solana: когда на наш адрес
+    ВПЕРВЫЕ приходит токен, сеть создаёт для него токен-счёт и кладёт на него
+    аренду — несколько тысячных SOL. Это тоже «поступление монеты сети»,
+    но ошибочным платежом оно не является. Поэтому о переводе монеты
+    сообщается только тогда, когда в той же транзакции нам не приходило
+    токенов.
+    """
+    slot = transaction.get("slot")
+    signature = transaction.get("transaction", {}).get("signatures", [None])[0]
+    if not isinstance(slot, int) or not signature:
+        return []
+
+    deltas = token_deltas(transaction)
+    if any(delta.delta > 0 and delta.owner == owner for delta in deltas):
+        return []  # это оплата токеном; монета пришла попутно (аренда счёта)
+
+    native = native_deltas(transaction)
+    received = sum(
+        delta.delta for delta in native if delta.pubkey == owner and delta.delta > 0
+    )
+    if received <= 0:
+        return []
+
+    # Отправитель — тот, у кого убыло больше всех: так подпись транзакции
+    # не путается с получателем комиссии.
+    payer = min(native, key=lambda delta: delta.delta, default=None)
+
+    return [
+        TransferEvent(
+            network=network,
+            contract=NATIVE_CONTRACT,
+            from_address=payer.pubkey if payer is not None and payer.delta < 0 else "",
+            to_address=owner,
+            amount_raw=received,
+            tx_hash=str(signature),
+            # Минус единица не может совпасть с настоящим индексом счёта:
+            # они начинаются с нуля (см. `NATIVE_LOG_INDEX`).
+            log_index=NATIVE_LOG_INDEX,
+            block_number=slot,
+            block_hash=None,
+            comment=extract_memo(transaction),
+        )
+    ]
 
 
 class SolanaClient:
@@ -579,3 +686,93 @@ class SolanaClient:
                     break
 
         return RangeResult(events=events, last_block=to_block, complete=True)
+
+    async def native_transfers_in_range(
+        self,
+        from_block: int,
+        to_block: int,
+        addresses: set[str] | frozenset[str],
+    ) -> list[TransferEvent]:
+        """Поступления монеты сети (SOL) на указанные адреса.
+
+        Нужны не для зачисления — платить монетой сети мы не умеем, — а чтобы
+        не молчать: плательщик может отправить SOL вместо USDT, и тогда деньги
+        ушли на адрес приёма, а сервис не сказал об этом ни строчки.
+
+        Обход списка подписей повторяет `transfers_in_range` намеренно, хотя
+        и похож на него. Разница не только в разборе: здесь нужен другой фильтр
+        (см. `native_transfers_from_transaction`), а трогать проверенный путь
+        токенов ради экономии тридцати строк не стоит — он принимает платежи.
+
+        Стоимость почти нулевая: транзакции берутся из того же кэша по подписи,
+        а их уже вычитал путь токенов в этом же проходе.
+        """
+        if not addresses:
+            return []
+        if to_block < from_block:
+            return []
+
+        window_start = max(0, from_block - self._overlap)
+        events: list[TransferEvent] = []
+        seen: set[tuple[str, int]] = set()
+
+        for address in sorted({normalize_address(item) for item in addresses}):
+            before: str | None = None
+            for _ in range(self._max_pages):
+                try:
+                    entries = await self.signatures(address, before=before)
+                except ChainError as exc:
+                    # Ошибка чтения здесь не должна прерывать проход: поиск
+                    # монет идёт в том же проходе, что и платежи, а без сдвига
+                    # курсора матчер перечитывал бы те же слоты и перестал
+                    # находить ЛЮБЫЕ платежи.
+                    logger.error(
+                        "поиск переводов монеты сети остановлен на адресе %s: %s. "
+                        "Платежи токенами это не затрагивает",
+                        address,
+                        exc,
+                    )
+                    break
+                if not entries:
+                    break
+                reached_past_window = False
+                for entry in entries:
+                    slot = entry.get("slot")
+                    signature = entry.get("signature")
+                    if not isinstance(slot, int) or not signature:
+                        continue
+                    if slot > to_block:
+                        continue
+                    if slot < window_start:
+                        reached_past_window = True
+                        continue
+                    if entry.get("err"):
+                        continue  # транзакция не состоялась
+                    try:
+                        parsed = await self.transaction(str(signature))
+                    except ChainError as exc:
+                        # Как и у платежей токенами: одна нечитаемая транзакция
+                        # не должна останавливать поиск монет целиком.
+                        logger.warning(
+                            "транзакция %s не разобрана при поиске монеты сети (%s)",
+                            signature,
+                            exc,
+                        )
+                        before = str(signature)
+                        continue
+                    if parsed is None:
+                        continue
+                    for event in native_transfers_from_transaction(
+                        parsed, owner=address, network=self.network
+                    ):
+                        if event.block_number < window_start:
+                            continue
+                        if event.dedup_key in seen:
+                            continue
+                        seen.add(event.dedup_key)
+                        events.append(event)
+                    before = str(signature)
+                if reached_past_window or len(entries) < self._signature_limit:
+                    break
+
+        return events

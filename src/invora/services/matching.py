@@ -161,6 +161,11 @@ async def record_native_transfer(
             to_address=event.to_address,
             contract=event.contract,
             amount_raw=event.amount_raw,
+            # Комментарий плательщика — единственная подсказка, по которой
+            # видно, к какому заказу относились деньги. У перевода монеты сети
+            # он есть не везде (в TON и Solana есть, в Tron и EVM нет), но
+            # терять его там, где он пришёл, нельзя.
+            comment=(getattr(event, "comment", None) or "").strip() or None,
         )
     )
     await session.flush()

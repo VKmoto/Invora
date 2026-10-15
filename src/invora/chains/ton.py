@@ -40,12 +40,14 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import logging
 import re
 from collections.abc import Sequence
 
 import httpx
 
 from invora.chains.base import (
+    NATIVE_CONTRACT,
     AddressBalance,
     Balance,
     ChainError,
@@ -54,6 +56,8 @@ from invora.chains.base import (
     UnsupportedAddress,
 )
 from invora.core.assets import NATIVE_DECIMALS, NATIVE_SYMBOLS
+
+logger = logging.getLogger(__name__)
 
 #: Канонический jetton USDT в TON. Проверено на цепи: name = "Tether USD",
 #: symbol = "USD₮", decimals = 6. Адрес сверен с raw-формой, которую отдаёт
@@ -228,6 +232,130 @@ def _transaction_hash(record: dict) -> str:
         return base64.b64decode(raw + "=" * (-len(raw) % 4)).hex()
     except (binascii.Error, ValueError):
         return raw
+
+
+def decode_native_transfer(
+    record: dict, *, owner: str, network: str = "ton"
+) -> TransferEvent | None:
+    """Поступление монеты сети (TON) на наш адрес, если оно было.
+
+    Зачислить его нельзя: принимать плату монетой сети мы не умеем, в реестре
+    активов такого контракта нет. Но и молчать нельзя — плательщик мог
+    отправить TON вместо USDT, и тогда деньги ушли на адрес приёма, а сервис
+    не сказал об этом ни строчки.
+
+    Разбирается ответ индексатора на запрос истории переводов адреса. Поля
+    читаются терпимо к форме: индексатор отдаёт их и вложенно, и с разными
+    именами для одного и того же (hash встречается и в транзакции, и в самом
+    сообщении). Строгость здесь была бы вредна: не разобранный перевод — это
+    ровно то молчание, от которого мы уходим.
+
+    Отсеиваются два случая, и оба важны:
+      * сообщение с ненулевым опкодом — это вызов контракта, а не платёж
+        человеком. Именно так выглядит уведомление о переводе jetton: вместе
+        с токеном на адрес приходит немного TON на комиссию, и принимать это
+        за «платёж монетой сети» значило бы шуметь на каждом платеже;
+      * получатель не наш адрес — индексатор отдаёт историю счёта целиком,
+        включая исходящие.
+    """
+    message = record.get("in_msg")
+    if not isinstance(message, dict):
+        return None
+
+    destination = message.get("destination")
+    if not destination:
+        return None
+    try:
+        recipient = normalize_address(str(destination))
+    except UnsupportedAddress:
+        return None
+    if recipient != owner:
+        return None
+
+    opcode = message.get("opcode")
+    if isinstance(opcode, int) and opcode != 0:
+        return None
+
+    try:
+        amount_raw = int(str(message.get("value") or "0"))
+    except ValueError:
+        return None
+    if amount_raw <= 0:
+        return None
+
+    tx_hash = _message_hash(record, message)
+    if not tx_hash:
+        return None
+
+    return TransferEvent(
+        network=network,
+        contract=NATIVE_CONTRACT,
+        from_address=str(message.get("source") or ""),
+        to_address=owner,
+        amount_raw=amount_raw,
+        tx_hash=tx_hash,
+        # Нативный перевод в TON приходит отдельной транзакцией, поэтому ноль
+        # здесь ни с чем не совпадёт (см. `NATIVE_LOG_INDEX`).
+        log_index=0,
+        block_number=_message_time(record),
+        block_hash=None,
+        comment=_message_comment(message),
+    )
+
+
+def _message_hash(record: dict, message: dict) -> str:
+    """Хеш транзакции в hex: индексатор отдаёт base64 в разных полях."""
+    for source in (
+        message.get("hash"),
+        record.get("hash"),
+        record.get("transaction_hash"),
+        (record.get("transaction_id") or {}).get("hash")
+        if isinstance(record.get("transaction_id"), dict)
+        else None,
+    ):
+        if not source:
+            continue
+        raw = str(source)
+        try:
+            return base64.b64decode(raw + "=" * (-len(raw) % 4)).hex()
+        except (binascii.Error, ValueError):
+            return raw
+    return ""
+
+
+def _message_time(record: dict) -> int:
+    """Время транзакции: у нас оно играет роль высоты цепи."""
+    for field in ("now", "utime", "created_at"):
+        try:
+            value = int(str(record.get(field) or "0"))
+        except ValueError:
+            continue
+        if value > 0:
+            return value
+    return 0
+
+
+def _message_comment(message: dict) -> str | None:
+    """Текст, приложенный к переводу, если он есть.
+
+    У перевода монеты комментарий лежит не там, где у jetton: не в
+    `decoded_forward_payload`, а в содержимом сообщения. Текст приходит
+    закодированным, поэтому декодируется; не получилось — комментария нет.
+    """
+    content = message.get("message_content")
+    if not isinstance(content, dict):
+        return None
+    comment = content.get("comment")
+    if isinstance(comment, str) and comment.strip():
+        return comment.strip()
+    text = content.get("text")
+    if not isinstance(text, str) or not text:
+        return None
+    try:
+        decoded = base64.b64decode(text + "=" * (-len(text) % 4)).decode("utf-8")
+    except (binascii.Error, ValueError, UnicodeDecodeError):
+        return None
+    return decoded.strip() or None
 
 
 class TonClient:
@@ -520,6 +648,74 @@ class TonClient:
                 rows = (data or {}).get("jetton_transfers") or [] if isinstance(data, dict) else []
                 for row in rows:
                     event = decode_jetton_transfer(row, expected_master=master)
+                    if event is not None:
+                        events.append(event)
+                if len(rows) < self._page_size:
+                    break
+                offset += self._page_size
+        return events
+
+    async def native_transfers_in_range(
+        self,
+        from_block: int,
+        to_block: int,
+        addresses: set[str] | frozenset[str],
+    ) -> list[TransferEvent]:
+        """Поступления монеты сети (TON) на указанные адреса.
+
+        Нужны не для зачисления — платить монетой сети мы не умеем, — а чтобы
+        не молчать: плательщик может отправить TON вместо USDT, и тогда деньги
+        ушли на адрес приёма, а сервис не сказал об этом ни строчки.
+
+        Запрашивается история переводов адреса за окно времени: в TON высота
+        цепи — это время (см. docstring модуля), поэтому и границы здесь
+        в секундах, как и у переводов jetton. Стоимость — один запрос
+        на адрес за проход, плюс страницы.
+        """
+        if not addresses:
+            return []
+        if to_block < from_block:
+            return []
+
+        window_start = max(0, from_block - self._overlap)
+        events: list[TransferEvent] = []
+
+        for address in sorted({normalize_address(item) for item in addresses}):
+            offset = 0
+            for _ in range(self._max_pages):
+                try:
+                    data = await self._get(
+                        "/transactions",
+                        {
+                            "account": address,
+                            "start_utime": window_start,
+                            "end_utime": to_block,
+                            "limit": self._page_size,
+                            "offset": offset,
+                            "sort": "asc",
+                        },
+                    )
+                except ChainError as exc:
+                    # Ошибка чтения здесь не должна прерывать проход: поиск
+                    # монет идёт в том же проходе, что и платежи, а без сдвига
+                    # курсора матчер перечитывал бы те же блоки и перестал
+                    # находить ЛЮБЫЕ платежи (см. `RangeResult.complete`).
+                    logger.error(
+                        "поиск переводов монеты сети остановлен на адресе %s: %s. "
+                        "Платежи токенами это не затрагивает",
+                        address,
+                        exc,
+                    )
+                    break
+                rows = (
+                    (data or {}).get("transactions") or []
+                    if isinstance(data, dict)
+                    else []
+                )
+                for row in rows:
+                    if not isinstance(row, dict):
+                        continue
+                    event = decode_native_transfer(row, owner=address)
                     if event is not None:
                         events.append(event)
                 if len(rows) < self._page_size:

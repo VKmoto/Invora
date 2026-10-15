@@ -15,11 +15,14 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Sequence
 
 import httpx
 
 from invora.chains.base import (
+    NATIVE_CONTRACT,
+    NATIVE_LOG_INDEX,
     AddressBalance,
     Balance,
     ChainError,
@@ -31,6 +34,8 @@ from invora.core.assets import NATIVE_DECIMALS, NATIVE_SYMBOLS
 
 #: Селектор вызова `balanceOf(address)`.
 TOKEN_BALANCE_SELECTOR = "0x70a08231"
+
+logger = logging.getLogger(__name__)
 
 
 def _hex_to_int(value: object, *, what: str) -> int:
@@ -59,6 +64,21 @@ TOPIC_HEX_LENGTH = 64
 #: и слишком длинные списки адресов, поэтому дробим сами.
 DEFAULT_MAX_BLOCKS_PER_REQUEST = 2_000
 DEFAULT_MAX_ADDRESSES_PER_REQUEST = 100
+
+#: Сколько последних блоков просматривать в поисках перевода монеты сети.
+#:
+#: Число маленькое и это осознанный размен. Перевод монеты сети нельзя найти
+#: через журналы событий: журналов у него нет вовсе, поэтому приходится читать
+#: блоки целиком, по запросу на блок. У BSC блок выходит раз в три секунды,
+#: а матчер просыпается раз в пятнадцать — значит пяти блоков хватает, чтобы
+#: не отставать в обычной работе.
+#:
+#: Обратная сторона: если матчер отстал и нагоняет сотни блоков, проверяется
+#: только хвост диапазона. Перевод монеты сети, попавший в пропущенную
+#: середину, замечен не будет. Это по-прежнему лучше, чем не замечать
+#: их никогда, но знать об этом надо: ошибка плательщика — редкий случай,
+#: а лишние запросы к публичному узлу — постоянные.
+DEFAULT_NATIVE_SCAN_BLOCKS = 5
 
 
 def _strip_hex(value: str) -> str:
@@ -166,6 +186,7 @@ class EvmClient:
         transport: httpx.AsyncBaseTransport | None = None,
         max_blocks_per_request: int = DEFAULT_MAX_BLOCKS_PER_REQUEST,
         max_addresses_per_request: int = DEFAULT_MAX_ADDRESSES_PER_REQUEST,
+        native_scan_blocks: int = DEFAULT_NATIVE_SCAN_BLOCKS,
     ) -> None:
         if not rpc_urls:
             raise ChainError("не задано ни одного EVM RPC")
@@ -179,6 +200,7 @@ class EvmClient:
         self._transport = transport
         self._max_blocks = max(1, max_blocks_per_request)
         self._max_addresses = max(1, max_addresses_per_request)
+        self._native_scan_blocks = max(0, native_scan_blocks)
         self._preferred = 0
 
     async def _call(self, method: str, params: list) -> object:
@@ -321,6 +343,92 @@ class EvmClient:
         if not isinstance(result, list):
             raise ChainError("неожиданный ответ eth_getLogs")
         return [item for item in result if isinstance(item, dict)]
+
+    async def native_transfers_in_range(
+        self,
+        from_block: int,
+        to_block: int,
+        addresses: set[str] | frozenset[str],
+    ) -> list[TransferEvent]:
+        """Поступления монеты сети (BNB, ETH) на указанные адреса.
+
+        Нужны не для зачисления — принимать плату монетой сети мы не умеем, —
+        а чтобы не молчать: плательщик может отправить BNB вместо USDT, и тогда
+        деньги ушли на адрес приёма, а сервис не сказал об этом ни строчки.
+
+        Способ чтения здесь единственный возможный: у перевода монеты нет
+        журналов событий, поэтому блоки читаются целиком, вместе с транзакциями.
+        Это на порядок дороже чтения журналов, поэтому просматривается только
+        хвост диапазона — сколько именно, сказано в `native_scan_blocks`.
+
+        **Ошибка чтения здесь не прерывает проход.** Это не мягкость, а
+        необходимость: поиск монет идёт в том же проходе, что и платежи, и если
+        дать ему упасть, курсор не сдвинется — матчер начнёт перечитывать те же
+        блоки и перестанет находить ЛЮБЫЕ платежи. Ошибка одной сети не должна
+        стоить нам приёма токенов, поэтому она логируется и останавливает
+        только сам поиск монет.
+        """
+        if not addresses or to_block < from_block:
+            return []
+        if self._native_scan_blocks == 0:
+            return []
+
+        targets = {normalize_address(item) for item in addresses}
+        start = max(from_block, to_block - self._native_scan_blocks + 1)
+        events: list[TransferEvent] = []
+
+        for number in range(start, to_block + 1):
+            try:
+                block = await self._call("eth_getBlockByNumber", [hex(number), True])
+            except ChainError as exc:
+                logger.error(
+                    "поиск переводов монеты сети остановлен на блоке %s: %s. "
+                    "Платежи токенами это не затрагивает",
+                    number,
+                    exc,
+                )
+                break
+            if not isinstance(block, dict):
+                continue
+            block_hash = block.get("hash")
+            for tx in block.get("transactions") or []:
+                if not isinstance(tx, dict):
+                    continue
+                recipient_raw = tx.get("to")
+                if not recipient_raw:
+                    continue  # создание контракта: получателя нет
+                try:
+                    recipient = normalize_address(str(recipient_raw))
+                except UnsupportedAddress:
+                    continue
+                if recipient not in targets:
+                    continue
+                try:
+                    value = _hex_to_int(tx.get("value"), what="value транзакции")
+                except ChainError:
+                    continue
+                if value <= 0:
+                    continue
+                try:
+                    sender = normalize_address(str(tx.get("from") or ""))
+                except UnsupportedAddress:
+                    sender = ""
+                events.append(
+                    TransferEvent(
+                        network=self.network,
+                        contract=NATIVE_CONTRACT,
+                        from_address=sender,
+                        to_address=recipient,
+                        amount_raw=value,
+                        tx_hash=str(tx.get("hash") or ""),
+                        # Минус единица не совпадёт с настоящим индексом лога:
+                        # они начинаются с нуля (см. `NATIVE_LOG_INDEX`).
+                        log_index=NATIVE_LOG_INDEX,
+                        block_number=number,
+                        block_hash=str(block_hash) if block_hash else None,
+                    )
+                )
+        return events
 
     async def transfers_in_range(
         self,
