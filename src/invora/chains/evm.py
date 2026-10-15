@@ -381,7 +381,7 @@ class EvmClient:
             try:
                 block = await self._call("eth_getBlockByNumber", [hex(number), True])
             except ChainError as exc:
-                logger.error(
+                logger.warning(
                     "поиск переводов монеты сети остановлен на блоке %s: %s. "
                     "Платежи токенами это не затрагивает",
                     number,
