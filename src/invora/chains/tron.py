@@ -366,21 +366,46 @@ class TronClient:
         return headers
 
     async def _call(self, path: str, payload: dict) -> object:
+        # Лимит узла — это НЕ «узел сломан», а «подожди». Разница дорогая:
+        # раньше первый же ответ 429 валил весь проход, а следующий проход
+        # переключался на чтение блоками, которое делает запрос на каждый
+        # блок — то есть один лимит превращался в десятки запросов и лимит
+        # продлевался сам собой. Проверено на живом запуске: восемь ответов
+        # 429 за одну секунду, и всё из-за одного упёршегося запроса.
+        #
+        # Поэтому здесь пауза с повтором, и она растёт: 1 с, затем 2 с.
+        # Числа маленькие намеренно — ждать дольше дороже, чем проиграть
+        # один проход, а проход безопасен: курсор не сдвигается, платежи
+        # из непрочитанных блоков не теряются.
+        attempts = 3
+        pause_seconds = 1.0
         last_error: Exception | None = None
+
         for offset in range(len(self._urls)):
             index = (self._preferred + offset) % len(self._urls)
             url = self._urls[index].rstrip("/") + path
-            try:
-                async with httpx.AsyncClient(
-                    timeout=self._timeout, transport=self._transport
-                ) as client:
-                    response = await client.post(url, json=payload, headers=self._headers())
-                    response.raise_for_status()
-                self._preferred = index
-                return response.json()
-            except (httpx.HTTPError, ValueError) as exc:
-                last_error = exc
-                continue
+            for attempt in range(attempts):
+                try:
+                    async with httpx.AsyncClient(
+                        timeout=self._timeout, transport=self._transport
+                    ) as client:
+                        response = await client.post(
+                            url, json=payload, headers=self._headers()
+                        )
+                        response.raise_for_status()
+                    self._preferred = index
+                    return response.json()
+                except httpx.HTTPStatusError as exc:
+                    last_error = exc
+                    limited = exc.response.status_code == 429
+                    if not limited or attempt + 1 >= attempts:
+                        # Не лимит — идём к следующему узлу. Лимит и попытки
+                        # кончились — тоже: пусть решает вызывающий.
+                        break
+                    await asyncio.sleep(pause_seconds * (attempt + 1))
+                except (httpx.HTTPError, ValueError) as exc:
+                    last_error = exc
+                    break
         raise ChainError(f"все Tron RPC недоступны: {last_error}") from last_error
 
     async def latest_block(self) -> int:
