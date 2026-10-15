@@ -15,12 +15,17 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from invora.chains.base import ChainAdapter
 from invora.core.assets import UnknownAsset, get_asset, is_verified
-from invora.db.models import ChainCursor, Wallet
+from invora.db.models import (
+    ACTIVE_INVOICE_STATUSES,
+    ChainCursor,
+    Invoice,
+    Wallet,
+)
 from invora.services.matching import (
     MatchKind,
     record_native_transfer,
@@ -111,6 +116,7 @@ class ChainMatcher:
         max_blocks_per_pass: int = 50,
         lag_warn_blocks: int = 200,
         catch_up_blocks: int = 500,
+        max_lookback_blocks: int = 0,
     ) -> None:
         self._session_factory = session_factory
         self._client = client
@@ -124,6 +130,38 @@ class ChainMatcher:
         #: пауза между проходами фиксированная: пока разрыв большой, выгоднее
         #: прочитать больше за один проход, чем много раз простаивать.
         self._catch_up_blocks = max(max_blocks_per_pass, catch_up_blocks)
+        #: Предел, дальше которого курсор не догоняют, а подтягивают к вершине.
+        #: Ноль отключает: тогда поведение прежнее, догон любой ценой.
+        self._max_lookback_blocks = max(0, max_lookback_blocks)
+
+    async def _warn_about_unpaid_invoices(self, session: AsyncSession) -> None:
+        """Сказать вслух, если после подтягивания курсора остались неоплаченные счета.
+
+        Пропуск блока — это платёж, которого мы не увидим. По истёкшим счетам
+        это не потеря: их всё равно нельзя оплатить. Но если в базе висит
+        неоплаченный счёт, платёж по нему мог попасть в пропущенное окно,
+        и мерчант будет ждать денег, которые уже пришли. Молчать об этом
+        нельзя — это ровно тот случай, когда «всё работает» и «деньги
+        потерялись» выглядят одинаково.
+        """
+        row = (
+            await session.execute(
+                select(func.count(Invoice.id), func.min(Invoice.created_at)).where(
+                    Invoice.status.in_(ACTIVE_INVOICE_STATUSES)
+                )
+            )
+        ).one()
+        count, oldest = row
+        if count:
+            logger.warning(
+                "%s: после подтягивания курсора в базе %s неоплаченных счетов, "
+                "самый старый от %s. Если платёж по ним пришёл в пропущенном окне, "
+                "матчер его не найдёт — проверьте поступления вручную "
+                "(раздел «Переводы» в админ-панели).",
+                self._network,
+                count,
+                oldest,
+            )
 
     async def scan_once(self) -> ScanResult:
         """Один проход: прочитать цепь и записать найденное.
@@ -163,6 +201,39 @@ class ChainMatcher:
             )
             cursor_block = cursor.last_scanned_block
             lag_now = latest - cursor_block
+            # Курсор мог отстать настолько, что догонять его бессмысленно.
+            # Инвойс живёт минуты, а догон идёт фиксированными порциями:
+            # разрыв в миллионы единиц закрывается сутками, и всё это время
+            # платежи находятся с задержкой в эти же сутки. Платёж по счёту,
+            # истёкшему месяцы назад, всё равно не будет зачтён, поэтому
+            # сканировать этот период — чистая потеря времени.
+            #
+            # Молча пропускать нельзя: пропуск — это блоки, которых мы
+            # не прочитали. Поэтому предупреждение с точным числом.
+            if (
+                self._max_lookback_blocks
+                and lag_now > self._max_lookback_blocks
+            ):
+                new_block = latest - self._safe_lag - self._max_lookback_blocks
+                skipped = new_block - cursor_block
+                logger.warning(
+                    "%s: курсор отстал на %s единиц — это больше предела %s. "
+                    "Подтягиваю его к вершине: пропущено %s единиц (курсор %s → %s, "
+                    "вершина %s). Счета живут минуты, платёж по давно истёкшему "
+                    "счёту всё равно не зачтётся, а догон такого разрыва занял бы "
+                    "сутки и всё это время задерживал бы свежие платежи.",
+                    self._network,
+                    lag_now,
+                    self._max_lookback_blocks,
+                    skipped,
+                    cursor_block,
+                    new_block,
+                    latest,
+                )
+                cursor.last_scanned_block = new_block
+                cursor_block = new_block
+                lag_now = latest - cursor_block
+                await self._warn_about_unpaid_invoices(session)
             # Догон: пока разрыв больше порога предупреждения, читаем
             # увеличенным батчем. Порог выбран не случайно — это тот же
             # момент, когда о разрыве стоит кричать; значит, и ускорять

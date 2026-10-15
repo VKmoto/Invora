@@ -787,3 +787,140 @@ class TestGenericAdapter:
             bsc = await session.get(ChainCursor, "bsc")
         assert tron.last_scanned_block == 49
         assert bsc.last_scanned_block == 99
+
+
+class TestLookbackLimit:
+    """Предел, дальше которого курсор не догоняют, а подтягивают к вершине.
+
+    ЗАЧЕМ ЭТО ПОЯВИЛОСЬ. На живом развёртывании курсор Tron стоял на высоте
+    17-месячной давности: разрыв 15,3 млн блоков. Матчер исправно догонял его
+    порциями по 500 — и догонял бы около 42 часов, всё это время находя платежи
+    с задержкой в эти же сутки. Приложение при этом выглядело совершенно
+    здоровым: воркеры запущены, сеть отвечает 200, ошибок нет.
+
+    Платить по счёту, истёкшему месяцы назад, всё равно нельзя, поэтому
+    сканировать этот период бессмысленно: время уходит, а находок быть
+    не может. Курсор подтягивается к вершине, а в лог идёт предупреждение
+    с числом пропущенных единиц — пропуск не должен быть молчаливым.
+    """
+
+    async def test_far_behind_cursor_is_pulled_to_the_head(
+        self, session_factory, fake_tron
+    ) -> None:
+        await seed(session_factory, cursor_block=10)
+        client = fake_tron(latest=1_000_000)
+        matcher = ChainMatcher(
+            session_factory=session_factory,
+            client=client,
+            start_lag=1,
+            safe_lag=0,
+            max_lookback_blocks=1_000,
+        )
+
+        result = await matcher.scan_once()
+
+        # Вместо догона с блока 11 чтение началось у вершины.
+        assert result.from_block == 999_001
+        assert await cursor_of(session_factory) == 999_500, "курсор не подтянулся"
+        assert 11 not in client.requested_blocks, "пропущенный период всё-таки читали"
+
+    async def test_cursor_within_the_limit_is_caught_up_as_before(
+        self, session_factory, fake_tron
+    ) -> None:
+        """Отставание меньше предела догоняется обычным порядком."""
+        await seed(session_factory, cursor_block=999_500)
+        client = fake_tron(latest=1_000_000)
+        matcher = ChainMatcher(
+            session_factory=session_factory,
+            client=client,
+            start_lag=1,
+            safe_lag=0,
+            max_lookback_blocks=1_000,
+        )
+
+        result = await matcher.scan_once()
+
+        assert result.from_block == 999_501, "курсор подтянули, хотя разрыв допустим"
+        assert result.catch_up is True
+
+    async def test_zero_limit_keeps_the_old_behaviour(
+        self, session_factory, fake_tron
+    ) -> None:
+        """Ноль отключает подтягивание: догоняем любой разрыв, как раньше."""
+        await seed(session_factory, cursor_block=10)
+        client = fake_tron(latest=1_000_000)
+        matcher = ChainMatcher(
+            session_factory=session_factory,
+            client=client,
+            start_lag=1,
+            safe_lag=0,
+            max_lookback_blocks=0,
+        )
+
+        result = await matcher.scan_once()
+
+        assert result.from_block == 11
+        # Догон идёт порциями по 500 — то есть курсор далеко от вершины,
+        # и подтягивания не произошло.
+        assert await cursor_of(session_factory) == 510
+
+    async def test_skip_is_reported_with_the_exact_number(
+        self, session_factory, fake_tron, caplog
+    ) -> None:
+        """О пропуске нельзя молчать: это блоки, которых мы не прочитали."""
+        await seed(session_factory, cursor_block=10)
+        matcher = ChainMatcher(
+            session_factory=session_factory,
+            client=fake_tron(latest=1_000_000),
+            start_lag=1,
+            safe_lag=0,
+            max_lookback_blocks=1_000,
+        )
+
+        with caplog.at_level("WARNING"):
+            await matcher.scan_once()
+
+        with_skip = [record.message for record in caplog.records if "пропущено" in record.message]
+        assert with_skip, "о пропуске блоков ничего не сказано"
+        assert "998990" in caplog.text, "не названо число пропущенных единиц"
+
+    async def test_unpaid_invoices_are_named_after_the_skip(
+        self, session_factory, fake_tron, caplog
+    ) -> None:
+        """Если в базе висит неоплаченный счёт — о нём надо сказать отдельно.
+
+        Пропуск по истёкшим счетам безобиден, но по живому счёту это потеря
+        платежа: мерчант будет ждать денег, которые уже пришли. Отличить
+        один случай от другого можно только по базе, и молчать нельзя.
+        """
+        await seed(session_factory, cursor_block=10)
+        await make_invoice(session_factory)
+        matcher = ChainMatcher(
+            session_factory=session_factory,
+            client=fake_tron(latest=1_000_000),
+            start_lag=1,
+            safe_lag=0,
+            max_lookback_blocks=1_000,
+        )
+
+        with caplog.at_level("WARNING"):
+            await matcher.scan_once()
+
+        assert "неоплаченных счетов" in caplog.text
+
+    async def test_no_invoice_means_no_second_warning(
+        self, session_factory, fake_tron, caplog
+    ) -> None:
+        await seed(session_factory, cursor_block=10)
+        matcher = ChainMatcher(
+            session_factory=session_factory,
+            client=fake_tron(latest=1_000_000),
+            start_lag=1,
+            safe_lag=0,
+            max_lookback_blocks=1_000,
+        )
+
+        with caplog.at_level("WARNING"):
+            await matcher.scan_once()
+
+        assert "неоплаченных счетов" not in caplog.text

@@ -191,6 +191,7 @@ def build_plan(settings: Settings, session_factory) -> list[tuple[str, float, Ac
             max_blocks_per_pass=max_blocks,
             lag_warn_blocks=settings.matcher_lag_warn_blocks,
             catch_up_blocks=settings.matcher_catch_up_blocks,
+            max_lookback_blocks=settings.matcher_max_lookback_blocks,
         )
         confirmer = Confirmer(
             session_factory=session_factory,
