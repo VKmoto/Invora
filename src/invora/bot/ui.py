@@ -72,6 +72,29 @@ def known_screen(chat_id: int) -> int | None:
     return _screen.get(chat_id)
 
 
+async def drop_screen(bot: Bot, chat_id: int, keep: int | None = None) -> None:
+    """Удалить прошлый экран, если экраном стало другое сообщение.
+
+    Зачем это нужно — видно на живом случае. Человек проходит сценарий
+    добавления кошелька: бот правит свой экран на каждом шаге, а последний
+    шаг («кошелёк добавлен») приходит ОТДЕЛЬНОЙ репликой с кнопкой «В меню».
+    Нажатие по этой кнопке делало экраном реплику, а прежний экран — тот,
+    где бот просил адрес, — оставался в переписке навсегда. Так в чате
+    накапливались одинаковые панели, и в них терялось актуальное состояние.
+
+    Инвариант простой: **экран в переписке один**. Если экраном становится
+    другое сообщение, прошлое убирается.
+    """
+    message_id = _screen.get(chat_id)
+    if message_id is None or message_id == keep:
+        return
+    _screen.pop(chat_id, None)
+    try:
+        await bot.delete_message(chat_id, message_id)
+    except Exception as exc:  # noqa: BLE001 — уборка не должна ломать сценарий
+        logger.debug("прошлый экран %s не удалён: %s", message_id, exc)
+
+
 async def show_screen(
     message: Message, text: str, reply_markup: InlineKeyboardMarkup | None = None
 ) -> None:
@@ -97,8 +120,11 @@ async def show_screen(
         except TelegramBadRequest as exc:
             if "message is not modified" in str(exc):
                 return
-            # Экран мог быть удалён вручную — тогда просто отправим новый.
-            _screen.pop(chat_id, None)
+        # Экран мог быть удалён вручную — тогда просто отправим новый.
+        # Прежний при этом убираем: если правка не удалась по другой причине
+        # (например, сообщение слишком старое), он остался бы висеть вторым
+        # меню, а это ровно та стопка, от которой мы уходим.
+        await drop_screen(bot, chat_id)
 
     sent = await message.answer(text, reply_markup=reply_markup)
     remember_screen(chat_id, sent.message_id)
@@ -142,9 +168,14 @@ async def safe_edit(
     Уборка именно здесь, а не в каждом обработчике: любой переход по кнопке
     означает, что предыдущий результат больше не нужен. Одно место — одно
     правило, и забыть его в новом обработчике невозможно.
+
+    Здесь же убирается и прошлый ЭКРАН, если нажали кнопку на другом
+    сообщении: экраном становится то, по чему нажали, а прежнее уходит.
+    Без этого панели копились стопкой (см. `drop_screen`).
     """
     if message.bot is not None and message.chat is not None:
         await drop_transient(message.bot, message.chat.id)
+        await drop_screen(message.bot, message.chat.id, keep=message.message_id)
         remember_screen(message.chat.id, message.message_id)
     try:
         await message.edit_text(text, reply_markup=reply_markup)
