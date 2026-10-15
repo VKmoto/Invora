@@ -380,6 +380,15 @@ class TronClient:
         attempts = 3
         pause_seconds = 1.0
         last_error: Exception | None = None
+        # Помним, что ХОТЬ ОДИН узел ответил «слишком много запросов».
+        # Это важно не для галочки: перебор провайдеров перезаписывает
+        # последнюю ошибку, и ответ соседнего узла («не поддерживаю такой
+        # путь», 404) затирал настоящую причину. Из-за этого правило «при
+        # лимите блоками не читаем» не срабатывало, и один лимит
+        # превращался в штурм узла чтением блоков. Проверено на живом
+        # запуске: TronGrid — 429, publicnode — 404, вывод «v1 недоступен»,
+        # дальше сотни запросов блоков.
+        limited_seen = False
 
         for offset in range(len(self._urls)):
             index = (self._preferred + offset) % len(self._urls)
@@ -398,6 +407,8 @@ class TronClient:
                 except httpx.HTTPStatusError as exc:
                     last_error = exc
                     limited = exc.response.status_code == 429
+                    if limited:
+                        limited_seen = True
                     if not limited or attempt + 1 >= attempts:
                         # Не лимит — идём к следующему узлу. Лимит и попытки
                         # кончились — тоже: пусть решает вызывающий.
@@ -406,6 +417,15 @@ class TronClient:
                 except (httpx.HTTPError, ValueError) as exc:
                     last_error = exc
                     break
+        # Настоящую причину не скрываем: если узел просил подождать, так
+        # и пишем, даже когда последним ответил другой узел. От этого текста
+        # зависит решение вызывающего: при лимите проход пропускается,
+        # а при иной поломке пробуется чтение блоками.
+        if limited_seen and "429" not in str(last_error) and "Too Many" not in str(last_error):
+            raise ChainError(
+                "все Tron RPC недоступны: узел просит подождать (лимит "
+                f"запросов). Последняя ошибка: {last_error}"
+            ) from last_error
         raise ChainError(f"все Tron RPC недоступны: {last_error}") from last_error
 
     async def latest_block(self) -> int:
