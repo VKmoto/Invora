@@ -155,3 +155,43 @@ class TestLimitIsNotHiddenByAnotherProvider:
         assert "лимит" in text, text
         # Исходная формулировка сохранена: на неё смотрят другие проверки.
         assert text.startswith("все Tron RPC недоступны"), text
+
+
+class TestBlockModeAvoidsTheLimitedEndpoint:
+    """В блочном режиме адресные методы TronGrid не вызываются вовсе.
+
+    На этом основан рабочий обход исчерпанной суточной квоты: квота считается
+    по методам `/v1/accounts/…`, а обычные методы узла (`getblockbynum`,
+    `gettransactioninfobyblocknum`) публичные узлы отдают без ключа. Поэтому
+    `INVORA_TRON_SCAN_MODE=block` возвращает приём платежей, пока квота
+    восстанавливается.
+
+    Проверка закрепляет именно это: ни одного обращения к адресному пути.
+    Иначе совет «поставьте block» однажды перестанет работать, а мы узнаем
+    об этом от клиента.
+    """
+
+    async def test_no_address_requests_in_block_mode(self) -> None:
+        paths: list[str] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            paths.append(request.url.path)
+            if request.url.path.startswith("/v1/accounts/"):
+                return httpx.Response(429, json={"error": "limit"})
+            if request.url.path.endswith("gettransactioninfobyblocknum"):
+                return httpx.Response(200, json=[])
+            return httpx.Response(200, json={})
+
+        client = TronClient(
+            ["https://api.trongrid.io"],
+            transport=httpx.MockTransport(handler),
+            scan_mode=TronClient.SCAN_BLOCK,
+        )
+
+        result = await client.transfers_in_range(100, 110, {ADDRESS})
+
+        assert client.scan_mode == TronClient.SCAN_BLOCK
+        assert not any(path.startswith("/v1/accounts/") for path in paths), paths
+        assert any("gettransactioninfobyblocknum" in path for path in paths), paths
+        # Диапазон прочитан: блочный путь доступен, несмотря на лимит адресного.
+        assert result.complete is True
