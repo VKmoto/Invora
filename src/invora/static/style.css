@@ -406,6 +406,33 @@ code {
   word-break: break-word;
 }
 
+/* Блоки кода в документации API.
+
+   Горизонтальная прокрутка, а не перенос строк: пример запроса, разорванный
+   посередине, невозможно скопировать и легко испортить при копировании.
+   Прокрутка сохраняет текст ровно таким, каким его надо вставить.   */
+pre {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 14px 16px;
+  margin: 0 0 16px;
+  overflow-x: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 13.5px;
+  line-height: 1.55;
+}
+
+pre code {
+  background: none;
+  border: 0;
+  padding: 0;
+  font-size: inherit;
+  word-break: normal;
+}
+
+section.alt pre { background: var(--bg); }
+
 /* --- Подвал ------------------------------------------------------------ */
 
 footer {

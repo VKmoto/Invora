@@ -1,9 +1,10 @@
 """Лендинг: статика, отдаваемая самим API.
 
 Почему статика, а не отдельное приложение: машина разработки не тянет сборку
-Next.js, а один деплой вместо двух дешевле и проще. Страница здесь — это
-описание сервиса, тарифы и кнопка «Подключить»; документация API и так
-отдаётся FastAPI на `/docs`.
+Next.js, а один деплой вместо двух дешевле и проще. Страниц две: описание
+сервиса на `/` и руководство по API на `/docs`. Машинная схема живёт
+на `/openapi.json`, песочница Swagger — на `/swagger`: у документации
+и у схемы разные читатели, и держать их в одном адресе неудобно обоим.
 
 Подстановка значений сделана простой заменой плейсхолдеров, без шаблонизатора:
 страница одна, а лишняя зависимость на машине с 8 ГБ свободного диска ни к чему.
@@ -18,7 +19,7 @@ import logging
 from html import escape
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -40,6 +41,7 @@ PLACEHOLDERS = (
     "{{ price_per_invoice }}",
     "{{ packages }}",
     "{{ networks }}",
+    "{{ api_base }}",
 )
 
 
@@ -126,8 +128,29 @@ def render_networks(settings: Settings) -> str:
     return "\n".join(lines)
 
 
-def render_landing(template: str, settings: Settings) -> str:
-    """Подставить значения в шаблон лендинга."""
+def api_base_url(settings: Settings, request: Request | None = None) -> str:
+    """Адрес сервиса для примеров в документации.
+
+    ЗАЧЕМ. Пример запроса с выдуманным доменом скопировать некуда, а с
+    локальным (`http://127.0.0.1:8000`) — вредно: человек вставит его
+    в свой бот и будет искать, почему не работает. Поэтому берём адрес,
+    по которому пришёл сам запрос, — он всегда настоящий. Явная настройка
+    `public_base_url` имеет приоритет: API могут проксировать через другой
+    домен, и тогда правильнее он.
+    """
+    configured = settings.public_base_url.strip().rstrip("/")
+    local = ("127.0.0.1", "localhost", "0.0.0.0")
+    if configured and not any(marker in configured for marker in local):
+        return escape(configured)
+    if request is not None:
+        return escape(str(request.base_url).rstrip("/"))
+    return "https://ваш-домен"
+
+
+def render_page(
+    template: str, settings: Settings, request: Request | None = None
+) -> str:
+    """Подставить значения в страницу: лендинг или документацию API."""
     from invora.core.tariffs import FREE_INVOICES_PER_MONTH, format_amount
     from invora.core.tariffs import PRICE_PER_INVOICE_MINOR
 
@@ -151,26 +174,50 @@ def render_landing(template: str, settings: Settings) -> str:
         ("{{ price_per_invoice }}", html.escape(format_amount(PRICE_PER_INVOICE_MINOR))),
         ("{{ packages }}", render_packages()),
         ("{{ networks }}", render_networks(settings)),
+        ("{{ api_base }}", api_base_url(settings, request)),
     ):
         rendered = rendered.replace(placeholder, value)
     return rendered
 
 
+def render_landing(template: str, settings: Settings) -> str:
+    """Подставить значения в шаблон лендинга (совместимая обёртка)."""
+    return render_page(template, settings)
+
+
 def register_landing(app: FastAPI) -> bool:
-    """Подключить лендинг и статику. Возвращает False, если файлов нет."""
+    """Подключить лендинг, документацию API и статику.
+
+    Возвращает False, если файлов нет: приложение обязано подниматься
+    и без страниц — они не часть обработки платежей.
+    """
     directory = static_dir()
     index = directory / "index.html"
+    guide = directory / "api.html"
     if not index.is_file():
         logger.warning("лендинг не подключён: нет файла %s", index)
         return False
 
     app.mount("/static", StaticFiles(directory=directory), name="static")
 
-    @app.get("/", include_in_schema=False, response_class=HTMLResponse)
-    async def landing() -> HTMLResponse:
-        from invora.core.config import get_settings
+    def page(path: Path):
+        async def handler(request: Request) -> HTMLResponse:
+            from invora.core.config import get_settings
 
-        template = index.read_text(encoding="utf-8")
-        return HTMLResponse(render_landing(template, get_settings()))
+            return HTMLResponse(
+                render_page(path.read_text(encoding="utf-8"), get_settings(), request)
+            )
 
+        return handler
+
+    app.add_api_route("/", page(index), include_in_schema=False, response_class=HTMLResponse)
+    if guide.is_file():
+        # Руководство для человека живёт на /docs, а машинная песочница
+        # Swagger переехала на /swagger: у «документации» и «схемы» разные
+        # читатели, и путать их не стоит.
+        app.add_api_route(
+            "/docs", page(guide), include_in_schema=False, response_class=HTMLResponse
+        )
+    else:
+        logger.warning("документация API не подключена: нет файла %s", guide)
     return True

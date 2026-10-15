@@ -1,0 +1,375 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Invora API — подключение и справочник</title>
+<meta name="description" content="Как подключить Invora к своему Telegram-боту: выпуск ключа, создание счёта, вебхуки с подписью, звёзды Telegram. С примерами запросов.">
+<meta name="theme-color" content="#0e1116">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+
+<header class="hero">
+  <div class="wrap">
+    <p class="logo">Invora</p>
+    <h1>Подключение и API</h1>
+    <p class="lead">
+      Всё, что нужно, чтобы принимать крипту в своём боте: как подключиться
+      за вечер, куда отправлять запросы, что приходит в вебхуке и что делать,
+      когда что-то не сходится.
+    </p>
+    <p class="cta">
+      <a class="button" href="{{ bot_url }}"{{ bot_attrs }}>Подключить бота</a>
+      <a class="button ghost" href="/">На главную</a>
+      <a class="button ghost" href="/openapi.json">Схема OpenAPI</a>
+    </p>
+    <p class="note">
+      Схема для машин — <a href="/openapi.json">/openapi.json</a>,
+      интерактивная песочница — <a href="/swagger">/swagger</a>.
+      Эта страница — для человека.
+    </p>
+  </div>
+</header>
+
+<main>
+
+<section class="wrap">
+  <h2>Как это работает</h2>
+  <p>
+    Схема в четыре шага. Ключевое: <b>деньги идут мимо нас</b> — на адрес,
+    который вы добавили. У нас нет ни ключей, ни средств.
+  </p>
+  <div class="flow">
+    <div class="flow-node">
+      <p class="flow-title">1. Ваш бот</p>
+      <p class="flow-note">Вызывает <code>POST /v1/invoices</code> с ключом
+         и получает адрес и точную сумму.</p>
+    </div>
+    <div class="flow-arrow">→</div>
+    <div class="flow-node">
+      <p class="flow-title">2. Клиент платит</p>
+      <p class="flow-note">Переводит ровно эту сумму на адрес
+         <b>из вашего кошелька</b>.</p>
+    </div>
+    <div class="flow-arrow">→</div>
+    <div class="flow-node accent">
+      <p class="flow-title">3. Invora читает цепь</p>
+      <p class="flow-note">Находит платёж по сумме и подтверждает нужное
+         число подтверждений.</p>
+    </div>
+    <div class="flow-arrow">→</div>
+    <div class="flow-node">
+      <p class="flow-title">4. Вебхук вам</p>
+      <p class="flow-note">Приходит <code>payment.confirmed</code>
+         с подписью. По нему вы выдаёте товар.</p>
+    </div>
+  </div>
+</section>
+
+<section class="wrap alt">
+  <h2>Подключение за вечер</h2>
+  <ol class="steps">
+    <li><b>Откройте бота</b> <a href="{{ bot_url }}"{{ bot_attrs }}>{{ bot_url }}</a>
+        и нажмите «Подключить». Аккаунт в Telegram — всё, что нужно:
+        документов мы не спрашиваем.</li>
+    <li><b>Добавьте кошелёк</b> — адрес, куда принимать оплату. Адрес
+        проверяется сразу: опечатка или чужой формат записи — самая частая
+        причина «потерянных» платежей.</li>
+    <li><b>Проверьте тестовым платежом.</b> Бот выставит счёт на минимальную
+        сумму вам же. Заплатите — и увидите весь путь целиком.</li>
+    <li><b>Выпустите API-ключ</b> и укажите URL вебхука в том же разделе бота.</li>
+    <li><b>Создайте первый счёт</b> запросом ниже и оплатите его.</li>
+  </ol>
+  <p class="honest">
+    Тестовый платёж — не формальность. Он проверяет сразу три вещи, каждая
+    из которых иначе всплывёт на живом клиенте: кошелёк принимает переводы,
+    сеть читается, ваш бот получает вебхук.
+  </p>
+</section>
+
+<section class="wrap">
+  <h2>Авторизация</h2>
+  <p>Ключ передаётся одним из двух способов — как удобнее:</p>
+  <pre><code>X-API-Key: inv_live_…
+Authorization: Bearer inv_live_…</code></pre>
+  <p class="muted">
+    Ключ виден в боте один раз при выпуске. Храните его на сервере, а не
+    в коде бота, который уезжает клиентам.
+  </p>
+</section>
+
+<section class="wrap alt">
+  <h2>Создание счёта</h2>
+  <div class="card">
+    <h3><code>POST /v1/invoices</code></h3>
+    <pre><code>curl -X POST {{ api_base }}/v1/invoices \
+  -H "X-API-Key: inv_live_…" \
+  -H "Content-Type: application/json" \
+  -H "Idempotency-Key: order-1042" \
+  -d '{
+    "network": "tron",
+    "asset": "USDT",
+    "amount": "10.00",
+    "ttl_seconds": 1800,
+    "description": "Подписка на месяц"
+  }'</code></pre>
+    <p class="muted">
+      <code>Idempotency-Key</code> необязателен, но с ним повтор запроса
+      при обрыве связи вернёт <b>тот же</b> счёт, а не создаст второй.
+    </p>
+  </div>
+
+  <p>Ответ — <code>201</code> с суммой, которую надо заплатить:</p>
+  <pre><code>{
+  "public_id": "C8Ow-aj5TyVpUtg1IqoB4Q",
+  "status": "pending",
+  "network": "tron",
+  "asset": "USDT",
+  "address": "TQ5d…8fKa",
+  "amount": "10.004271",
+  "amount_raw": 10004271,
+  "decimals": 6,
+  "amount_base": "10.000000",
+  "received": "0.000000",
+  "overpaid": "0.000000",
+  "confirmations_required": 19,
+  "tolerance_bps": 100,
+  "expires_at": "2026-10-15T11:30:00+00:00",
+  "paid_at": null,
+  "created_at": "2026-10-15T11:00:00+00:00"
+}</code></pre>
+
+  <p>
+    <b>Показывайте клиенту <code>amount</code> целиком, а не
+    <code>amount_base</code>.</b> В сумме есть уникальный «хвост»: по нему
+    платёж связывается именно с этим заказом. Если клиент округлит сумму,
+    перевод не потеряется — он попадёт в «Несопоставленные», и вы привяжете
+    его одной кнопкой. Но автоматически он уже не найдётся.
+  </p>
+  <p class="muted">
+    <code>amount_raw</code> — сумма в младших разрядах (целое), для баз
+    данных и расчётов без потери точности. Все денежные поля в ответе —
+    <b>строки</b>: JSON-число с плавающей точкой теряет точность на больших
+    суммах.
+  </p>
+
+  <h3>Поля запроса</h3>
+  <table class="plain responsive">
+    <thead><tr><th>Поле</th><th>Значение</th></tr></thead>
+    <tbody>
+      <tr><th>network</th><td>Сеть: <code>tron</code>, <code>bsc</code>,
+          <code>ton</code>, <code>solana</code>. По умолчанию <code>tron</code>.</td></tr>
+      <tr><th>asset</th><td>Актив: <code>USDT</code> (на Solana ещё
+          <code>USDC</code>). По умолчанию <code>USDT</code>.</td></tr>
+      <tr><th>amount</th><td>Сумма <b>в единицах актива</b>, строкой или числом:
+          <code>"10.50"</code>. Не в младших разрядах.</td></tr>
+      <tr><th>ttl_seconds</th><td>Срок жизни счёта, от 60 до 86 400.
+          По умолчанию 1800 (30 минут).</td></tr>
+      <tr><th>tolerance_bps</th><td>Допуск недоплаты в сотых долях процента,
+          0…1000. По умолчанию 100 (1 %).</td></tr>
+      <tr><th>description</th><td>Ваша пометка, до 255 знаков. В цепь
+          не попадает.</td></tr>
+      <tr><th>currency_fiat, amount_fiat</th><td>Зарезервированы под оплату
+          «по курсу». Сейчас не работают: запрос вернёт
+          <code>fx_not_supported</code>.</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<section class="wrap">
+  <h2>Статусы счёта</h2>
+  <table class="plain responsive">
+    <thead><tr><th>Статус</th><th>Что значит</th></tr></thead>
+    <tbody>
+      <tr><th>pending</th><td>Счёт выставлен, платежа ещё нет.</td></tr>
+      <tr><th>partial</th><td>Пришло меньше ожидаемого: ждём остаток.</td></tr>
+      <tr><th>confirming</th><td>Платёж найден, идёт набор подтверждений.
+          Товар пока не выдавать.</td></tr>
+      <tr><th>paid</th><td>Подтверждений достаточно. Товар можно выдавать —
+          <b>это и есть</b> <code>payment.confirmed</code>.</td></tr>
+      <tr><th>expired</th><td>Срок вышел, платежа не было.</td></tr>
+      <tr><th>cancelled</th><td>Счёт отменён вами.</td></tr>
+    </tbody>
+  </table>
+  <p class="muted">
+    Проверить счёт в любой момент:
+    <code>GET /v1/invoices/{public_id}</code>. Список:
+    <code>GET /v1/invoices?limit=50</code>.
+  </p>
+</section>
+
+<section class="wrap alt">
+  <h2>Вебхуки</h2>
+  <p>
+    Событие приходит POST-запросом на URL, указанный в боте. Два события:
+    <code>payment.confirmed</code> и <code>payment.reverted</code>
+    (блок переписали, платёж исчез — товар надо отозвать).
+  </p>
+  <h3>Заголовки</h3>
+  <pre><code>X-Invora-Signature: t=1760000000,v1=6f1c…
+X-Invora-Event: payment.confirmed
+X-Invora-Delivery: 4821</code></pre>
+  <p>
+    Подпись устроена как у Stripe:
+    <code>v1 = HMAC-SHA256(secret, "{t}.{сырое тело запроса}")</code>.
+    Время внутри подписи закрывает повтор: перехваченный запрос нельзя
+    отправить ещё раз через час — подпись старше 5 минут отвергается.
+  </p>
+  <h3>Проверка подписи</h3>
+  <pre><code>import hashlib, hmac, time
+
+TOLERANCE = 300  # секунд
+
+def verify(secret: str, header: str, raw_body: bytes) -> bool:
+    parts = dict(item.split("=", 1) for item in header.split(","))
+    timestamp, mac = int(parts["t"]), parts["v1"]
+    if abs(time.time() - timestamp) &gt; TOLERANCE:
+        return False
+    expected = hmac.new(
+        secret.encode(), f"{timestamp}.".encode() + raw_body, hashlib.sha256
+    ).hexdigest()
+    return hmac.compare_digest(expected, mac)</code></pre>
+  <ul class="cross">
+    <li><strong>Подписывается сырое тело.</strong> Разобрали JSON в объект
+        и сериализовали заново — подпись перестанет сходиться.</li>
+    <li><strong>Сравнивайте <code>compare_digest</code></strong>, а не
+        <code>==</code>: обычное сравнение строк раскрывает секрет
+        по времени выполнения.</li>
+    <li><strong>Отвечайте быстро</strong> и делайте работу после ответа:
+        мы ждём ограниченное время, и медленный ответ считается неудачей.</li>
+  </ul>
+  <p>
+    Если ваш сервер не ответил, доставка повторится (до трёх попыток).
+    Одно и то же событие не придёт дважды как новое: у него есть
+    <code>X-Invora-Delivery</code> — ключ идемпотентности. Храните
+    обработанные значения и пропускайте повторы.
+  </p>
+  <p class="muted">
+    История доставки: <code>GET /v1/webhooks/deliveries</code>.
+    Повторить проваленную вручную:
+    <code>POST /v1/webhooks/deliveries/{id}/resend</code>.
+  </p>
+</section>
+
+<section class="wrap">
+  <h2>Звёзды Telegram</h2>
+  <p>
+    Звёзды принимает ваш бот, а не мы: провести платёж через нас нельзя.
+    Зато мы их учитываем — чтобы выручка, возвраты и статистика сходились
+    в одном месте.
+  </p>
+  <table class="plain responsive">
+    <thead><tr><th>Запрос</th><th>Что делает</th></tr></thead>
+    <tbody>
+      <tr><th><code>POST /v1/stars/payments</code></th>
+          <td>Учесть <code>successful_payment</code> из вашего бота.
+              Идемпотентно по <code>telegram_payment_charge_id</code>:
+              повторная отправка не задваивает выручку.</td></tr>
+      <tr><th><code>POST /v1/stars/refunds</code></th>
+          <td>Отметить возврат звёзд. Без него выручка в отчёте осталась бы
+              завышенной.</td></tr>
+      <tr><th><code>GET /v1/stars/payments</code></th>
+          <td>Список учтённых платежей и возвратов.</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<section class="wrap alt">
+  <h2>Ошибки</h2>
+  <p>Формат один для всех случаев:</p>
+  <pre><code>{
+  "detail": {
+    "code": "wallet_not_found",
+    "message": "у мерчанта нет активного кошелька для tron:USDT. Добавьте кошелёк в боте."
+  }
+}</code></pre>
+  <table class="plain responsive">
+    <thead><tr><th>Код</th><th>Код ответа</th><th>Что случилось</th></tr></thead>
+    <tbody>
+      <tr><th>unauthorized</th><td>401</td><td>Ключ не передан или не подошёл.</td></tr>
+      <tr><th>wallet_not_found</th><td>404</td><td>Для этой сети и актива
+          у вас нет активного кошелька.</td></tr>
+      <tr><th>unknown_asset</th><td>400</td><td>Такой пары сеть+актив
+          мы не знаем.</td></tr>
+      <tr><th>asset_not_verified</th><td>400</td><td>Актив ещё не проверен
+          живым платежом и не может использоваться.</td></tr>
+      <tr><th>invalid_amount</th><td>400</td><td>Сумму не удалось разобрать
+          (например, больше 18 знаков после запятой).</td></tr>
+      <tr><th>amount_too_small</th><td>400</td><td>Сумма меньше минимальной
+          единицы актива.</td></tr>
+      <tr><th>fx_not_supported</th><td>400</td><td>Передан фиат: конвертация
+          пока не реализована.</td></tr>
+      <tr><th>validation_error</th><td>422</td><td>Запрос не прошёл проверку.
+          В ответе есть список полей с причинами.</td></tr>
+      <tr><th>quota_exhausted</th><td>402</td><td>Закончились бесплатные счёты,
+          а на балансе пусто. Пакет покупается в боте.</td></tr>
+      <tr><th>rate_limited</th><td>429</td><td>Слишком много запросов.</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<section class="wrap">
+  <h2>Пределы и правила</h2>
+  <ul class="tick">
+    <li>До 120 запросов в минуту на ключ.</li>
+    <li>Срок жизни счёта — от 60 секунд до 24 часов, по умолчанию 30 минут.</li>
+    <li>Допуск недоплаты — 1 % по умолчанию. Переплата зачитывается
+        и видна в поле <code>overpaid</code>.</li>
+    <li>Подтверждений для Tron — 19 блоков (около минуты). До этого счёт
+        в статусе <code>confirming</code>.</li>
+    <li>Бесплатно {{ free_invoices }} счетов в месяц, дальше
+        {{ price_per_invoice }} USDT за счёт или пакет со скидкой.</li>
+    <li>Возврат платежа мы сделать не можем: вернуть то, чем не владеешь,
+        нельзя. Возвраты остаются на вашей стороне.</li>
+  </ul>
+</section>
+
+<section class="wrap alt">
+  <h2>Служебные адреса</h2>
+  <table class="plain responsive">
+    <thead><tr><th>Адрес</th><th>Зачем</th></tr></thead>
+    <tbody>
+      <tr><th><code>/healthz</code></th><td>Процесс жив. Для проверок
+          доступности.</td></tr>
+      <tr><th><code>/readyz</code></th><td>Готов принимать трафик: проверяет
+          и соединение с базой.</td></tr>
+      <tr><th><code>/version</code></th><td>Отпечаток работающего кода
+          и номер сборки.</td></tr>
+      <tr><th><code>/openapi.json</code></th><td>Машинная схема API.</td></tr>
+      <tr><th><code>/swagger</code></th><td>Песочница: можно отправить запрос
+          прямо из браузера.</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<section class="wrap final">
+  <h2>Не сходится?</h2>
+  <p class="big">
+    Напишите в бота — отвечает человек, а не автоответчик. Опишите, что
+    отправили и что получили в ответ: с этим разберёмся быстрее всего.
+  </p>
+  <p class="cta">
+    <a class="button" href="{{ bot_url }}"{{ bot_attrs }}>Открыть бота</a>
+    <a class="button ghost" href="/">На главную</a>
+  </p>
+</section>
+
+</main>
+
+<footer class="wrap">
+  <p>
+    <a href="/">Главная</a> ·
+    <a href="{{ bot_url }}"{{ bot_attrs }}>Бот</a> ·
+    <a href="/openapi.json">OpenAPI</a> ·
+    <a href="/swagger">Swagger</a> ·
+    <a href="/healthz">Состояние сервиса</a>
+  </p>
+  <p class="muted">
+    Invora — некастодиальный платёжный шлюз для Telegram-ботов.
+    Мы не храним средства и приватные ключи и не проводим фиат.
+  </p>
+</footer>
+
+</body>
+</html>

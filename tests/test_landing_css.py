@@ -25,6 +25,11 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 CSS_PATH = ROOT / "src" / "invora" / "static" / "style.css"
 HTML_PATH = ROOT / "src" / "invora" / "static" / "index.html"
+GUIDE_PATH = ROOT / "src" / "invora" / "static" / "api.html"
+
+#: Все страницы проекта. Класс без правила ломает вёрстку на любой из них,
+#: поэтому проверяются обе, а не только главная.
+PAGES = (HTML_PATH, GUIDE_PATH)
 
 
 @pytest.fixture(scope="module")
@@ -49,14 +54,16 @@ def classes_in_css(css: str) -> set[str]:
 
 
 class TestClassesMatch:
-    def test_every_class_used_in_html_is_styled(self, css: str, html: str) -> None:
+    @pytest.mark.parametrize("page", PAGES, ids=lambda path: path.name)
+    def test_every_class_used_in_html_is_styled(self, css: str, page: Path) -> None:
         """Класс без правила — самая частая причина «поехавшей» вёрстки.
 
         Стиль в файле есть, разметка его не находит, и выглядит это как
         сломанный макет: искать начинают в отступах.
         """
-        missing = sorted(classes_in_html(html) - classes_in_css(css))
-        assert missing == [], f"классы без правил в CSS: {missing}"
+        body = page.read_text(encoding="utf-8")
+        missing = sorted(classes_in_html(body) - classes_in_css(css))
+        assert missing == [], f"{page.name}: классы без правил в CSS: {missing}"
 
     def test_stylesheet_is_linked(self, html: str) -> None:
         assert re.search(r'<link[^>]+href="/static/style\.css"', html), (

@@ -205,6 +205,22 @@ def webhook_secret() -> str:
     return generate_webhook_secret()
 
 
+@pytest.fixture
+def client():
+    """Клиент с запущенным приложением — для страниц и служебных адресов.
+
+    Контекстный менеджер обязателен: без него не выполняется lifespan,
+    и приложение остаётся без фабрики сессий — проверка «API требует ключ»
+    упала бы пятисоткой вместо 401.
+    """
+    from fastapi.testclient import TestClient
+
+    from invora.api.app import create_app
+
+    with TestClient(create_app()) as test_client:
+        yield test_client
+
+
 @pytest_asyncio.fixture
 async def merchant_with_webhook(session, merchant, secret_box, webhook_secret):
     """Мерчант с настроенным вебхуком: URL и зашифрованный секрет."""

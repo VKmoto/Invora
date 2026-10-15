@@ -1,0 +1,133 @@
+"""Проверки документации API: страница, ссылки, примеры.
+
+ЗАЧЕМ. Документация — такая же часть сервиса, как код, и ломается она
+тихо: ссылка уводит в никуда, пример содержит выдуманный домен, плейсхолдер
+остался неподставленным. Всё это видит только читатель, и обычно — уже
+после того, как не смог подключиться.
+
+Проверяется то, на чём спотыкается читатель:
+  * страница вообще отдаётся и содержит нужные разделы;
+  * примеры указывают на настоящий адрес сервиса, а не на `localhost`;
+  * в схеме есть те запросы, которые описаны в тексте;
+  * «документация» и «песочница» — разные адреса и обе живые.
+"""
+
+from __future__ import annotations
+
+import re
+
+from fastapi.testclient import TestClient
+
+from invora.api.app import create_app
+
+#: Разделы, без которых руководство бесполезно.
+REQUIRED_SECTIONS = (
+    "Авторизация",
+    "Создание счёта",
+    "Статусы счёта",
+    "Вебхуки",
+    "Звёзды Telegram",
+    "Ошибки",
+    "Служебные адреса",
+)
+
+
+class TestGuidePage:
+    def test_served_at_docs(self, client: TestClient) -> None:
+        response = client.get("/docs")
+        assert response.status_code == 200
+        assert response.headers["content-type"].startswith("text/html")
+
+    def test_has_required_sections(self, client: TestClient) -> None:
+        body = client.get("/docs").text
+        for section in REQUIRED_SECTIONS:
+            assert section in body, f"в документации нет раздела «{section}»"
+
+    def test_no_placeholders_left(self, client: TestClient) -> None:
+        """Незаполненный плейсхолдер на странице — это позор, а не мелочь."""
+        body = client.get("/docs").text
+        assert "{{" not in body and "}}" not in body
+
+    def test_examples_use_the_real_address(self, client: TestClient) -> None:
+        """Локальный адрес в примере вреден: его вставят и будут искать причину."""
+        body = client.get("/docs").text
+        assert "127.0.0.1" not in body
+        assert "localhost" not in body
+        assert "http://testserver" in body, "адрес сервиса не подставлен в примеры"
+
+    def test_endpoints_from_the_text_are_documented(self, client: TestClient) -> None:
+        body = client.get("/docs").text
+        for endpoint in (
+            "POST /v1/invoices",
+            "GET /v1/invoices/{public_id}",
+            "POST /v1/stars/payments",
+            "POST /v1/stars/refunds",
+            "GET /v1/webhooks/deliveries",
+        ):
+            assert endpoint in body, f"не описан запрос {endpoint}"
+
+    def test_signature_is_explained(self, client: TestClient) -> None:
+        """Подпись — то место, где ошибаются чаще всего, и молчать о ней нельзя."""
+        body = client.get("/docs").text
+        assert "X-Invora-Signature" in body
+        assert "HMAC-SHA256" in body
+        assert "compare_digest" in body, "не сказано про безопасное сравнение"
+        assert "сырое тело" in body, "не сказано, что подписывается сырое тело"
+
+    def test_webhook_events_are_named(self, client: TestClient) -> None:
+        body = client.get("/docs").text
+        assert "payment.confirmed" in body
+        assert "payment.reverted" in body
+        assert "X-Invora-Delivery" in body, "не описан ключ идемпотентности"
+
+    def test_no_scripts_or_external_resources(self, client: TestClient) -> None:
+        body = client.get("/docs").text
+        assert "<script" not in body
+        assert "http://" not in body.replace("http://testserver", "")
+
+    def test_links_lead_somewhere_real(self, client: TestClient) -> None:
+        """Каждая внутренняя ссылка обязана отвечать, а не уводить в 404."""
+        body = client.get("/docs").text
+        internal = set(re.findall(r'href="(/[^"#]*)"', body))
+        assert internal, "на странице нет внутренних ссылок"
+        for path in sorted(internal):
+            response = client.get(path)
+            assert response.status_code == 200, f"ссылка {path} не работает"
+
+    def test_bot_link_is_present(self, client: TestClient) -> None:
+        assert "https://t.me/IamInvora_bot" in client.get("/docs").text
+
+
+class TestSwaggerMoved:
+    """`/docs` — руководство для человека, `/swagger` — схема для машин."""
+
+    def test_swagger_is_alive(self, client: TestClient) -> None:
+        response = client.get("/swagger")
+        assert response.status_code == 200
+        assert "swagger" in response.text.lower()
+
+    def test_docs_is_not_swagger(self, client: TestClient) -> None:
+        body = client.get("/docs").text
+        assert "swagger-ui" not in body.lower(), "на /docs отдалась песочница"
+
+    def test_schema_is_available(self, client: TestClient) -> None:
+        schema = client.get("/openapi.json").json()
+        assert "/v1/invoices" in schema["paths"]
+        assert schema["info"]["title"] == "Invora API"
+
+
+class TestLandingLinks:
+    """Ссылки на лендинге должны вести туда, где что-то есть."""
+
+    def test_api_link_points_to_the_guide(self, client: TestClient) -> None:
+        body = client.get("/").text
+        assert '<a class="button ghost" href="/docs">Посмотреть API</a>' in body
+        assert '<a href="/docs">Документация API</a>' in body
+
+    def test_bot_button_points_to_the_bot(self, client: TestClient) -> None:
+        body = client.get("/").text
+        assert '<a class="button" href="https://t.me/IamInvora_bot"' in body
+
+    def test_openapi_and_health_links_work(self, client: TestClient) -> None:
+        for path in ("/openapi.json", "/healthz", "/docs"):
+            assert client.get(path).status_code == 200, path

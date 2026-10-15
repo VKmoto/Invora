@@ -28,18 +28,6 @@ KEY_PHRASES = (
 )
 
 
-@pytest.fixture
-def client() -> TestClient:
-    """Клиент с запущенным приложением.
-
-    Контекстный менеджер обязателен: без него не выполняется lifespan,
-    и приложение остаётся без фабрики сессий — проверка «API требует ключ»
-    упала бы пятисоткой вместо 401.
-    """
-    with TestClient(create_app()) as test_client:
-        yield test_client
-
-
 class TestPageOpens:
     def test_returns_html(self, client: TestClient) -> None:
         response = client.get("/")
@@ -173,9 +161,23 @@ class TestStatic:
 
 
 class TestBotLink:
-    def test_link_hidden_without_username(self, client: TestClient) -> None:
-        """Выдумывать ссылку на несуществующего бота нельзя."""
+    def test_link_shown_by_default(self, client: TestClient) -> None:
+        """По умолчанию ведём на НАШ бот: он один на весь сервис.
+
+        В отличие от ботов мерчантов, его имя известно заранее, поэтому
+        значение по умолчанию осмысленное, а не выдуманное.
+        """
         body = client.get("/").text
+        assert "https://t.me/IamInvora_bot" in body
+
+    def test_link_hidden_without_username(self, monkeypatch) -> None:
+        """Если имя неизвестно — выдумывать ссылку нельзя, ведём к документации."""
+        from invora.core.config import get_settings
+
+        settings = Settings(telegram_bot_username="")
+        monkeypatch.setattr("invora.core.config.get_settings", lambda: settings)
+        with TestClient(create_app()) as test_client:
+            body = test_client.get("/").text
         assert "https://t.me/" not in body
         assert 'href="/docs"' in body
 
