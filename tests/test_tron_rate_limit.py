@@ -220,3 +220,39 @@ class TestBlockModeAvoidsTheLimitedEndpoint:
 
         assert events == []
         assert paths == [], f"в блочном режиме узел опрошен зря: {paths}"
+
+    async def test_block_reading_uses_only_the_block_nodes(self) -> None:
+        """Блочное чтение не обращается к адресному узлу вовсе.
+
+        Правило «в блочный список уходит всё, кроме `/v1/…`» появилось не
+        сразу: сначала туда уходил только `gettransactioninfobyblocknum`,
+        а `getblockbynum` продолжал выбивать квоту адресного узла. В живом
+        логе это выглядело как десятки ответов 429 на `getblockbynum` при
+        работающем втором узле — то есть блочный режим не помогал от того,
+        ради чего его включали.
+
+        Здесь проверяется не отдельный метод, а САМО ПРАВИЛО: у адресного
+        узла в блочном режиме не должно быть ни одного запроса.
+        """
+        seen: list[tuple[str, str]] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen.append((request.url.host, request.url.path))
+            if request.url.path.endswith("gettransactioninfobyblocknum"):
+                return httpx.Response(200, json=[])
+            return httpx.Response(200, json={})
+
+        client = TronClient(
+            ["https://api.trongrid.io"],
+            block_rpc_urls=["https://tron-rpc.publicnode.com"],
+            transport=httpx.MockTransport(handler),
+        )
+
+        await client.transfers_in_range(100, 110, {ADDRESS})
+
+        assert seen, "ни одного запроса — проверять нечего"
+        address_node = [path for host, path in seen if "trongrid" in host]
+        assert address_node == [], f"блочное чтение ушло в адресный узел: {address_node}"
+        assert any(
+            "getblockbynum" in path for _host, path in seen
+        ), f"границы окна не читались: {seen}"
