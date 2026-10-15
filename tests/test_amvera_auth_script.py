@@ -83,6 +83,24 @@ class TestUrl:
 
 
 class TestVerdicts:
+    def test_bearer_challenge_is_named_as_the_real_cause(self, module) -> None:
+        """Ответ Amvera: Bearer. Пароль тут ни при чём — и скрипт обязан это сказать.
+
+        Именно этот заголовок объяснил всё: git умеет только Basic, сервер
+        требует Bearer, поэтому push с паролем не проходит ни с каким паролем.
+        """
+        monkey = 'Bearer realm="amvera", error="no_token"'
+        text = module.verdict(401, monkey)
+        lowered = text.lower()
+        assert "токен" in lowered
+        assert "не при чём" in lowered
+        assert "support@amvera.ru" in text
+        assert monkey in text
+
+    def test_401_without_bearer_still_checks_password(self, module) -> None:
+        text = module.verdict(401, "Basic realm='git'")
+        assert "ОТКЛОНЕНЫ" in text
+
     def test_401_names_two_factor_and_login(self, module) -> None:
         text = module.verdict(401, "Basic realm='git'")
         assert "ОТКЛОНЕНЫ" in text

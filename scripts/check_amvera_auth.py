@@ -98,6 +98,19 @@ def verdict(status: int | None, challenge: str) -> str:
         )
     if status == 401:
         extra = f"\nСервер предлагает способ входа: {challenge}" if challenge else ""
+        if challenge.lower().startswith("bearer"):
+            return (
+                "Логин и пароль тут НЕ ПРИ ЧЁМ: сервер требует вход по токену\n"
+                "(Bearer), а git умеет отправлять только логин с паролем (Basic).\n"
+                "Значит push по HTTPS с паролем невозможен в принципе, сколько бы\n"
+                "раз его ни вводить.\n"
+                "Что делать:\n"
+                "  1. искать в личном кабинете токен доступа (раздел Безопасность);\n"
+                "  2. писать в поддержку support@amvera.ru с этим заголовком —\n"
+                "     вопрос к ним точный: как отправлять код при требовании Bearer\n"
+                "     и для чего предназначены SSH-ключи кабинета;\n"
+                "  3. собирать из GitHub, а прямой push отложить." + extra
+            )
         return (
             "Логин или пароль ОТКЛОНЕНЫ сервером.\n"
             "Проверьте по порядку:\n"
@@ -119,6 +132,11 @@ def main() -> int:
     parser.add_argument("--host", default=DEFAULT_HOST)
     parser.add_argument("--user", default=DEFAULT_USER, help="логин учётной записи Amvera")
     parser.add_argument("--project", default=DEFAULT_PROJECT, help="имя проекта в адресе")
+    parser.add_argument(
+        "--paths",
+        action="store_true",
+        help="сравнить ответы для верного адреса, несуществующего проекта и корня сайта",
+    )
     args = parser.parse_args()
 
     url = build_url(args.host, args.user, args.project)
@@ -135,7 +153,30 @@ def main() -> int:
     status, challenge = probe(url, args.user, password)
     print()
     print(f"Ответ сервера: {status if status is not None else 'нет ответа'}")
+    if challenge:
+        print(f"Сервер требует: {challenge}")
     print(verdict(status, challenge))
+
+    if args.paths:
+        print()
+        print("=== Сравнение адресов (пароль тот же) ===")
+        variants = [
+            ("верный адрес", url),
+            ("несуществующий проект", build_url(args.host, args.user, "net-takogo-proekta")),
+            ("несуществующий пользователь", build_url(args.host, "net-takogo-polzovatelya", "x")),
+            ("корень сайта", f"https://{args.host}/"),
+        ]
+        for title, candidate in variants:
+            code, header = probe(candidate, args.user, password)
+            shown = code if code is not None else "нет ответа"
+            print(f"  {title}: {shown}   {header}")
+        print()
+        print(
+            "Если у всех адресов одинаковый ответ, значит отвечает общий вход\n"
+            "и по ответу нельзя судить, существует ли репозиторий.\n"
+            "Если у несуществующих 404 — адрес верный, дело только в способе входа."
+        )
+
     return 0 if status == 200 else 1
 
 
