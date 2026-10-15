@@ -256,6 +256,17 @@ class ChainMatcher:
             # момент, когда о разрыве стоит кричать; значит, и ускорять
             # чтение надо ровно с него.
             catch_up = lag_now > self._lag_warn_blocks
+            # Тревога — не на разрыв как таковой, а на ТЯЖЁЛОЕ отставание.
+            if lag_now > self._lag_warn_blocks * 10:
+                await alert_owners_from_env(
+                    session,
+                    text=(
+                        f"{self._network}: чтение цепи не догоняет вершину. "
+                        f"Отставание {lag_now} единиц (курсор {cursor_block}, "
+                        f"вершина {latest}). Платежи находятся с задержкой"
+                    ),
+                    dedup_key=f"lag:{self._network}:{cursor_block // 100_000}",
+                )
             batch = self._catch_up_blocks if catch_up else self._max_blocks_per_pass
             from_block, to_block = next_range(
                 cursor_block,
