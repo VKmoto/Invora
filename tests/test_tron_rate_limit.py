@@ -15,6 +15,7 @@ from __future__ import annotations
 import httpx
 import pytest
 
+from invora.chains.base import ChainError
 from invora.chains.tron import TronClient
 
 ADDRESS = "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t"
@@ -99,3 +100,58 @@ class TestRateLimitIsNotABlockScan:
         # отвечает успешно. Так и должно быть — правило сужено до лимита,
         # а не до «любой сбой».
         assert result.complete is True
+
+
+class TestLimitIsNotHiddenByAnotherProvider:
+    """Лимит не должен пропадать из-за соседнего узла.
+
+    ЖИВОЙ СЛУЧАЙ, ради которого эта проверка и написана. В списке узлов
+    стояли TronGrid и обычный JSON-RPC узел. TronGrid отвечал «слишком много
+    запросов», соседний узел на адресный запрос отвечал «не поддерживаю
+    такой путь» (404). Перебор узлов перезаписывал последнюю ошибку, и код
+    считал причиной «адресный метод недоступен», а не лимит.
+
+    Следствие было дорогим: правило «при лимите блоками не читаем»
+    не срабатывало, и один лимит превращался в штурм узла чтением блоков —
+    а тот продлевал лимит. Поэтому здесь проверяются оба свойства сразу:
+    причина названа верно И блоками не читаем.
+    """
+
+    @staticmethod
+    def _client(paths: list[str]) -> TronClient:
+        def handler(request: httpx.Request) -> httpx.Response:
+            paths.append(request.url.path)
+            if "trongrid" in str(request.url):
+                return httpx.Response(429, json={"error": "limit"})
+            # Обычный JSON-RPC узел: адресные методы TronGrid не поддерживает.
+            return httpx.Response(404, json={"error": "not supported"})
+
+        return TronClient(
+            ["https://api.trongrid.io", "https://tron-rpc.publicnode.com"],
+            transport=httpx.MockTransport(handler),
+        )
+
+    async def test_cause_is_named_and_blocks_are_not_read(self) -> None:
+        paths: list[str] = []
+        client = self._client(paths)
+
+        result = await client.transfers_in_range(100, 110, {ADDRESS})
+
+        assert result.complete is False, "проход должен быть пропущен, а не прочитан"
+        assert result.last_block == 99, "курсор не двигается через непрочитанное"
+        # Причина названа лимитом, хотя последним отвечал другой узел.
+        assert "лимит" in (result.error or ""), result.error
+        # И главное: блочного чтения не было.
+        assert not any("gettransactioninfobyblocknum" in path for path in paths), paths
+
+    async def test_error_message_survives_the_provider_rotation(self) -> None:
+        """Текст ошибки не должен подменяться ответом соседнего узла."""
+        client = self._client([])
+
+        with pytest.raises(ChainError) as exc:
+            await client.latest_block()
+
+        text = str(exc.value)
+        assert "лимит" in text, text
+        # Исходная формулировка сохранена: на неё смотрят другие проверки.
+        assert text.startswith("все Tron RPC недоступны"), text
