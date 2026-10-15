@@ -37,10 +37,35 @@ DEFAULT_HOST = "git.mia0.amvera.ru"
 DEFAULT_USER = "vkmoto"
 DEFAULT_PROJECT = "invora"
 TIMEOUT_SECONDS = 20
+#: Только латиница. Заголовки HTTP кодируются в latin-1, и русский текст
+#: в них падает с UnicodeEncodeError ещё до отправки запроса — проверено
+#: на собственном User-Agent, из-за которого проверка не работала.
+USER_AGENT = "amvera-auth-check/1.0"
 
 
 def build_url(host: str, user: str, project: str) -> str:
     return f"https://{host}/{user}/{project}/info/refs?service=git-upload-pack"
+
+
+def build_request(url: str, user: str, password: str) -> urllib.request.Request:
+    """Собрать запрос с Basic-авторизацией.
+
+    Вынесено отдельно, чтобы заголовки можно было проверить тестом:
+    ошибка в них стоит целого круга диагностики и выглядит как «связи нет».
+    """
+    token = base64.b64encode(f"{user}:{password}".encode()).decode()
+    request = urllib.request.Request(
+        url,
+        headers={"Authorization": f"Basic {token}", "User-Agent": USER_AGENT},
+    )
+    for name, value in request.headers.items():
+        try:
+            value.encode("latin-1")
+        except UnicodeEncodeError as exc:  # pragma: no cover — страховка на будущее
+            raise ValueError(
+                f"заголовок {name} содержит символы вне latin-1: {exc}"
+            ) from exc
+    return request
 
 
 def probe(url: str, user: str, password: str) -> tuple[int | None, str]:
@@ -49,14 +74,7 @@ def probe(url: str, user: str, password: str) -> tuple[int | None, str]:
     Возвращает код ответа и заголовок `WWW-Authenticate` (если сервер его дал):
     по нему видно, какой способ входа сервер вообще предлагает.
     """
-    token = base64.b64encode(f"{user}:{password}".encode()).decode()
-    request = urllib.request.Request(
-        url,
-        headers={
-            "Authorization": f"Basic {token}",
-            "User-Agent": "git/2.56 (проверка доступа)",
-        },
-    )
+    request = build_request(url, user, password)
     context = ssl.create_default_context()
     try:
         with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS, context=context) as reply:
