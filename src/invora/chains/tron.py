@@ -35,6 +35,19 @@ from invora.core.assets import NATIVE_DECIMALS, NATIVE_SYMBOLS
 
 logger = logging.getLogger(__name__)
 
+#: Сколько страниц ответа v1 разрешено прочитать для одного адреса за проход.
+#:
+#: v1 отдаёт не больше 200 записей за раз и продолжение в `meta.fingerprint`.
+#: Раньше продолжение не запрашивалось вовсе: если на кошелёк за окно пришло
+#: больше 200 переводов, лишние МОЛЧА исчезали — перевод есть в цепи, а для
+#: сервиса его нет. Проверено на живом узле: `fingerprint` это настоящий
+#: курсор, страницы не пересекаются.
+#:
+#: 10 страниц — это 2000 переводов на адрес за один проход. Потолок нужен,
+#: чтобы сбойный ответ не превратился в бесконечный цикл, и о его достижении
+#: сообщается в лог: тихий предел был бы той же потерей, только незаметной.
+DEFAULT_MAX_V1_PAGES = 10
+
 #: Предупреждаем о неразобранном адресе один раз на процесс: иначе смена
 #: формата у провайдера утонула бы в спаме, а платежи бы не находились.
 _address_format_warned = False
@@ -317,6 +330,7 @@ class TronClient:
         concurrency: int = DEFAULT_CONCURRENCY,
         scan_mode: str = SCAN_ADDRESS,
         v1_page_size: int = 200,
+        max_v1_pages: int = DEFAULT_MAX_V1_PAGES,
         cache_limit: int = DEFAULT_CACHE_LIMIT,
         address_overlap_blocks: int = DEFAULT_ADDRESS_OVERLAP,
     ) -> None:
@@ -332,6 +346,7 @@ class TronClient:
             else self.SCAN_ADDRESS
         )
         self._v1_page_size = max(1, min(v1_page_size, 200))
+        self._max_v1_pages = max(1, max_v1_pages)
         self._blocks_cache_limit = max(1, cache_limit)
         self._transactions_cache_limit = max(1, cache_limit)
         self._address_overlap = max(0, address_overlap_blocks)
@@ -692,7 +707,7 @@ class TronClient:
 
         events: list[TransferEvent] = []
         for address in sorted(addresses):
-            body = await self._get(
+            rows = await self._v1_pages(
                 f"/v1/accounts/{address}/transactions",
                 {
                     "only_to": "true",
@@ -702,8 +717,7 @@ class TronClient:
                     "limit": self._v1_page_size,
                 },
             )
-            rows = body.get("data") if isinstance(body, dict) else None
-            for row in rows or []:
+            for row in rows:
                 if not isinstance(row, dict):
                     continue
                 for event in self._decode_native(row, address, window_start, to_block):
@@ -809,7 +823,7 @@ class TronClient:
         self, address: str, min_timestamp: int, max_timestamp: int
     ) -> list[dict]:
         """Переводы TRC20 на адрес за интервал времени (миллисекунды)."""
-        body = await self._get(
+        return await self._v1_pages(
             f"/v1/accounts/{address}/transactions/trc20",
             {
                 "only_to": "true",
@@ -819,8 +833,45 @@ class TronClient:
                 "limit": self._v1_page_size,
             },
         )
-        rows = body.get("data") if isinstance(body, dict) else None
-        return [row for row in (rows or []) if isinstance(row, dict)]
+
+    async def _v1_pages(self, path: str, params: dict) -> list[dict]:
+        """Прочитать ВСЕ страницы ответа v1, а не только первую.
+
+        ЗАЧЕМ. v1 отдаёт не больше `limit` записей и продолжение
+        в `meta.fingerprint`. Пока продолжение не запрашивалось, всё, что
+        не поместилось в первую страницу, исчезало молча: перевод есть в цепи,
+        а сервис его не видит и счёт остаётся неоплаченным. Молчаливая потеря
+        платежей — ровно тот отказ, ради которого заведён весь этот проект.
+
+        Потолок страниц защищает от бесконечного цикла при сбойном ответе,
+        где `fingerprint` приходит всегда. О достижении потолка сообщается:
+        предел без сообщения был бы такой же потерей, только незаметной.
+        """
+        rows: list[dict] = []
+        fingerprint: str | None = None
+        for page in range(self._max_v1_pages):
+            query = dict(params)
+            if fingerprint:
+                query["fingerprint"] = fingerprint
+            body = await self._get(path, query)
+            if not isinstance(body, dict):
+                break
+            data = body.get("data")
+            page_rows = [row for row in (data or []) if isinstance(row, dict)]
+            rows.extend(page_rows)
+            meta = body.get("meta")
+            fingerprint = meta.get("fingerprint") if isinstance(meta, dict) else None
+            if not fingerprint or not page_rows:
+                return rows
+        logger.warning(
+            "прочитано %s страниц по адресу (%s записей) и продолжение ещё есть — "
+            "часть переводов за окно не прочитана. Увеличьте предел страниц "
+            "или уменьшите окно сканирования: %s",
+            self._max_v1_pages,
+            len(rows),
+            path,
+        )
+        return rows
 
     async def _block_info(self, block_number: int) -> tuple[int, str | None]:
         """Отметка времени блока (мс) и его хеш. Кэшируется: блоки не меняются."""

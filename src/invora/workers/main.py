@@ -93,6 +93,7 @@ def build_adapters(settings: Settings) -> list[ChainAdapter]:
                 timeout=timeout,
                 concurrency=settings.tron_concurrency,
                 scan_mode=settings.tron_scan_mode,
+                max_v1_pages=settings.tron_max_v1_pages,
                 address_overlap_blocks=settings.tron_address_overlap_blocks,
             )
         )

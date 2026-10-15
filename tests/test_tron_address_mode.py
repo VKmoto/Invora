@@ -120,6 +120,100 @@ class FakeAddressClient(TronClient):
         raise AssertionError("в режиме адресов перебор блоков не используется")
 
 
+class PagedAddressClient(TronClient):
+    """Клиент, который отдаёт ответ постранично, как настоящий v1.
+
+    Проверено на живом узле: продолжение приходит в `meta.fingerprint`,
+    страницы не пересекаются, и запрос с этим значением отдаёт следующую
+    часть. Раньше продолжение не запрашивалось, и всё, что не поместилось
+    в первую страницу, исчезало молча.
+    """
+
+    def __init__(self, pages: list[list[dict]], *, max_v1_pages: int = 10) -> None:
+        super().__init__(
+            ["https://rpc.example.tech"],
+            scan_mode=TronClient.SCAN_ADDRESS,
+            max_v1_pages=max_v1_pages,
+        )
+        self.pages = pages
+        self.v1_calls: list[tuple[str, dict]] = []
+
+    async def _get(self, path: str, params: dict) -> object:
+        self.v1_calls.append((path, dict(params)))
+        index = int(params.get("fingerprint", "fp0").removeprefix("fp"))
+        rows = self.pages[index] if index < len(self.pages) else []
+        # Продолжение есть, пока остались непрочитанные страницы.
+        meta = {"fingerprint": f"fp{index + 1}"} if index + 1 < len(self.pages) else {}
+        return {"data": rows, "success": True, "meta": meta}
+
+
+class TestPagination:
+    """Продолжение ответа v1 обязано запрашиваться: иначе переводы теряются."""
+
+    async def test_all_pages_are_read(self) -> None:
+        pages = [
+            [{"transaction_id": "a" * 64, "block_timestamp": 1, "token_info": {}}],
+            [{"transaction_id": "b" * 64, "block_timestamp": 2, "token_info": {}}],
+        ]
+        client = PagedAddressClient(pages)
+
+        rows = await client._v1_pages("/v1/accounts/X/transactions/trc20", {"limit": 1})
+
+        assert len(rows) == 2, "прочитана только первая страница"
+        assert len(client.v1_calls) == 2
+        assert "fingerprint" not in client.v1_calls[0][1]
+        assert client.v1_calls[1][1]["fingerprint"] == "fp1"
+
+    async def test_pagination_stops_at_the_cap_and_says_so(self, caplog) -> None:
+        """Потолок обязателен, но о его достижении надо сообщить.
+
+        Сбойный узел может присылать `fingerprint` всегда — без потолка
+        чтение превратилось бы в бесконечный цикл. Тихий потолок был бы
+        такой же потерей платежей, только незаметной.
+        """
+        pages = [
+            [{"transaction_id": "a" * 64, "block_timestamp": 1, "token_info": {}}],
+            [{"transaction_id": "b" * 64, "block_timestamp": 2, "token_info": {}}],
+            [{"transaction_id": "c" * 64, "block_timestamp": 3, "token_info": {}}],
+        ]
+        client = PagedAddressClient(pages, max_v1_pages=2)
+
+        with caplog.at_level("WARNING"):
+            rows = await client._v1_pages("/v1/accounts/X/transactions/trc20", {"limit": 1})
+
+        assert len(rows) == 2
+        assert len(client.v1_calls) == 2
+        assert "продолжение ещё есть" in caplog.text
+
+    async def test_single_page_needs_no_second_call(self) -> None:
+        client = PagedAddressClient([[{"transaction_id": "a" * 64}]])
+
+        rows = await client._v1_pages("/v1/accounts/X/transactions/trc20", {"limit": 1})
+
+        assert len(rows) == 1
+        assert len(client.v1_calls) == 1
+
+    async def test_empty_page_stops_the_reading(self) -> None:
+        """Пустая страница — признак конца, даже если продолжение указано."""
+        client = PagedAddressClient([[], [{"transaction_id": "b" * 64}]])
+
+        rows = await client._v1_pages("/v1/accounts/X/transactions/trc20", {"limit": 1})
+
+        assert rows == []
+        assert len(client.v1_calls) == 1
+
+    async def test_broken_answer_does_not_loop(self) -> None:
+        """Ответ не той формы не должен приводить к бесконечному чтению."""
+        client = PagedAddressClient([[{"transaction_id": "a" * 64}]])
+
+        async def broken(path: str, params: dict) -> object:  # noqa: ANN202
+            return ["не объект"]
+
+        client._get = broken  # type: ignore[method-assign]
+        rows = await client._v1_pages("/v1/accounts/X/transactions/trc20", {"limit": 1})
+        assert rows == []
+
+
 class TestAddressMode:
     async def test_transfer_is_returned(self) -> None:
         client = FakeAddressClient()
