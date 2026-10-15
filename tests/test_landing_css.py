@@ -1,0 +1,120 @@
+"""Проверки вёрстки лендинга: разметка и стили должны совпадать.
+
+ПОЧЕМУ ЭТО ПРОВЕРЯЕТСЯ ТЕСТОМ. Лендинг нельзя посмотреть в браузере на этой
+машине, а глазами чужая вёрстка читается как «поехало влево» — и причину
+ищут в отступах, тогда как причина обычно в одном из двух:
+
+  * класс в разметке назван иначе, чем в стилях, и правило просто не работает.
+    Внешне это выглядит как «сломанная вёрстка», а искать приходится долго:
+    код на месте, а стиль не применяется;
+  * колонка потеряла ограничение ширины, и текст растянулся на весь экран.
+
+Оба случая ловятся формально, без браузера, и первый из них я сам едва
+не принял за настоящую причину: список селекторов обрезался, и мне
+показалось, что класса `.wrap` в стилях нет. Проверка ниже не даст
+ошибиться повторно.
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+CSS_PATH = ROOT / "src" / "invora" / "static" / "style.css"
+HTML_PATH = ROOT / "src" / "invora" / "static" / "index.html"
+
+
+@pytest.fixture(scope="module")
+def css() -> str:
+    return CSS_PATH.read_text(encoding="utf-8")
+
+
+@pytest.fixture(scope="module")
+def html() -> str:
+    return HTML_PATH.read_text(encoding="utf-8")
+
+
+def classes_in_html(html: str) -> set[str]:
+    used: set[str] = set()
+    for match in re.finditer(r'class="([^"]+)"', html):
+        used.update(match.group(1).split())
+    return used
+
+
+def classes_in_css(css: str) -> set[str]:
+    return set(re.findall(r"\.([A-Za-z][\w-]*)", css))
+
+
+class TestClassesMatch:
+    def test_every_class_used_in_html_is_styled(self, css: str, html: str) -> None:
+        """Класс без правила — самая частая причина «поехавшей» вёрстки.
+
+        Стиль в файле есть, разметка его не находит, и выглядит это как
+        сломанный макет: искать начинают в отступах.
+        """
+        missing = sorted(classes_in_html(html) - classes_in_css(css))
+        assert missing == [], f"классы без правил в CSS: {missing}"
+
+    def test_stylesheet_is_linked(self, html: str) -> None:
+        assert re.search(r'<link[^>]+href="/static/style\.css"', html), (
+            "страница не подключает стили"
+        )
+
+    def test_no_external_resources(self, html: str, css: str) -> None:
+        """Ни одного внешнего запроса: быстрый старт и никаких утечек."""
+        for body, what in ((html, "разметка"), (css, "стили")):
+            assert "http://" not in body.replace("http://www.w3.org", ""), what
+        assert not re.search(r"<script", html), "на странице появился скрипт"
+
+
+class TestColumnIsCentred:
+    """Контракт колонки: ограниченная ширина и автоматические поля.
+
+    Именно это центрирует содержимое. Пропадёт ограничение — текст
+    растянется на весь экран, и вёрстка будет выглядеть «поехавшей».
+    """
+
+    def test_wrap_limits_width(self, css: str) -> None:
+        rule = re.search(r"\.wrap\s*\{([^}]*)\}", css)
+        assert rule, "нет правила .wrap"
+        body = rule.group(1)
+        assert "max-width" in body, "колонка без ограничения ширины"
+        assert "margin: 0 auto" in body, "колонка не центрируется"
+
+    def test_no_viewport_units_for_layout(self, css: str) -> None:
+        """`100vw` шире окна из-за полосы прокрутки — появляется сдвиг."""
+        assert "100vw" not in css
+
+    def test_narrow_screens_keep_single_column(self, css: str) -> None:
+        """Двухколоночные правила обязаны быть только для широкого экрана."""
+        columns = [m.start() for m in re.finditer(r"columns:\s*2", css)]
+        assert columns, "нет двухколоночных блоков"
+        for position in columns:
+            # Правило должно лежать внутри медиа-запроса для широкого экрана.
+            before = css[:position]
+            media_start = before.rfind("@media")
+            assert media_start != -1, "columns вне медиа-запроса"
+            condition = css[media_start : css.find("{", media_start)]
+            assert "min-width" in condition, f"две колонки на узком экране: {condition}"
+
+
+class TestDesktopLayout:
+    """Большой экран использует ширину, но не растягивает строку."""
+
+    def test_there_is_a_wide_screen_block(self, css: str) -> None:
+        assert "@media (min-width: 1000px)" in css
+
+    def test_line_length_is_limited(self, css: str) -> None:
+        """Без предела строка на широком экране становится нечитаемой."""
+        wide = css[css.find("@media (min-width: 1000px)") :]
+        assert "72ch" in wide, "ширина строки не ограничена"
+
+    def test_dialog_moves_right(self, css: str) -> None:
+        """Сдвиг вправо — осмысленный: слева текст, справа переписка."""
+        wide = css[css.find("@media (min-width: 1000px)") :]
+        rule = re.search(r"\.phone\s*\{([^}]*)\}", wide)
+        assert rule, "макет диалога не описан для большого экрана"
+        assert "margin-left: auto" in rule.group(1)
