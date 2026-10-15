@@ -160,25 +160,44 @@ class TestNoOrphanCards:
 
 
 class TestAirBetweenBands:
-    """Разноцветные секции не должны слипаться."""
+    """Разноцветные секции не должны слипаться, но и не висеть в пустоте."""
 
-    def test_plain_and_banded_sections_differ(self, css: str) -> None:
-        """У полосы видна граница — ей нужно больше запаса, чем обычной секции."""
+    @staticmethod
+    def _rule(css: str, selector: str) -> str:
         wide = css[css.find("@media (min-width: 1000px)") :]
-        plain = re.search(r"main > section \{([^}]*)\}", wide)
-        banded = re.search(r"main > section\.alt \{([^}]*)\}", wide)
-        assert plain and banded, "отбивки секций не заданы для широкого экрана"
-        plain_px = int(re.search(r"padding:\s*(\d+)px", plain.group(1)).group(1))
-        banded_px = int(re.search(r"padding:\s*(\d+)px", banded.group(1)).group(1))
-        assert banded_px > plain_px, (
-            f"фоновые полосы не получили больше воздуха ({banded_px} против {plain_px})"
+        rule = re.search(re.escape(selector) + r"\s*\{([^}]*)\}", wide)
+        assert rule, f"нет правила {selector} для широкого экрана"
+        return rule.group(1)
+
+    def test_grey_band_is_tight_at_the_top(self, css: str) -> None:
+        """Просьба владельца: сверху серой полосы отступ вдвое меньше."""
+        body = self._rule(css, "main > section.alt")
+        top = re.search(r"padding-top:\s*(\d+)px", body)
+        assert top, "у серой полосы не задан отступ сверху"
+        assert int(top.group(1)) == 42, (
+            f"сверху серой полосы {top.group(1)}px вместо половины прежних 84px"
         )
 
+    def test_grey_band_keeps_room_below(self, css: str) -> None:
+        body = self._rule(css, "main > section.alt")
+        bottom = re.search(r"padding-bottom:\s*(\d+)px", body)
+        assert bottom and int(bottom.group(1)) == 84
+
+    def test_white_section_gains_two_blank_lines(self, css: str) -> None:
+        """Просьба владельца: над белой секцией — пара пустых строк.
+
+        Выражены через межстрочный интервал, а не числом пикселей: тогда
+        отступ поедет вместе с размером текста, а не останется случайной
+        величиной.
+        """
+        body = self._rule(css, "main > section")
+        assert "2 * 1.62em" in body, "две пустые строки не выражены интервалом"
+        assert "64px" in body, "потеряна прежняя отбивка в 64px"
+
     def test_sections_have_room_to_breathe(self, css: str) -> None:
-        wide = css[css.find("@media (min-width: 1000px)") :]
-        plain = re.search(r"main > section \{([^}]*)\}", wide)
-        px = int(re.search(r"padding:\s*(\d+)px", plain.group(1)).group(1))
-        assert px >= 56, f"отбивка секций слишком мала: {px}px"
+        body = self._rule(css, "main > section")
+        bottom = re.search(r"padding-bottom:\s*(\d+)px", body)
+        assert bottom and int(bottom.group(1)) >= 56, "отбивка секций слишком мала"
 
     def test_hero_has_more_room_than_before(self, css: str) -> None:
         wide = css[css.find("@media (min-width: 1000px)") :]
