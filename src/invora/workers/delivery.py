@@ -162,6 +162,22 @@ class WebhookDeliveryWorker:
         # Молчание здесь означало бы, что мерчант перестал получать уведомления
         # о платежах и узнает об этом от клиента, не получившего доступ.
         await notify_webhook_failed(session, merchant=merchant, delivery=delivery)
+        # И владельцу сервиса: продавец уведомление получит, а вот заметить
+        # системную причину (недоступный адрес, сломанный приёмник, ошибка
+        # в подписи) — работа владельца. Ключ описывает саму доставку, поэтому
+        # повторные проходы цикла тревогу не повторяют.
+        from invora.services.alerts import alert_owners_from_env
+
+        await alert_owners_from_env(
+            session,
+            text=(
+                f"вебхук не доставлен: событие {delivery.event_type} для "
+                f"«{merchant.title}» (id {merchant.id}) отклонён {delivery.attempt} раз. "
+                f"Последняя ошибка: {result.error}. Продавец уведомлён, но причина "
+                "системная — стоит посмотреть адрес и подпись"
+            ),
+            dedup_key=f"delivery-failed:{delivery.id}",
+        )
         return "failed"
 
     async def run_once(self) -> DeliveryStats:
