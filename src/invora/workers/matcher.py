@@ -26,6 +26,7 @@ from invora.db.models import (
     Invoice,
     Wallet,
 )
+from invora.services.alerts import alert_owners_from_env
 from invora.services.matching import (
     MatchKind,
     record_native_transfer,
@@ -234,6 +235,22 @@ class ChainMatcher:
                 cursor_block = new_block
                 lag_now = latest - cursor_block
                 await self._warn_about_unpaid_invoices(session)
+                # Тревога владельцу: в журнал об этом пишется, но журнал
+                # читают не всегда, а событие дорогое — часть истории цепи
+                # пропущена, и узнать об этом от клиента хуже, чем от бота.
+                # Ключ описывает событие (докуда подтянули курсор), поэтому
+                # повторные проходы не повторяют тревогу.
+                await alert_owners_from_env(
+                    session,
+                    text=(
+                        f"{self._network}: чтение цепи отстало, курсор подтянут "
+                        f"к вершине. Пропущено {skipped} единиц (курсор "
+                        f"{cursor_block} → {new_block}). Проверьте поступления "
+                        "по неоплаченным счетам вручную — платёж мог попасть "
+                        "в пропущенное окно"
+                    ),
+                    dedup_key=f"cursor-jump:{self._network}:{new_block}",
+                )
             # Догон: пока разрыв больше порога предупреждения, читаем
             # увеличенным батчем. Порог выбран не случайно — это тот же
             # момент, когда о разрыве стоит кричать; значит, и ускорять

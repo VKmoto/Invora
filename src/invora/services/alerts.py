@@ -81,3 +81,20 @@ async def alert_owners(
     if placed:
         logger.warning("тревога владельцу: %s", text)
     return placed
+
+
+async def alert_owners_from_env(
+    session: AsyncSession, *, text: str, dedup_key: str
+) -> int:
+    """Тревога владельцам с настройками из окружения.
+
+    Нужна там, где объект настроек брать неоткуда: воркеры получают только
+    те числа, которые им нужны для работы, и тащить в них весь Settings
+    ради одной тревоги — лишняя связь. Настройки кэшированы, поэтому
+    окружение на каждой тревоге не перечитывается.
+    """
+    from invora.core.config import get_settings
+
+    return await alert_owners(
+        session, settings=get_settings(), text=text, dedup_key=dedup_key
+    )
