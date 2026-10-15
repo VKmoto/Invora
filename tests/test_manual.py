@@ -112,10 +112,33 @@ class TestPage:
         assert 'href="#"' not in body
         assert 'href=""' not in body
 
-    def test_reachable_from_other_pages(self, client: TestClient) -> None:
-        """Справку, до которой нет ссылок, не найдут."""
+    def test_not_linked_from_client_pages(self, client: TestClient) -> None:
+        """Учебник — внутренняя база знаний, а не материал для клиентов.
+
+        Ссылок на него с публичных страниц быть не должно: клиент, попавший
+        в объяснение внутренних механизмов, — это не то, что ему нужно,
+        а сервису не полезно. Доступ остаётся по прямому адресу.
+        """
         for source in ("/", "/docs"):
-            assert 'href="/manual"' in client.get(source).text, source
+            body = client.get(source).text
+            assert 'href="/manual"' not in body, source
+            assert "/manual" not in body, source
+
+    def test_not_indexed_by_search_engines(self, client: TestClient) -> None:
+        """Страница открыта по адресу, но поисковикам её показывать незачем."""
+        body = client.get("/manual").text
+        assert 'name="robots"' in body
+        assert "noindex" in body
+
+    def test_marked_as_internal(self, client: TestClient) -> None:
+        """Читатель должен сразу понимать, что это внутренний документ."""
+        assert "Внутренний документ" in client.get("/manual").text
+
+    def test_readme_points_to_the_manual(self) -> None:
+        """Единственная ссылка на учебник живёт в README репозитория."""
+        readme = (MANUAL.parents[3] / "README.md").read_text(encoding="utf-8")
+        assert "manual.html" in readme
+        assert "/manual" in readme
 
     def test_links_from_the_manual_work(self, client: TestClient) -> None:
         """Ссылки на другие страницы приложения тоже должны отвечать."""
