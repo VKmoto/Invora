@@ -2,11 +2,45 @@
 
 from __future__ import annotations
 
+import json
 from functools import lru_cache
 from typing import Annotated, Literal
 
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+
+def _list_from_env(raw: str) -> list[str]:
+    """Разобрать список из значения переменной окружения.
+
+    Переменная окружения — это ВСЕГДА строка, и требовать от неё JSON значит
+    перекладывать на того, кто настраивает сервер, знание внутренностей
+    pydantic. Проверено на живом развёртывании: значение
+    `https://api.mainnet-beta.solana.com` без квадратных скобок уронило
+    запуск приложения с `Input should be a valid list`, и приложение
+    перезапускалось по кругу.
+
+    Понимаются все три привычные формы записи:
+        https://one                          → один адрес
+        https://one,https://two              → список через запятую
+        ["https://one", "https://two"]       → JSON (для тех, кто привык к нему)
+
+    Форму JSON распознаём по ведущей скобке: адрес не может начинаться
+    с `[`, поэтому путаницы не будет. Без этого случая значение в скобках
+    разобралось бы по запятой, и кавычки со скобками попали бы внутрь
+    адреса — то есть привело бы к неработающей ссылке вместо ошибки.
+    """
+    text = raw.strip()
+    if not text:
+        return []
+    if text.startswith("["):
+        try:
+            parsed = json.loads(text)
+        except json.JSONDecodeError:
+            parsed = None
+        if isinstance(parsed, list):
+            return [str(item).strip() for item in parsed if str(item).strip()]
+    return [part.strip() for part in text.split(",") if part.strip()]
 
 TronNetwork = Literal["mainnet", "nile"]
 
@@ -210,16 +244,18 @@ class Settings(BaseSettings):
         if value is None or value == "":
             return []
         if isinstance(value, str):
-            return [int(part) for part in value.replace(" ", "").split(",") if part]
+            return [int(part) for part in _list_from_env(value)]
         return value
 
-    @field_validator("tron_rpc_urls", "bsc_rpc_urls", mode="before")
+    @field_validator(
+        "tron_rpc_urls", "bsc_rpc_urls", "solana_rpc_urls", mode="before"
+    )
     @classmethod
     def _split_rpc_urls(cls, value: object) -> object:
         if value is None or value == "":
             return []
         if isinstance(value, str):
-            return [part.strip() for part in value.split(",") if part.strip()]
+            return _list_from_env(value)
         return value
 
     @field_validator("database_url", mode="before")
