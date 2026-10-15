@@ -195,3 +195,28 @@ class TestBlockModeAvoidsTheLimitedEndpoint:
         assert any("gettransactioninfobyblocknum" in path for path in paths), paths
         # Диапазон прочитан: блочный путь доступен, несмотря на лимит адресного.
         assert result.complete is True
+
+    async def test_coin_search_does_not_touch_the_limited_node(self) -> None:
+        """Поиск монеты сети в блочном режиме к адресному узлу не ходит.
+
+        Полнота поиска монеты сети здесь сознательно принесена в жертву:
+        блочный режим включают, когда адресные методы упёрлись в квоту,
+        и стучаться туда за дополнительной функцией — значит продлевать
+        лимит, из-за которого режим и переключили.
+        """
+        paths: list[str] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            paths.append(request.url.path)
+            return httpx.Response(200, json={})
+
+        client = TronClient(
+            ["https://api.trongrid.io"],
+            transport=httpx.MockTransport(handler),
+            scan_mode=TronClient.SCAN_BLOCK,
+        )
+
+        events = await client.native_transfers_in_range(100, 110, {ADDRESS})
+
+        assert events == []
+        assert paths == [], f"в блочном режиме узел опрошен зря: {paths}"
