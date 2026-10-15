@@ -256,6 +256,35 @@ class ChainMatcher:
             # момент, когда о разрыве стоит кричать; значит, и ускорять
             # чтение надо ровно с него.
             catch_up = lag_now > self._lag_warn_blocks
+            # Считаем проходы ПОДРЯД, в которых чтение не успевает за цепью.
+            #
+            # Тревога нужна не на разрыв как таковой: отставание бывает
+            # штатным — при первом запуске, после перезапуска, при догоне.
+            # Тревожить должно НЕВОССТАНАВЛИВАЮЩЕЕСЯ отставание: если разрыв
+            # держится много проходов, чтение не догоняет, и платежи находятся
+            # всё позже. Это тот случай, когда узнать надо от бота.
+            #
+            # Пять проходов при интервале в пятнадцать секунд — это больше
+            # минуты непрерывного отставания. Порог намеренно не «один раз»:
+            # тревога на каждый лимит узла приучила бы не читать тревоги.
+            self._catch_up_passes = (
+                getattr(self, "_catch_up_passes", 0) + 1 if catch_up else 0
+            )
+            if self._catch_up_passes == 5:
+                from invora.services.alerts import alert_owners_from_env
+
+                await alert_owners_from_env(
+                    session,
+                    text=(
+                        f"{self._network}: чтение цепи не успевает за вершиной "
+                        f"уже пять проходов подряд. Отставание {lag_now} единиц "
+                        f"(курсор {cursor_block}, вершина {latest}). Платежи "
+                        "находятся с задержкой — проверьте узел и лимиты"
+                    ),
+                    dedup_key=(
+                        f"lag:{self._network}:{cursor_block // 100_000}"
+                    ),
+                )
             batch = self._catch_up_blocks if catch_up else self._max_blocks_per_pass
             from_block, to_block = next_range(
                 cursor_block,
