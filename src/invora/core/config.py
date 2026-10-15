@@ -137,6 +137,18 @@ class Settings(BaseSettings):
     # не находятся. Режим "address" требует TronGrid (путь /v1/...); если узел
     # его не поддерживает, адаптер сам переходит на "block" и пишет об этом.
     tron_scan_mode: str = "address"
+
+    # Узлы для БЛОЧНОГО чтения — отдельно от адресного, и это не украшение.
+    #
+    # Адресное чтение идёт методами TronGrid (`/v1/accounts/…`), а обычный
+    # JSON-RPC узел их не поддерживает вовсе (404). Зато блочное чтение
+    # (запрос на блок) такие узлы тянут без ключа и без суточной квоты —
+    # именно она и упирается первой. Поэтому список разделён: адресный
+    # ходит только к тому, кто умеет `/v1/accounts/…`, а блочный —
+    # к тем, кто отдаёт блоки.
+    #
+    # Пусто = читать теми же узлами, что и всё остальное (прежнее поведение).
+    tron_block_rpc_urls: Annotated[list[str], NoDecode] = Field(default_factory=list)
     # Сколько страниц ответа v1 читать на один адрес за проход.
     #
     # v1 отдаёт не больше 200 записей и продолжение в `meta.fingerprint`.
@@ -287,7 +299,11 @@ class Settings(BaseSettings):
         return value
 
     @field_validator(
-        "tron_rpc_urls", "bsc_rpc_urls", "solana_rpc_urls", mode="before"
+        "tron_rpc_urls",
+        "tron_block_rpc_urls",
+        "bsc_rpc_urls",
+        "solana_rpc_urls",
+        mode="before",
     )
     @classmethod
     def _split_rpc_urls(cls, value: object) -> object:

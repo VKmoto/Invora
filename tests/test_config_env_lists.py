@@ -35,6 +35,7 @@ KNOWN_LIST_FIELDS = [
     "admin_telegram_ids",
     "bsc_rpc_urls",
     "solana_rpc_urls",
+    "tron_block_rpc_urls",
     "tron_rpc_urls",
 ]
 

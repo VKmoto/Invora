@@ -329,6 +329,7 @@ class TronClient:
         transport: httpx.AsyncBaseTransport | None = None,
         concurrency: int = DEFAULT_CONCURRENCY,
         scan_mode: str = SCAN_ADDRESS,
+        block_rpc_urls: list[str] | None = None,
         v1_page_size: int = 200,
         max_v1_pages: int = DEFAULT_MAX_V1_PAGES,
         cache_limit: int = DEFAULT_CACHE_LIMIT,
@@ -341,6 +342,7 @@ class TronClient:
         self._timeout = timeout
         self._transport = transport
         self._concurrency = max(1, concurrency)
+        self._block_rpc_urls = [url for url in (block_rpc_urls or []) if url.strip()]
         self._scan_mode = (
             scan_mode if scan_mode in (self.SCAN_ADDRESS, self.SCAN_BLOCK)
             else self.SCAN_ADDRESS
@@ -364,6 +366,17 @@ class TronClient:
         if self._api_key:
             headers["TRON-PRO-API-KEY"] = self._api_key
         return headers
+
+    def _urls_for(self, path: str) -> list[str]:
+        """Какими узлами читать этот путь.
+
+        Тяжёлый путь — чтение блока вместе с его переводами (запрос на блок).
+        Для него можно задать отдельный список узлов: те, что не считают
+        суточную квоту. Если список пуст, читаем общим — прежнее поведение.
+        """
+        if path.endswith("gettransactioninfobyblocknum") and self._block_rpc_urls:
+            return self._block_rpc_urls
+        return self._urls
 
     async def _call(self, path: str, payload: dict) -> object:
         # Лимит узла — это НЕ «узел сломан», а «подожди». Разница дорогая:
@@ -390,9 +403,10 @@ class TronClient:
         # дальше сотни запросов блоков.
         limited_seen = False
 
-        for offset in range(len(self._urls)):
-            index = (self._preferred + offset) % len(self._urls)
-            url = self._urls[index].rstrip("/") + path
+        urls = self._urls_for(path)
+        for offset in range(len(urls)):
+            index = (self._preferred + offset) % len(urls)
+            url = urls[index].rstrip("/") + path
             for attempt in range(attempts):
                 try:
                     async with httpx.AsyncClient(
