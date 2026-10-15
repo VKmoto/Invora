@@ -287,11 +287,15 @@ class TestCascade:
     GREY = {"wrap", "alt"}
 
     def test_white_section_really_has_room_above(self, css: str) -> None:
+        """У белой секции отступ не обнулён — это и была та ошибка.
+
+        Пока `.wrap` задавал вертикальные отступы, здесь получался ровно
+        ноль: правило было написано, но его перебивал класс. Значение
+        не важно, важно, что оно вообще есть.
+        """
         top = effective_padding_top(css, "section", self.WHITE)
         assert top is not None, "у белой секции отступ сверху не задан никем"
-        assert top > 100, (
-            f"у белой секции сверху {top:.0f}px — правило перебито или потеряно"
-        )
+        assert top >= 40, f"у белой секции сверху {top:.0f}px — правило перебито"
 
     def test_grey_band_keeps_its_own_padding(self, css: str) -> None:
         top = effective_padding_top(css, "section", self.GREY)
@@ -396,30 +400,38 @@ class TestAirBetweenBands:
         assert rule, f"нет правила {selector} для широкого экрана"
         return rule.group(1)
 
-    def test_grey_band_is_tight_at_the_top(self, css: str) -> None:
-        """Просьба владельца: сверху серой полосы отступ вдвое меньше."""
-        body = self._rule(css, "main > section.alt")
-        top = re.search(r"padding-top:\s*(\d+)px", body)
-        assert top, "у серой полосы не задан отступ сверху"
-        assert int(top.group(1)) == 42, (
-            f"сверху серой полосы {top.group(1)}px вместо половины прежних 84px"
+    def test_white_and_grey_breathe_the_same(self, css: str) -> None:
+        """Отбивка одна на оба вида секций — так решил владелец.
+
+        Разный воздух у соседних блоков читается как небрежность, а не как
+        ритм. Проверяется каскадом: у белой и у серой секции должно
+        победить ОДНО и то же значение.
+        """
+        white = effective_padding_top(css, "section", TestCascade.WHITE)
+        grey = effective_padding_top(css, "section", TestCascade.GREY)
+        assert white is not None and grey is not None
+        assert abs(white - grey) < 0.5, (
+            f"белая секция {white:.0f}px, серая {grey:.0f}px — отбивки разошлись"
         )
 
+    def test_grey_band_is_tight_at_the_top(self, css: str) -> None:
+        """Сверху отступ вдвое меньше нижнего: заголовок прижат к тому, что выше."""
+        body = self._rule(css, "main > section")
+        top = re.search(r"padding-top:\s*(\d+)px", body)
+        assert top, "у секций не задан отступ сверху"
+        assert int(top.group(1)) == 42
+
     def test_grey_band_keeps_room_below(self, css: str) -> None:
-        body = self._rule(css, "main > section.alt")
+        body = self._rule(css, "main > section")
         bottom = re.search(r"padding-bottom:\s*(\d+)px", body)
         assert bottom and int(bottom.group(1)) == 84
 
-    def test_white_section_gains_two_blank_lines(self, css: str) -> None:
-        """Просьба владельца: над белой секцией — пара пустых строк.
-
-        Выражены через межстрочный интервал, а не числом пикселей: тогда
-        отступ поедет вместе с размером текста, а не останется случайной
-        величиной.
-        """
-        body = self._rule(css, "main > section")
-        assert "2 * 1.62em" in body, "две пустые строки не выражены интервалом"
-        assert "64px" in body, "потеряна прежняя отбивка в 64px"
+    def test_padding_is_set_in_one_place(self, css: str) -> None:
+        """Два одинаковых числа в двух местах разъедутся при первой правке."""
+        wide = css[css.find("@media (min-width: 1000px)") :]
+        assert "main > section.alt" not in wide, (
+            "появилось отдельное правило отбивки для серых полос"
+        )
 
     def test_sections_have_room_to_breathe(self, css: str) -> None:
         body = self._rule(css, "main > section")
