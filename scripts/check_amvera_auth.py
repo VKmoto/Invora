@@ -47,16 +47,27 @@ def build_url(host: str, user: str, project: str) -> str:
     return f"https://{host}/{user}/{project}/info/refs?service=git-upload-pack"
 
 
-def build_request(url: str, user: str, password: str) -> urllib.request.Request:
-    """Собрать запрос с Basic-авторизацией.
+def build_request(
+    url: str, user: str, password: str, bearer: str | None = None
+) -> urllib.request.Request:
+    """Собрать запрос с авторизацией.
+
+    Два способа, потому что сервер Amvera требует именно второй: на логин
+    с паролем он отвечает `401` с заголовком `Bearer realm="amvera"`.
+    Git сам так не умеет — `Basic` это единственное, что он отправляет
+    по своей воле. Но заголовок можно задать вручную, и тогда проверяется
+    гипотеза «дело в способе, а не в правах».
 
     Вынесено отдельно, чтобы заголовки можно было проверить тестом:
     ошибка в них стоит целого круга диагностики и выглядит как «связи нет».
     """
-    token = base64.b64encode(f"{user}:{password}".encode()).decode()
+    if bearer:
+        authorization = f"Bearer {bearer}"
+    else:
+        token = base64.b64encode(f"{user}:{password}".encode()).decode()
+        authorization = f"Basic {token}"
     request = urllib.request.Request(
-        url,
-        headers={"Authorization": f"Basic {token}", "User-Agent": USER_AGENT},
+        url, headers={"Authorization": authorization, "User-Agent": USER_AGENT}
     )
     for name, value in request.headers.items():
         try:
@@ -68,13 +79,15 @@ def build_request(url: str, user: str, password: str) -> urllib.request.Request:
     return request
 
 
-def probe(url: str, user: str, password: str) -> tuple[int | None, str]:
+def probe(
+    url: str, user: str, password: str, bearer: str | None = None
+) -> tuple[int | None, str]:
     """Обратиться к репозиторию с указанными данными.
 
     Возвращает код ответа и заголовок `WWW-Authenticate` (если сервер его дал):
     по нему видно, какой способ входа сервер вообще предлагает.
     """
-    request = build_request(url, user, password)
+    request = build_request(url, user, password, bearer)
     context = ssl.create_default_context()
     try:
         with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS, context=context) as reply:
@@ -84,6 +97,34 @@ def probe(url: str, user: str, password: str) -> tuple[int | None, str]:
     except Exception as exc:  # noqa: BLE001 — нужен точный класс и текст
         print(f"Не удалось соединиться: {type(exc).__name__}: {exc}")
         return None, ""
+
+
+def verdict_bearer(status: int | None, challenge: str) -> str:
+    """Вывод для попытки с токеном."""
+    if status is None:
+        return "Связи нет — проверьте интернет или адрес."
+    if status in (200, 404):
+        return (
+            "ТОКЕН ПРИНЯТ ВХОДОМ.\n"
+            "Это главное: общий вход пропускает с токеном, значит push возможен —\n"
+            "git умеет отправлять свой заголовок, и я дам точную команду.\n"
+            "Осталось убедиться, что открыт именно нужный репозиторий:\n"
+            "  404 здесь означает, что вход пройден, а репозитория по адресу нет —\n"
+            "  тогда адрес надо сверить на вкладке «Репозиторий»."
+        )
+    if status == 401:
+        return (
+            "Токен НЕ ПРИНЯТ входом.\n"
+            "Этот токен выдан для MCP-сервера, и git-репозиторий им не открывается.\n"
+            "Вывод: нужен именно токен доступа к репозиторию, а не MCP-токен.\n"
+            "Вопрос в поддержку становится точным: где взять такой токен."
+        )
+    if status == 403:
+        return (
+            "Токен принят входом, но прав на репозиторий НЕТ.\n"
+            "Значит вход пройден, а доступ к проекту не выдан."
+        )
+    return f"Неожиданный ответ сервера: {status}."
 
 
 def verdict(status: int | None, challenge: str) -> str:
@@ -133,6 +174,11 @@ def main() -> int:
     parser.add_argument("--user", default=DEFAULT_USER, help="логин учётной записи Amvera")
     parser.add_argument("--project", default=DEFAULT_PROJECT, help="имя проекта в адресе")
     parser.add_argument(
+        "--bearer",
+        action="store_true",
+        help="вместо пары логин-пароль отправить токен заголовком Authorization: Bearer",
+    )
+    parser.add_argument(
         "--paths",
         action="store_true",
         help="сравнить ответы для верного адреса, несуществующего проекта и корня сайта",
@@ -142,24 +188,31 @@ def main() -> int:
     url = build_url(args.host, args.user, args.project)
     print(f"Проверяю: {url}")
     print(f"Пользователь: {args.user}")
-    print("Пароль вводится без отображения и нигде не сохраняется.")
+    if args.bearer:
+        print("Способ входа: токен в заголовке (Bearer).")
+        print("Токен вводится без отображения и нигде не сохраняется.")
+    else:
+        print("Способ входа: логин и пароль (Basic), как это делает git.")
+        print("Пароль вводится без отображения и нигде не сохраняется.")
     print()
 
-    password = getpass.getpass("Пароль Amvera: ")
-    if not password:
-        print("Пароль не введён — проверка отменена.")
+    secret = getpass.getpass("Токен: " if args.bearer else "Пароль Amvera: ")
+    if not secret:
+        print("Ничего не введено — проверка отменена.")
         return 2
 
-    status, challenge = probe(url, args.user, password)
+    password = "" if args.bearer else secret
+    bearer = secret if args.bearer else None
+    status, challenge = probe(url, args.user, password, bearer)
     print()
     print(f"Ответ сервера: {status if status is not None else 'нет ответа'}")
     if challenge:
         print(f"Сервер требует: {challenge}")
-    print(verdict(status, challenge))
+    print(verdict_bearer(status, challenge) if args.bearer else verdict(status, challenge))
 
     if args.paths:
         print()
-        print("=== Сравнение адресов (пароль тот же) ===")
+        print("=== Сравнение адресов ===")
         variants = [
             ("верный адрес", url),
             ("несуществующий проект", build_url(args.host, args.user, "net-takogo-proekta")),
@@ -167,7 +220,7 @@ def main() -> int:
             ("корень сайта", f"https://{args.host}/"),
         ]
         for title, candidate in variants:
-            code, header = probe(candidate, args.user, password)
+            code, header = probe(candidate, args.user, password, bearer)
             shown = code if code is not None else "нет ответа"
             print(f"  {title}: {shown}   {header}")
         print()
@@ -177,7 +230,7 @@ def main() -> int:
             "Если у несуществующих 404 — адрес верный, дело только в способе входа."
         )
 
-    return 0 if status == 200 else 1
+    return 0 if (status == 200 or (args.bearer and status == 404)) else 1
 
 
 if __name__ == "__main__":

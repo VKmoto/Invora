@@ -82,6 +82,59 @@ class TestUrl:
         )
 
 
+class TestBearer:
+    """Сервер Amvera требует вход по токену, поэтому проверяется и он."""
+
+    def test_bearer_header_is_sent_instead_of_basic(self, module) -> None:
+        request = module.build_request(
+            module.build_url("example.invalid", "user", "project"),
+            "user",
+            "",
+            "eyJhbGciOiJIUzI1NiJ9.test-token",
+        )
+        assert (
+            request.get_header("Authorization")
+            == "Bearer eyJhbGciOiJIUzI1NiJ9.test-token"
+        )
+
+    def test_bearer_token_with_cyrillic_is_refused(self, module) -> None:
+        """Кириллица в заголовке невозможна — и это ловится до отправки.
+
+        Настоящие токены всегда латиница (base64 или JWT). Русский текст
+        в заголовке падал бы с `UnicodeEncodeError` уже в момент запроса,
+        и выглядело бы это как «связи нет» — то есть уводило бы диагностику
+        в сторону. Поэтому отказ намеренный и с понятным сообщением.
+        """
+        with pytest.raises(ValueError, match="latin-1"):
+            module.build_request(
+                module.build_url("example.invalid", "user", "project"),
+                "user",
+                "",
+                "токен-с-кириллицей",
+            )
+
+    def test_without_bearer_basic_is_used(self, module) -> None:
+        request = module.build_request(
+            module.build_url("example.invalid", "user", "project"), "user", "pass"
+        )
+        assert request.get_header("Authorization").startswith("Basic ")
+
+    def test_accepted_token_says_push_is_possible(self, module) -> None:
+        text = module.verdict_bearer(404, "")
+        assert "ТОКЕН ПРИНЯТ" in text
+        assert "push возможен" in text
+
+    def test_rejected_token_names_the_reason(self, module) -> None:
+        text = module.verdict_bearer(401, "Bearer realm='amvera'")
+        assert "НЕ ПРИНЯТ" in text
+        assert "MCP" in text
+        assert "поддержку" in text
+
+    def test_forbidden_token_distinguishes_rights_from_login(self, module) -> None:
+        text = module.verdict_bearer(403, "")
+        assert "прав" in text or "права" in text
+
+
 class TestVerdicts:
     def test_bearer_challenge_is_named_as_the_real_cause(self, module) -> None:
         """Ответ Amvera: Bearer. Пароль тут ни при чём — и скрипт обязан это сказать.
