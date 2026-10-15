@@ -190,7 +190,9 @@ async def start_demo(
     await session.commit()
     await ui.safe_edit(
         callback.message,
-        texts.demo_invoice_text(invoice, address=allocation.address),
+        texts.demo_invoice_text(
+            invoice, address=allocation.address, network=wallet.network.upper()
+        ),
         keyboards.demo_menu(invoice_id=invoice.id),
     )
     await callback.answer()
