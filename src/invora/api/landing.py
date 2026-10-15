@@ -186,14 +186,13 @@ def render_landing(template: str, settings: Settings) -> str:
 
 
 def register_landing(app: FastAPI) -> bool:
-    """Подключить лендинг, документацию API и статику.
+    """Подключить страницы: лендинг, документацию API, учебник и статику.
 
-    Возвращает False, если файлов нет: приложение обязано подниматься
-    и без страниц — они не часть обработки платежей.
+    Возвращает False, если главной страницы нет: приложение обязано
+    подниматься и без страниц — они не часть обработки платежей.
     """
     directory = static_dir()
     index = directory / "index.html"
-    guide = directory / "api.html"
     if not index.is_file():
         logger.warning("лендинг не подключён: нет файла %s", index)
         return False
@@ -210,14 +209,18 @@ def register_landing(app: FastAPI) -> bool:
 
         return handler
 
-    app.add_api_route("/", page(index), include_in_schema=False, response_class=HTMLResponse)
-    if guide.is_file():
-        # Руководство для человека живёт на /docs, а машинная песочница
-        # Swagger переехала на /swagger: у «документации» и «схемы» разные
-        # читатели, и путать их не стоит.
+    # У документации и у схемы разные читатели, поэтому Swagger живёт
+    # на /swagger, а руководство — на /docs. Учебник — третья страница:
+    # он объясняет устройство, а не порядок вызовов.
+    for route, path in (
+        ("/", index),
+        ("/docs", directory / "api.html"),
+        ("/manual", directory / "manual.html"),
+    ):
+        if not path.is_file():
+            logger.warning("страница %s не подключена: нет файла %s", route, path)
+            continue
         app.add_api_route(
-            "/docs", page(guide), include_in_schema=False, response_class=HTMLResponse
+            route, page(path), include_in_schema=False, response_class=HTMLResponse
         )
-    else:
-        logger.warning("документация API не подключена: нет файла %s", guide)
     return True

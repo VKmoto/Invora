@@ -26,10 +26,11 @@ ROOT = Path(__file__).resolve().parents[1]
 CSS_PATH = ROOT / "src" / "invora" / "static" / "style.css"
 HTML_PATH = ROOT / "src" / "invora" / "static" / "index.html"
 GUIDE_PATH = ROOT / "src" / "invora" / "static" / "api.html"
+MANUAL_PATH = ROOT / "src" / "invora" / "static" / "manual.html"
 
 #: Все страницы проекта. Класс без правила ломает вёрстку на любой из них,
-#: поэтому проверяются обе, а не только главная.
-PAGES = (HTML_PATH, GUIDE_PATH)
+#: поэтому проверяются все, а не только главная.
+PAGES = (HTML_PATH, GUIDE_PATH, MANUAL_PATH)
 
 
 @pytest.fixture(scope="module")

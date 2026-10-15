@@ -458,6 +458,77 @@ footer a { color: var(--accent); text-decoration: none; }
 footer a:hover { text-decoration: underline; }
 footer .muted { font-size: 13.5px; max-width: 620px; }
 
+/* --- Справка (учебник) -------------------------------------------------
+
+   Устройство как у файла справки Windows: слева оглавление, справа текст,
+   переходы внутри страницы. На узком экране оглавление встаёт сверху
+   обычным списком — оно всё равно нужно, но вертикальное место дороже.
+
+   Оглавление «липкое»: при чтении длинной главы оно остаётся на виду,
+   и вернуться к другому разделу можно одним нажатием.               */
+
+.help { display: grid; gap: 28px; }
+
+/* `min-width: 0` обязателен: у элемента сетки ширина по умолчанию не меньше
+   содержимого, и длинная строка кода распирает колонку шире её доли —
+   вместе с горизонтальной прокруткой у всей страницы. */
+.help-body { min-width: 0; }
+
+.toc {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 16px 18px;
+  font-size: 15px;
+}
+
+.toc-title {
+  font-weight: 600;
+  margin: 0 0 10px;
+  color: var(--muted);
+  font-size: 13.5px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.toc ol { list-style: none; padding: 0; margin: 0; }
+.toc ol ol { padding-left: 14px; margin: 4px 0 8px; }
+.toc li { margin: 0 0 6px; }
+.toc a { color: var(--text); text-decoration: none; }
+.toc a:hover { color: var(--accent); text-decoration: underline; }
+.toc ol ol a { color: var(--muted); font-size: 14px; }
+
+.chapter { padding: 0 0 8px; }
+.chapter + .chapter { border-top: 1px solid var(--border); padding-top: 26px; }
+
+.up { font-size: 13.5px; margin: 8px 0 0; }
+.up a { color: var(--muted); text-decoration: none; }
+.up a:hover { color: var(--accent); }
+
+/* Термин, который объясняется тут же: подсвечен, чтобы его было видно
+   при беглом чтении. */
+.term { color: var(--text); border-bottom: 1px dashed var(--muted); }
+
+/* Врезка «почему сделано именно так» — то, ради чего этот учебник
+   и написан: решение важно не само по себе, а причиной. */
+.why {
+  border-left: 3px solid var(--accent);
+  background: var(--panel);
+  padding: 12px 16px;
+  margin: 16px 0;
+  border-radius: 0 10px 10px 0;
+}
+
+.why p:last-child { margin-bottom: 0; }
+.why-title { font-weight: 600; margin: 0 0 6px; }
+
+@media (min-width: 1000px) {
+  .help { grid-template-columns: 280px minmax(0, 1fr); align-items: start; }
+  .toc { position: sticky; top: 24px; }
+  /* Справке нужна ширина: оглавление и текст рядом в 880px не помещаются. */
+  .help.wrap { max-width: 1180px; }
+}
+
 /* --- Большой экран -----------------------------------------------------
 
    До 1000px макет одноколоночный: аудитория читает с телефона, и это
