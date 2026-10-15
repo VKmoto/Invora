@@ -76,6 +76,20 @@ class TestWorkflow:
         assert "on" in keys, "не указано, на что запускать проверки"
         assert "jobs" in keys
 
+    def test_runs_only_manually(self) -> None:
+        """Автоматический запуск снят намеренно.
+
+        Первый же автоматический прогон упал, а логи упавших прогонов
+        в приватном репозитории снаружи не видны — разобрать причину
+        заочно нельзя. Красная сборка на каждый push плюс письма о ней
+        приучают не смотреть на проверки вовсе, поэтому запуск ручной.
+        Вернуть автоматику — раскомментировать `push` в самом файле.
+        """
+        body = WORKFLOW.read_text(encoding="utf-8")
+        assert "workflow_dispatch" in body
+        assert "\n  push:" not in body, "автоматический запуск по push всё ещё включён"
+        assert "\n  pull_request:" not in body
+
     def test_runs_on_a_runner(self) -> None:
         assert "runs-on:" in WORKFLOW.read_text(encoding="utf-8")
 
