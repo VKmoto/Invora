@@ -190,6 +190,25 @@ class Confirmer:
                     reason=f"реорг на высоте {block_number}",
                 ):
                     result.notifications_queued += 1
+                # И владельцу сервиса. Откат блока — самое дорогое событие
+                # из тихих: мерчант уже мог выдать товар по прошлому
+                # уведомлению, и теперь товар выдан, а денег нет. Продавец
+                # узнает об этом из своего уведомления, но решение — отзывать
+                # товар или нет — часто требует разговора с ним, и начинать
+                # его лучше не с его письма. Ключ описывает конкретную
+                # высоту: повторные проходы тревогу не повторяют.
+                from invora.services.alerts import alert_owners_from_env
+
+                await alert_owners_from_env(
+                    session,
+                    text=(
+                        f"{self._network}: откат блока на высоте {block_number}. "
+                        f"Инвойс #{invoice.id} («{merchant.title}») откатан, "
+                        "мерчанту отправлено событие payment.reverted. Товар "
+                        "мог быть уже выдан — стоит связаться с мерчантом"
+                    ),
+                    dedup_key=f"reorg:{self._network}:{block_number}",
+                )
 
     async def run_once(self) -> ConfirmResult:
         async with self._session_factory() as session:
