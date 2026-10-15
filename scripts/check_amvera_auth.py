@@ -1,0 +1,125 @@
+"""Проверка, принимает ли Amvera логин и пароль для git.
+
+ЗАЧЕМ ОТДЕЛЬНЫЙ СКРИПТ. Вопрос «пароль верный или нет» упирается в то, что
+пароль нельзя показывать: ни в переписке, ни в истории команд, ни в списке
+процессов. Здесь он спрашивается без отображения на экране (`getpass`),
+нигде не сохраняется и никуда не печатается — на выходе только код ответа
+сервера и вывод по нему.
+
+ЧТО ПРОВЕРЯЕТСЯ. Тот же адрес, к которому обращается git при push:
+`/<пользователь>/<проект>/info/refs?service=git-upload-pack`. Ответ читается
+напрямую, минуя помощник учётных данных — а он, как выяснилось, способен
+молча подставить не тот пароль и запутать картину.
+
+Ответы и что они значат:
+    200  — сервер принял логин и пароль. Значит дело в клиенте git.
+    401  — сервер отклонил их. Причины: двухфакторная авторизация
+           (Amvera называет её причиной ошибок авторизации в консоли),
+           не тот логин, либо адрес репозитория.
+    404  — такого репозитория нет: адрес скопирован неточно.
+
+Запуск:
+    python scripts/check_amvera_auth.py
+    python scripts/check_amvera_auth.py --user vkmoto --project invora
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import getpass
+import ssl
+import sys
+import urllib.error
+import urllib.request
+
+DEFAULT_HOST = "git.mia0.amvera.ru"
+DEFAULT_USER = "vkmoto"
+DEFAULT_PROJECT = "invora"
+TIMEOUT_SECONDS = 20
+
+
+def build_url(host: str, user: str, project: str) -> str:
+    return f"https://{host}/{user}/{project}/info/refs?service=git-upload-pack"
+
+
+def probe(url: str, user: str, password: str) -> tuple[int | None, str]:
+    """Обратиться к репозиторию с указанными данными.
+
+    Возвращает код ответа и заголовок `WWW-Authenticate` (если сервер его дал):
+    по нему видно, какой способ входа сервер вообще предлагает.
+    """
+    token = base64.b64encode(f"{user}:{password}".encode()).decode()
+    request = urllib.request.Request(
+        url,
+        headers={
+            "Authorization": f"Basic {token}",
+            "User-Agent": "git/2.56 (проверка доступа)",
+        },
+    )
+    context = ssl.create_default_context()
+    try:
+        with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS, context=context) as reply:
+            return reply.status, reply.headers.get("WWW-Authenticate", "")
+    except urllib.error.HTTPError as exc:
+        return exc.code, exc.headers.get("WWW-Authenticate", "") if exc.headers else ""
+    except Exception as exc:  # noqa: BLE001 — нужен точный класс и текст
+        print(f"Не удалось соединиться: {type(exc).__name__}: {exc}")
+        return None, ""
+
+
+def verdict(status: int | None, challenge: str) -> str:
+    if status is None:
+        return "Связи нет — проверьте интернет или адрес."
+    if status == 200:
+        return (
+            "Логин и пароль ПРИНЯТЫ.\n"
+            "Значит помощник учётных данных подставлял не тот пароль.\n"
+            "Дальше: сохранить пароль явно (git credential approve) "
+            "или отключить помощник на одну команду (git -c credential.helper=)."
+        )
+    if status == 401:
+        extra = f"\nСервер предлагает способ входа: {challenge}" if challenge else ""
+        return (
+            "Логин или пароль ОТКЛОНЕНЫ сервером.\n"
+            "Проверьте по порядку:\n"
+            "  1. двухфакторную авторизацию — Amvera называет её причиной\n"
+            "     ошибок авторизации в консоли, её советуют отключить;\n"
+            "  2. логин: в адресе стоит ник, но для входа иногда нужен e-mail;\n"
+            "  3. адрес репозитория — сверьте на вкладке «Репозиторий»." + extra
+        )
+    if status == 404:
+        return (
+            "Репозиторий НЕ НАЙДЕН, хотя данные могли быть верными.\n"
+            "Сверьте адрес на вкладке «Репозиторий» приложения."
+        )
+    return f"Неожиданный ответ сервера: {status}."
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Проверка доступа к git-репозиторию Amvera")
+    parser.add_argument("--host", default=DEFAULT_HOST)
+    parser.add_argument("--user", default=DEFAULT_USER, help="логин учётной записи Amvera")
+    parser.add_argument("--project", default=DEFAULT_PROJECT, help="имя проекта в адресе")
+    args = parser.parse_args()
+
+    url = build_url(args.host, args.user, args.project)
+    print(f"Проверяю: {url}")
+    print(f"Пользователь: {args.user}")
+    print("Пароль вводится без отображения и нигде не сохраняется.")
+    print()
+
+    password = getpass.getpass("Пароль Amvera: ")
+    if not password:
+        print("Пароль не введён — проверка отменена.")
+        return 2
+
+    status, challenge = probe(url, args.user, password)
+    print()
+    print(f"Ответ сервера: {status if status is not None else 'нет ответа'}")
+    print(verdict(status, challenge))
+    return 0 if status == 200 else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
