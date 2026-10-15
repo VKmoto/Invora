@@ -76,7 +76,7 @@ class TestWorkflow:
         assert "on" in keys, "не указано, на что запускать проверки"
         assert "jobs" in keys
 
-    def test_runs_only_manually(self) -> None:
+    def test_runs_automatically_on_push(self) -> None:
         """Автоматический запуск снят намеренно.
 
         Первый же автоматический прогон упал, а логи упавших прогонов
@@ -87,8 +87,8 @@ class TestWorkflow:
         """
         body = WORKFLOW.read_text(encoding="utf-8")
         assert "workflow_dispatch" in body
-        assert "\n  push:" not in body, "автоматический запуск по push всё ещё включён"
-        assert "\n  pull_request:" not in body
+        assert "\n  push:" in body, "автоматический запуск по push не включён"
+        assert "\n  pull_request:" in body
 
     def test_runs_on_a_runner(self) -> None:
         assert "runs-on:" in WORKFLOW.read_text(encoding="utf-8")
