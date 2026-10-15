@@ -15,9 +15,11 @@ from invora.services.merchants import merchant_stats
 router = Router(name="menu")
 
 
-async def _render_main(session: AsyncSession, merchant: Merchant) -> tuple[str, object]:
+async def _render_main(
+    session: AsyncSession, merchant: Merchant, *, is_admin: bool = False
+) -> tuple[str, object]:
     stats = await merchant_stats(session, merchant)
-    return texts.main_menu_summary(stats), keyboards.main_menu()
+    return texts.main_menu_summary(stats), keyboards.main_menu(admin=is_admin)
 
 
 @router.message(CommandStart())
@@ -27,6 +29,7 @@ async def cmd_start(
     merchant: Merchant,
     merchant_created: bool,
     state: FSMContext,
+    is_admin: bool,
 ) -> None:
     await state.clear()
     # Команда — это тоже введённые данные: после неё в переписке остаётся
@@ -34,10 +37,12 @@ async def cmd_start(
     await ui.drop_incoming(message)
     if merchant_created:
         await ui.show_screen(
-            message, texts.welcome(merchant, created=True), keyboards.main_menu()
+            message,
+            texts.welcome(merchant, created=True),
+            keyboards.main_menu(admin=is_admin),
         )
         return
-    text, markup = await _render_main(session, merchant)
+    text, markup = await _render_main(session, merchant, is_admin=is_admin)
     await ui.show_screen(message, text, markup)
 
 
@@ -52,20 +57,28 @@ async def cmd_help(message: Message, state: FSMContext) -> None:
 
 @router.message(Command("menu"))
 async def cmd_menu(
-    message: Message, session: AsyncSession, merchant: Merchant, state: FSMContext
+    message: Message,
+    session: AsyncSession,
+    merchant: Merchant,
+    state: FSMContext,
+    is_admin: bool,
 ) -> None:
     await state.clear()
     await ui.drop_incoming(message)
-    text, markup = await _render_main(session, merchant)
+    text, markup = await _render_main(session, merchant, is_admin=is_admin)
     await ui.show_screen(message, text, markup)
 
 
 @router.callback_query(F.data == "menu:main")
 async def show_main(
-    callback: CallbackQuery, session: AsyncSession, merchant: Merchant, state: FSMContext
+    callback: CallbackQuery,
+    session: AsyncSession,
+    merchant: Merchant,
+    state: FSMContext,
+    is_admin: bool,
 ) -> None:
     await state.clear()
-    text, markup = await _render_main(session, merchant)
+    text, markup = await _render_main(session, merchant, is_admin=is_admin)
     if callback.message is not None:
         await ui.safe_edit(callback.message, text, markup)
     await callback.answer()

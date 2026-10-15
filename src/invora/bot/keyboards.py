@@ -21,7 +21,20 @@ from invora.db.models import (
 )
 
 
-def main_menu() -> InlineKeyboardMarkup:
+def main_menu(*, admin: bool = False) -> InlineKeyboardMarkup:
+    """Меню продавца. Кнопка пульта видна ТОЛЬКО владельцу сервиса.
+
+    Пульт был доступен единственным способом — командой `/admin`, и это плохо
+    не только тем, что о нём надо помнить. Хуже другое: у владельца не было
+    никакого способа убедиться, что бот его узнал. Он набирал команду, не
+    получал ответа (посторонним пульт не отвечает молча, иначе «нельзя» само
+    сообщает, что дверь есть) и делал вывод, что пульт не работает.
+
+    Кнопка решает оба: владелец видит вход, а её отсутствие сразу означает,
+    что бот не считает его владельцем — то есть дело в списке ID, а не
+    в пульте. Постороннему она не показывается, поэтому правило молчания
+    не нарушено.
+    """
     builder = InlineKeyboardBuilder()
     builder.button(text="📊 Статистика", callback_data="menu:stats")
     builder.button(text="🧾 Платежи", callback_data="menu:payments")
@@ -32,7 +45,11 @@ def main_menu() -> InlineKeyboardMarkup:
     builder.button(text="💎 Тариф и баланс", callback_data="menu:tariff")
     builder.button(text="🧪 Тестовый платёж", callback_data="menu:demo")
     builder.button(text="❓ Помощь", callback_data="menu:help")
-    builder.adjust(2, 2, 2, 1, 1, 1)
+    if admin:
+        builder.button(text="🛠 Пульт", callback_data="admin:main")
+        builder.adjust(2, 2, 2, 1, 1, 1, 1)
+    else:
+        builder.adjust(2, 2, 2, 1, 1, 1)
     return builder.as_markup()
 
 

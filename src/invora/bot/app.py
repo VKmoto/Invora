@@ -87,6 +87,19 @@ def build_bot(settings: Settings) -> Bot:
     )
 
 
+def describe_admins(settings: Settings) -> str:
+    """Строка для журнала: кого бот считает владельцем сервиса.
+
+    Пишется при каждом запуске, потому что это первый вопрос при разборе
+    «пульт не открывается». Ответ на него должен быть в журнале, а не
+    в догадках: список ID — не секрет, а настройка, и её видно владельцу.
+    """
+    admins = list(settings.admin_telegram_ids or [])
+    if not admins:
+        return "владельцев нет: пульт недоступен никому"
+    return f"владельцев {len(admins)}: " + ", ".join(str(item) for item in admins)
+
+
 async def run(settings: Settings) -> None:
     engine = build_engine(settings.database_url)
     if settings.is_sqlite:
@@ -100,6 +113,7 @@ async def run(settings: Settings) -> None:
     try:
         me = await bot.get_me()
         logger.info("бот @%s запущен (окружение %s)", me.username, settings.env)
+        logger.info("админ-пульт: %s", describe_admins(settings))
         # Сбрасываем накопившиеся апдейты: старые кнопки после рестарта
         # всё равно не соответствуют текущему состоянию диалогов.
         await bot.delete_webhook(drop_pending_updates=True)

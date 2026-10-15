@@ -1,4 +1,4 @@
-﻿"""Обработчики админ-пульта.
+"""Обработчики админ-пульта.
 
 Пульт — скрытая ветка того же бота. Отдельный бот означал бы второй токен,
 второй процесс и вдвое больше расходов при том же результате.
@@ -68,11 +68,24 @@ def _id_of(value: str) -> int:
 
 @router.message(Command("admin"))
 async def cmd_admin(
-    message: Message, session: AsyncSession, is_admin: bool, merchant: Merchant
+    message: Message,
+    session: AsyncSession,
+    is_admin: bool,
+    merchant: Merchant,
+    settings: Settings,
 ) -> None:
     if not is_admin:
         # Молчание, а не отказ: «нельзя» само сообщает, что дверь есть.
-        logger.warning("не-владелец %s попытался открыть пульт", merchant.telegram_id)
+        # В журнал при этом пишется всё, что нужно для разбора: кто пытался
+        # и сколько владельцев видит бот. Первое, что проверяют в такой
+        # ситуации, — переменную с ID, и ответ на это должен быть в журнале,
+        # а не в голове.
+        logger.warning(
+            "не-владелец %s попытался открыть пульт. Владельцев настроено: %s (%s)",
+            merchant.telegram_id,
+            len(settings.admin_telegram_ids),
+            ", ".join(str(item) for item in settings.admin_telegram_ids) or "—",
+        )
         return
     await ui.drop_incoming(message)
     await _render_menu(message, session)

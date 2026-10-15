@@ -44,6 +44,10 @@ USDT = Asset(
 ADMIN_ID = 777
 OTHER_ID = 555
 
+#: Настройки владельца: обработчику они нужны, чтобы назвать в журнале список
+#: настроенных ID. Первое, что проверяют при «пульт не открывается», — этот список.
+ADMIN_SETTINGS = Settings(secret_key="", admin_telegram_ids=[ADMIN_ID])
+
 
 async def seed(session, *, telegram_id: int, title: str = "Мерчант") -> Merchant:
     merchant = Merchant(telegram_id=telegram_id, title=title)
@@ -74,17 +78,66 @@ class TestAccess:
         merchant = await seed(session, telegram_id=OTHER_ID)
         message = FakeMessage(user_id=OTHER_ID)
 
-        await admin.cmd_admin(message, session, False, merchant)
+        await admin.cmd_admin(message, session, False, merchant, ADMIN_SETTINGS)
 
         assert message.sent == [], "постороннему что-то ответили"
         assert message.deleted == 0
+
+    async def test_outsider_attempt_is_explained_in_the_log(self, session, caplog) -> None:
+        """В журнал пишется список владельцев, а не только сам факт отказа.
+
+        Первое, что проверяют при «пульт не открывается», — переменную с ID.
+        Ответ на этот вопрос должен быть в журнале: иначе владелец ищет
+        причину в пульте, а она в настройке.
+        """
+        import logging
+
+        merchant = await seed(session, telegram_id=OTHER_ID)
+        message = FakeMessage(user_id=OTHER_ID)
+
+        with caplog.at_level(logging.WARNING):
+            await admin.cmd_admin(message, session, False, merchant, ADMIN_SETTINGS)
+
+        assert str(OTHER_ID) in caplog.text
+        assert str(ADMIN_ID) in caplog.text
+        assert "Владельцев настроено: 1" in caplog.text
+
+    def test_main_menu_shows_the_console_only_to_the_owner(self) -> None:
+        """Владелец видит вход в пульт, посторонний — нет.
+
+        Раньше пульт открывался только командой `/admin`, и у владельца
+        не было способа убедиться, что бот его узнал: команда посторонним
+        не отвечает, поэтому «ничего не произошло» одинаково выглядит
+        и при верной настройке, и при пустом списке ID. Кнопка разделяет
+        эти два случая, а постороннему по-прежнему не видно ничего.
+        """
+        from tests.bot_fakes import callback_data_of
+        from invora.bot import keyboards
+
+        for_admin = callback_data_of(keyboards.main_menu(admin=True))
+        for_merchant = callback_data_of(keyboards.main_menu(admin=False))
+
+        assert "admin:main" in for_admin
+        assert "admin:main" not in for_merchant
+        # Всё остальное меню одинаково: пульт — добавка, а не замена.
+        assert for_admin - for_merchant == {"admin:main"}
+
+    def test_startup_line_names_the_owners(self) -> None:
+        """Строка запуска отвечает на вопрос «кого бот считает владельцем»."""
+        from invora.bot.app import describe_admins
+
+        assert str(ADMIN_ID) in describe_admins(ADMIN_SETTINGS)
+        assert "владельцев 1" in describe_admins(ADMIN_SETTINGS)
+
+        empty = describe_admins(Settings(secret_key="", admin_telegram_ids=[]))
+        assert "владельцев нет" in empty
 
     async def test_admin_sees_the_summary(self, session) -> None:
         merchant = await seed(session, telegram_id=ADMIN_ID, title="Владелец")
         await seed(session, telegram_id=OTHER_ID, title="Клиент")
         message = FakeMessage(user_id=ADMIN_ID)
 
-        await admin.cmd_admin(message, session, True, merchant)
+        await admin.cmd_admin(message, session, True, merchant, ADMIN_SETTINGS)
 
         assert message.sent, "владельцу ничего не показали"
         assert "Пульт" in message.last_sent.text
@@ -95,7 +148,7 @@ class TestAccess:
         merchant = await seed(session, telegram_id=ADMIN_ID)
         message = FakeMessage(user_id=ADMIN_ID, text="/admin")
 
-        await admin.cmd_admin(message, session, True, merchant)
+        await admin.cmd_admin(message, session, True, merchant, ADMIN_SETTINGS)
 
         assert message.deleted == 1
 

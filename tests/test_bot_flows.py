@@ -59,14 +59,14 @@ class TestMenu:
         await session.flush()
         message = FakeMessage()
 
-        await menu.cmd_start(message, session, merchant, True, FakeState())
+        await menu.cmd_start(message, session, merchant, True, FakeState(), is_admin=False)
 
         assert "Invora" in message.last_sent.text
         assert message.last_sent.markup is not None
 
     async def test_start_for_existing_shows_summary(self, session, merchant) -> None:
         message = FakeMessage()
-        await menu.cmd_start(message, session, merchant, False, FakeState())
+        await menu.cmd_start(message, session, merchant, False, FakeState(), is_admin=False)
         assert "панель управления" in message.last_sent.text
 
     async def test_help_available(self, session) -> None:
@@ -87,7 +87,7 @@ class TestMenu:
 
     async def test_main_menu_renders_summary(self, session, merchant) -> None:
         callback = FakeCallbackQuery(data="menu:main")
-        await menu.show_main(callback, session, merchant, FakeState())
+        await menu.show_main(callback, session, merchant, FakeState(), is_admin=False)
         assert "панель управления" in callback.message.last_edit.text
 
 
