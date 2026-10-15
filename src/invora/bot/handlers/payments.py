@@ -168,7 +168,34 @@ async def start_demo(
         )
         return
 
-    wallet = wallets[0]
+    # Кошелёк может быть единственным, а может выбираться мерчантом
+    # (см. `choose_demo_wallet`). Выдача счёта — одна на оба случая: копия
+    # платёжной логики во второй ветке означала бы, что однажды поправят одну
+    # и забудут другую, а расхождение здесь стоит денег.
+    if len(wallets) > 1:
+        await ui.safe_edit(
+            callback.message,
+            "🧪 <b>Тестовый платёж</b>\n\n"
+            "В какой сети проверить? Платёж вы отправите сами себе, на свой "
+            "адрес в выбранной сети.",
+            keyboards.demo_wallets_menu(wallets),
+        )
+        await callback.answer()
+        return
+
+    await _issue_demo(session, merchant, callback, wallets[0])
+
+
+async def _issue_demo(
+    session: AsyncSession,
+    merchant: Merchant,
+    callback: CallbackQuery,
+    wallet,  # noqa: ANN001
+) -> None:
+    """Выставить тестовый счёт на этом кошельке и показать его."""
+    if callback.message is None:
+        await callback.answer("Недоступно", show_alert=True)
+        return
     try:
         asset = get_asset(wallet.network, wallet.asset)
     except UnknownAsset as exc:
@@ -196,6 +223,34 @@ async def start_demo(
         keyboards.demo_menu(invoice_id=invoice.id),
     )
     await callback.answer()
+
+
+@router.callback_query(F.data.startswith("demo:wallet:"))
+async def choose_demo_wallet(
+    callback: CallbackQuery, session: AsyncSession, merchant: Merchant
+) -> None:
+    """Тестовый платёж в выбранной мерчантом сети.
+
+    Кошелёк ищется СРЕДИ КОШЕЛЬКОВ ЭТОГО МЕРЧАНТА. Идентификатор приходит
+    из callback-данных, то есть может быть любым, и подстановка чужого
+    идентификатора выдала бы счёт на чужой адрес — это была бы утечка,
+    а не косметическая ошибка.
+    """
+    if callback.message is None or callback.data is None:
+        await callback.answer("Недоступно", show_alert=True)
+        return
+    raw = callback.data.rsplit(":", 1)[1]
+    if not raw.isdigit():
+        await callback.answer("Недоступно", show_alert=True)
+        return
+
+    wallets = await list_wallets(session, merchant)
+    wallet = next((item for item in wallets if item.id == int(raw)), None)
+    if wallet is None:
+        await callback.answer("Кошелёк не найден", show_alert=True)
+        return
+
+    await _issue_demo(session, merchant, callback, wallet)
 
 
 @router.callback_query(F.data.startswith("demo:check:"))

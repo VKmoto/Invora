@@ -62,6 +62,25 @@ def help_menu() -> InlineKeyboardMarkup:
     return builder.as_markup()
 
 
+def demo_wallets_menu(wallets) -> InlineKeyboardMarkup:  # noqa: ANN001
+    """Выбор сети для тестового платежа.
+
+    Нужен, когда кошельков больше одного. Без него тест брал первый
+    добавленный кошелёк, и мерчант, желавший проверить TON, платил в Tron,
+    не понимая, где именно идёт проверка. Сеть в подписи кнопки — чтобы
+    выбранная сеть была видна до нажатия, а не после.
+    """
+    builder = InlineKeyboardBuilder()
+    for wallet in wallets:
+        builder.button(
+            text=f"🧪 {wallet.network.upper()} · {wallet.asset}",
+            callback_data=f"demo:wallet:{wallet.id}",
+        )
+    builder.button(text="🏠 В меню", callback_data="menu:main")
+    builder.adjust(1)
+    return builder.as_markup()
+
+
 def demo_menu(*, invoice_id: int) -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
     builder.button(
