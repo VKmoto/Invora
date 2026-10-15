@@ -46,6 +46,9 @@ HANDLED_CALLBACKS = {
     "wallet:add",
     "wallet:cancel",
     "wallet:net:tron",
+    "wallet:net:bsc",
+    "wallet:net:ton",
+    "wallet:net:solana",
     "wallet:asset:tron:USDT",
     "wallet:disable:1",
     "key:issue",
@@ -612,9 +615,17 @@ class TestKeyboards:
             "menu:help",
         } <= data
 
-    def test_network_choices_only_supported(self) -> None:
-        data = callback_data_of(keyboards.network_choices())
-        assert data == {"wallet:net:tron", "wallet:cancel"}
+    def test_network_choices_offer_every_verified_network(self) -> None:
+        """В клавиатуре ровно те сети, активы которых проверены.
+
+        Ожидание берётся из реестра активов, а не из списка сетей в боте:
+        иначе проверка сравнивала бы список с самим собой и ничего не ловила.
+        """
+        from invora.core.assets import VERIFIED_ASSETS
+
+        expected = {f"wallet:net:{asset.network}" for asset in VERIFIED_ASSETS}
+        expected.add("wallet:cancel")
+        assert callback_data_of(keyboards.network_choices()) == expected
 
     def test_asset_choices_match_registry(self) -> None:
         data = callback_data_of(keyboards.asset_choices("tron"))

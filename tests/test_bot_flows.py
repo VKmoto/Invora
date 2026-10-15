@@ -157,25 +157,36 @@ class TestWalletFlow:
         assert state.clear_calls == 1
 
     async def test_unsupported_network_refused_early(self) -> None:
-        """Сеть без нормализатора не должна доходить до шага ввода адреса."""
-        callback = FakeCallbackQuery(data="wallet:net:solana")
+        """Сеть, которой у нас нет, не должна доходить до шага ввода адреса.
+
+        Проверяется на заведомо чужой сети: кнопки для неё клавиатура
+        не создаст, но нажатие могло остаться в старой переписке.
+        """
+        callback = FakeCallbackQuery(data="wallet:net:doge")
         state = FakeState()
         await wallets.choose_network(callback, state)
         assert state.state is None
         assert "не поддерживается" in (callback.last_answer[0] or "")
 
-    async def test_bsc_is_accepted_by_handler_but_not_offered_by_keyboard(self) -> None:
-        """BSC поддержана в коде, но в интерфейсе появится после живой проверки Tron."""
+    async def test_every_offered_network_is_accepted_by_handler(self) -> None:
+        """Что предлагает клавиатура, то обработчик обязан принять.
+
+        Обратная сторона предыдущей проверки: кнопка, на которую бот отвечает
+        отказом, — это тупик в сценарии добавления кошелька.
+        """
         from invora.bot.keyboards import network_choices
+        from invora.core.assets import VERIFIED_ASSETS
 
         offered = callback_data_of(network_choices())
-        assert "wallet:net:bsc" not in offered
+        for asset in VERIFIED_ASSETS:
+            assert f"wallet:net:{asset.network}" in offered, asset.network
 
-        callback = FakeCallbackQuery(data="wallet:net:bsc")
-        state = FakeState()
-        await wallets.choose_network(callback, state)
-        assert state.state is WalletForm.asset
-        assert state.data["network"] == "bsc"
+            callback = FakeCallbackQuery(data=f"wallet:net:{asset.network}")
+            state = FakeState()
+            await wallets.choose_network(callback, state)
+
+            assert state.state is WalletForm.asset, asset.network
+            assert state.data["network"] == asset.network
 
     async def test_disable_wallet(self, session, merchant) -> None:
         wallet = await add_wallet(

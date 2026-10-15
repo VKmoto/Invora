@@ -22,7 +22,13 @@ from __future__ import annotations
 import pytest
 
 from invora.chains import supported_networks
-from invora.core.assets import NATIVE_DECIMALS, NATIVE_SYMBOLS, VERIFIED_ASSETS
+from invora.core.assets import (
+    NATIVE_DECIMALS,
+    NATIVE_SYMBOLS,
+    VERIFIED_ASSETS,
+    assets_for_network,
+)
+from invora.db.models import Plan
 from invora.core.config import Settings
 from invora.core.security import SecretBox
 from invora.workers.main import build_adapters
@@ -73,12 +79,29 @@ class TestVerifiedAssetsAreReadable:
 class TestMerchantFacingNetworks:
     """Что предлагается продавцу, должно быть технически возможно."""
 
-    def test_merchant_networks_have_a_normalizer(self) -> None:
-        """Нельзя предложить сеть, адрес которой мы не умеем привести к канону.
+    def test_every_verified_network_has_a_normalizer(self) -> None:
+        """У каждого проверенного актива есть способ привести адрес к канону.
 
-        Ненормализованный адрес — это платёж, который не найдётся: тот же
-        кошелёк в другой форме записи не совпадёт сам с собой.
+        Без нормализатора кошелёк не добавить: тот же адрес в другой форме
+        записи не совпадёт сам с собой, и платёж на него не найдётся.
         """
+        missing = sorted(verified_networks() - set(supported_networks()))
+        assert missing == [], f"сети без нормализатора адресов: {missing}"
+
+    def test_all_verified_networks_are_open_to_merchants(self) -> None:
+        """Продавцу предлагаются все сети, активы которых проверены.
+
+        На этапе функционального тестирования нужны настоящие переводы
+        в каждой сети. Если сеть появится в реестре, но не в этом списке,
+        проверить её будет некому — и наоборот, «открытая» сеть без актива
+        привела бы к пустому шагу выбора монеты.
+        """
+        from invora.bot.keyboards import MERCHANT_NETWORKS
+
+        assert set(MERCHANT_NETWORKS) == verified_networks()
+
+    def test_merchant_networks_have_a_normalizer(self) -> None:
+        """Нельзя предложить сеть, адрес которой мы не умеем привести к канону."""
         from invora.bot.keyboards import MERCHANT_NETWORKS
 
         unknown = sorted(set(MERCHANT_NETWORKS) - set(supported_networks()))
@@ -90,6 +113,13 @@ class TestMerchantFacingNetworks:
         missing = sorted(set(MERCHANT_NETWORKS) - verified_networks())
         assert missing == [], f"сети без проверенного актива: {missing}"
 
+    def test_every_network_offers_at_least_one_asset(self) -> None:
+        """Шаг выбора монеты не должен оказаться пустым."""
+        from invora.bot.keyboards import MERCHANT_NETWORKS
+
+        for network in MERCHANT_NETWORKS:
+            assert assets_for_network(network), f"в сети {network} нет активов"
+
     def test_native_coins_are_known_for_every_network(self) -> None:
         """Без имени монеты сети плательщику не объяснить, что он прислал.
 
@@ -100,6 +130,76 @@ class TestMerchantFacingNetworks:
         for network in verified_networks():
             assert network in NATIVE_SYMBOLS, f"нет имени монеты сети для {network}"
             assert network in NATIVE_DECIMALS, f"нет знаков монеты сети для {network}"
+
+
+class TestAddressFormats:
+    """Каждая сеть принимает свой формат адреса и отвергает чужой."""
+
+    #: Настоящие адреса: по одному на сеть, в том виде, в каком их присылают.
+    ADDRESSES = {
+        "tron": "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t",
+        "bsc": "0x55d398326f99059fF775485246999027B3197955",
+        "ton": "0:b113a994b5024a16719f69139328eb759596c38a25f59028b146fecdc3621dfe",
+        "solana": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+    }
+
+    def test_own_address_is_accepted(self) -> None:
+        from invora.chains import normalize_address
+
+        for network, address in self.ADDRESSES.items():
+            normalized = normalize_address(network, address)
+            assert normalized, network
+            # Каноническая форма устойчива: повторная нормализация не меняет
+            # результат. Иначе адрес кошелька и адрес из перевода разошлись бы.
+            assert normalize_address(network, normalized) == normalized, network
+
+    def test_address_of_another_network_is_refused(self) -> None:
+        """Адрес из чужой сети обязан быть отвергнут, а не принят молча.
+
+        Самая вероятная ошибка при ручном копировании: человек выбрал TON,
+        а вставил адрес Solana. Кошелёк, который никто не прочитает, — это
+        платежи в никуда, поэтому отказ обязан быть громким.
+
+        Исключение одно и оно настоящее: Tron и EVM-сети делят одно
+        пространство адресов (20 байт), поэтому адрес BSC в форме `0x…`
+        ЯВЛЯЕТСЯ корректным адресом Tron — это тот же счёт. Такую пару
+        проверка пропускает сознательно.
+        """
+        from invora.chains import normalize_address
+        from invora.chains.base import UnsupportedAddress
+
+        allowed = {("tron", "bsc")}
+        for network, address in self.ADDRESSES.items():
+            for other, foreign in self.ADDRESSES.items():
+                if other == network or (network, other) in allowed:
+                    continue
+                with pytest.raises(UnsupportedAddress):
+                    normalize_address(network, foreign)
+
+    def test_tron_and_evm_share_the_address_space(self) -> None:
+        """Обратная сторона: адрес BSC для Tron — законный, а не ошибка.
+
+        У Tron каноническая форма — байт `41` плюс те же 20 байт, что и в EVM.
+        Поэтому проверка выше эту пару пропускает, и это записано проверкой,
+        а не забыто.
+        """
+        from invora.chains import normalize_address
+
+        evm = self.ADDRESSES["bsc"]
+        assert normalize_address("tron", evm)
+        # Но канонические формы разные: Tron приводит к base58 с префиксом T.
+        assert normalize_address("tron", evm).startswith("T")
+
+    def test_bsc_address_is_case_insensitive(self) -> None:
+        """EIP-55 адрес приходит в разном регистре — канон один.
+
+        Перевод из цепи приходит в нижнем регистре, а человек копирует адрес
+        в смешанном. Если не привести оба к одной форме, платёж не найдётся.
+        """
+        from invora.chains import normalize_address
+
+        mixed = self.ADDRESSES["bsc"]
+        assert normalize_address("bsc", mixed) == normalize_address("bsc", mixed.lower())
 
 
 class TestConfirmationsPerNetwork:
@@ -164,19 +264,99 @@ class TestNoStaleWarnings:
         assert UNVERIFIED_ASSETS == ()
 
 
-@pytest.mark.parametrize("network", ["ton", "solana"])
-def test_networks_without_normalizer_refuse_politely(network: str) -> None:
-    """Сеть без нормализатора отказывает с объяснением, а не молча.
+def test_unknown_network_refuses_politely() -> None:
+    """Сеть, которой у нас нет, отказывает с объяснением, а не молча.
 
-    Это и есть то, что осталось «доработать» для TON: кошелёк добавить
-    нельзя, но отказ понятный — человеку видно, что дело в поддержке сети,
-    а не в его адресе.
+    Отказ должен называть доступные сети: иначе человек не поймёт, дело
+    в его адресе или в том, что сеть не поддерживается.
     """
     from invora.chains import normalize_address
     from invora.chains.base import UnsupportedAddress
 
     with pytest.raises(UnsupportedAddress) as exc:
-        normalize_address(network, "любой-адрес")
+        normalize_address("doge", "любой-адрес")
 
     assert "не поддерживается" in str(exc.value)
     assert "доступные" in str(exc.value).lower()
+
+
+class TestUnreadNetworksAreLoud:
+    """Кошелёк в сети без читателя — это молчание, и о нём сообщают.
+
+    Самый неприятный отказ в приёме платежей: продавец добавил кошелёк,
+    счета выставляются, клиент заплатил — а сервис ничего не заметил,
+    потому что сеть не читается. Ошибки нет ни одной, есть тишина.
+    """
+
+    async def test_wallet_in_unread_network_is_found(self, session_factory) -> None:
+        from invora.db.models import Merchant, Wallet, WalletMode
+        from invora.workers.main import warn_about_unread_networks
+
+        async with session_factory() as session:
+            merchant = Merchant(telegram_id=555_001, title="Тест", plan=Plan.FREE)
+            session.add(merchant)
+            await session.flush()
+            session.add(
+                Wallet(
+                    merchant_id=merchant.id,
+                    network="solana",
+                    asset="USDC",
+                    address="EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+                    address_norm="EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+                    mode=WalletMode.AMOUNT,
+                )
+            )
+            await session.commit()
+
+        unread = await warn_about_unread_networks(session_factory, {"tron"})
+        assert unread == ["solana"]
+
+    async def test_read_network_is_not_reported(self, session_factory) -> None:
+        """Обратная сторона: читаемую сеть в предупреждение не тащим.
+
+        Предупреждение, которое срабатывает всегда, перестают читать.
+        """
+        from invora.db.models import Merchant, Wallet, WalletMode
+        from invora.workers.main import warn_about_unread_networks
+
+        async with session_factory() as session:
+            merchant = Merchant(telegram_id=555_002, title="Тест", plan=Plan.FREE)
+            session.add(merchant)
+            await session.flush()
+            session.add(
+                Wallet(
+                    merchant_id=merchant.id,
+                    network="tron",
+                    asset="USDT",
+                    address="TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t",
+                    address_norm="TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t",
+                    mode=WalletMode.AMOUNT,
+                )
+            )
+            await session.commit()
+
+        assert await warn_about_unread_networks(session_factory, {"tron"}) == []
+
+    async def test_disabled_wallet_is_not_reported(self, session_factory) -> None:
+        """Отключённый кошелёк не читается намеренно — это не расхождение."""
+        from invora.db.models import Merchant, Wallet, WalletMode
+        from invora.workers.main import warn_about_unread_networks
+
+        async with session_factory() as session:
+            merchant = Merchant(telegram_id=555_003, title="Тест", plan=Plan.FREE)
+            session.add(merchant)
+            await session.flush()
+            session.add(
+                Wallet(
+                    merchant_id=merchant.id,
+                    network="solana",
+                    asset="USDC",
+                    address="EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+                    address_norm="EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+                    mode=WalletMode.AMOUNT,
+                    is_active=False,
+                )
+            )
+            await session.commit()
+
+        assert await warn_about_unread_networks(session_factory, {"tron"}) == []

@@ -16,6 +16,9 @@ import logging
 import time
 from collections.abc import Awaitable, Callable
 
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
 from invora.chains.base import ChainAdapter
 from invora.chains.evm import EvmClient
 from invora.chains.solana import SolanaClient
@@ -25,6 +28,7 @@ from invora.core.assets import assets_for_network
 from invora.core.config import Settings, get_settings
 from invora.core.preflight import Level, collect_issues, errors
 from invora.core.security import SecretBox
+from invora.db.models import Wallet
 from invora.db.session import build_engine, build_session_factory
 from invora.webhooks.dispatcher import WebhookDispatcher
 from invora.workers.confirmer import Confirmer
@@ -272,6 +276,36 @@ def _install_signal_handlers(stop: asyncio.Event) -> None:
             return
 
 
+async def warn_about_unread_networks(
+    session_factory: async_sessionmaker[AsyncSession],
+    adapter_networks: set[str],
+) -> list[str]:
+    """Сети, в которых есть активные кошельки, но нет ни одного читателя.
+
+    Такой кошелёк — это готовый отказ, причём худшего вида: продавец его
+    добавил, счета выставляются, клиент платит — а сервис молчит, потому что
+    сеть не читается. Ни ошибки, ни записи в журнале: тишина.
+
+    Поэтому о расхождении сообщается ГРОМКО и при каждом запуске, а не один
+    раз: настройку могли поменять после того, как кошельки уже появились.
+    Возвращает список сетей — для проверок и для журнала.
+    """
+    async with session_factory() as session:
+        result = await session.execute(
+            select(Wallet.network).where(Wallet.is_active.is_(True)).distinct()
+        )
+    unread = sorted(set(result.scalars()) - adapter_networks)
+
+    for network in unread:
+        logger.error(
+            "в сети %s есть активные кошельки, но сеть не читается: платежи "
+            "в неё никто не найдёт. Проверьте настройки этой сети — иначе "
+            "сервис будет молчать о поступивших деньгах",
+            network,
+        )
+    return unread
+
+
 async def run(settings: Settings) -> None:
     engine = build_engine(settings.database_url)
     session_factory = build_session_factory(engine)
@@ -280,6 +314,10 @@ async def run(settings: Settings) -> None:
 
     plan = build_plan(settings, session_factory)
     logger.info("воркеров в плане: %s (%s)", len(plan), ", ".join(name for name, _, _ in plan))
+
+    await warn_about_unread_networks(
+        session_factory, {adapter.network for adapter in build_adapters(settings)}
+    )
 
     tasks = [
         asyncio.create_task(run_loop(name, interval, action, stop), name=name)
