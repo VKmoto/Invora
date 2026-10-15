@@ -21,6 +21,31 @@ router = APIRouter(prefix="/v1/invoices", tags=["invoices"])
 TRON_DEFAULT_CONFIRMATIONS = 19
 
 
+def confirmations_for(settings, asset) -> int:  # noqa: ANN001
+    """Сколько подтверждений требовать для этой сети.
+
+    Единицы у сетей РАЗНЫЕ, и брать число из чужой сети нельзя: у Tron и BSC
+    это блоки (примерно по 3 секунды), у TON — секунды времени мастерчейн-блока,
+    у Solana — слоты (около 400 мс). Одно и то же «19» означает здесь минуту,
+    там девятнадцать секунд, а в Solana — восемь.
+
+    Раньше здесь была лестница условий, в которой BSC не упоминался вовсе,
+    и ему молча доставалось значение Tron. Настройка `bsc_confirmations`
+    при этом существовала и не читалась — то есть выглядела как рабочая.
+    Теперь у каждой сети своя ветка, а значение по умолчанию остаётся только
+    страховкой на случай сети, добавленной без своей настройки.
+    """
+    if asset.network == "tron":
+        return settings.tron_confirmations
+    if asset.network == "bsc":
+        return settings.bsc_confirmations
+    if asset.network == "ton":
+        return settings.ton_confirmations_seconds
+    if asset.network == "solana":
+        return settings.solana_confirmations
+    return TRON_DEFAULT_CONFIRMATIONS
+
+
 async def _resolve_wallet(session, merchant: Merchant, network: str, symbol: str) -> Wallet:
     result = await session.execute(
         select(Wallet)
@@ -111,25 +136,7 @@ async def create_invoice_endpoint(
             },
         )
 
-    confirmations = (
-        settings.tron_confirmations
-        if asset.network == "tron"
-        else (
-            # У TON единица измерения — СЕКУНДЫ, а не блоки: «высота» там
-            # это время мастерчейн-блока. Подставлять сюда число блоков Tron
-            # значило бы требовать подтверждения длиной 19 секунд, не сказав
-            # об этом нигде.
-            settings.ton_confirmations_seconds
-            if asset.network == "ton"
-            else (
-                # У Solana — СЛОТЫ: слот это примерно 400 мс, а список подписей
-                # отдаётся только по финализированным транзакциям.
-                settings.solana_confirmations
-                if asset.network == "solana"
-                else TRON_DEFAULT_CONFIRMATIONS
-            )
-        )
-    )
+    confirmations = confirmations_for(settings, asset)
 
     try:
         invoice, _, _created = await create_invoice(

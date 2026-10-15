@@ -119,6 +119,33 @@ class TestCreateInvoice:
         assert response.status_code == 404
         assert response.json()["detail"]["code"] == "wallet_not_found"
 
+    async def test_bsc_invoice_uses_its_own_confirmations(self, api: ApiHarness) -> None:
+        """Подтверждения для BSC берутся из своей настройки, а не из чужих.
+
+        Раньше настройка `bsc_confirmations` не читалась вообще, и сеть молча
+        получала значение Tron. Снаружи это не ошибка — счёт выставлялся, —
+        но требование к глубине блока было чужим, а оно определяет, когда
+        товар можно выдавать.
+        """
+        from invora.services.merchants import add_wallet
+
+        async with api.session_factory() as session:
+            merchant = await session.get(Merchant, api.merchant_id)
+            await add_wallet(
+                session,
+                merchant,
+                network="bsc",
+                asset_symbol="USDT",
+                address="0x" + "22" * 20,
+            )
+            await session.commit()
+
+        expected = api.app.state.settings.bsc_confirmations
+        response = await create(api, network="bsc", asset="USDT")
+
+        assert response.status_code == 201
+        assert response.json()["confirmations_required"] == expected
+
     async def test_amount_below_asset_precision_rejected(self, api: ApiHarness) -> None:
         response = await create(api, amount="0.0000001")
         assert response.status_code == 400
