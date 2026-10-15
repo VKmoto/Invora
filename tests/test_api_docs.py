@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import re
 
+import pytest
 from fastapi.testclient import TestClient
 
 from invora.api.app import create_app
@@ -128,6 +129,60 @@ class TestLandingLinks:
         body = client.get("/").text
         assert '<a class="button" href="https://t.me/IamInvora_bot"' in body
 
+    def test_state_link_shows_something_readable(self, client: TestClient) -> None:
+        """«Состояние сервиса» ведёт на /readyz, а не на /healthz.
+
+        `/healthz` отвечает `{"status":"ok"}` — это для автоматических
+        проверок. Человеку полезнее `/readyz`: там видно и состояние базы.
+        """
+        body = client.get("/").text
+        assert '<a href="/readyz">Состояние сервиса</a>' in body
+        assert "/healthz" not in body
+
+    def test_machine_schema_is_not_offered_as_a_button(self, client: TestClient) -> None:
+        """`/openapi.json` — JSON для программ: кнопкой человеку его не даём.
+
+        Нажав кнопку и увидев стену JSON, человек решит, что документации
+        нет. Поэтому машинная схема упоминается только там, где её ищут
+        осознанно, — в списке служебных адресов.
+        """
+        landing = client.get("/").text
+        assert "/openapi.json" not in landing
+        guide = client.get("/docs").text
+        assert '<a class="button ghost" href="/openapi.json">' not in guide
+        assert "человеку читать нечего" in guide
+
     def test_openapi_and_health_links_work(self, client: TestClient) -> None:
-        for path in ("/openapi.json", "/healthz", "/docs"):
+        for path in ("/openapi.json", "/readyz", "/docs", "/swagger"):
             assert client.get(path).status_code == 200, path
+
+
+class TestLinkAudit:
+    """Каждая внутренняя ссылка обязана отвечать 200 — на обеих страницах."""
+
+    @pytest.mark.parametrize("page", ["/", "/docs"])
+    def test_every_internal_link_responds(self, client: TestClient, page: str) -> None:
+        body = client.get(page).text
+        internal = sorted(set(re.findall(r'href="(/[^"#]*)"', body)))
+        assert internal, f"{page}: внутренних ссылок не найдено"
+        broken = [
+            path for path in internal if client.get(path).status_code != 200
+        ]
+        assert broken == [], f"{page}: ссылки в никуда: {broken}"
+
+    @pytest.mark.parametrize("page", ["/", "/docs"])
+    def test_external_links_are_expected_ones(self, client: TestClient, page: str) -> None:
+        """Внешняя ссылка может быть только одна — на нашего бота.
+
+        Любая другая означала бы, что страница уводит клиента к третьим
+        лицам (или, того хуже, грузит оттуда ресурсы).
+        """
+        body = client.get(page).text
+        external = sorted(set(re.findall(r'href="(https?://[^"]+)"', body)))
+        assert external == ["https://t.me/IamInvora_bot"], external
+
+    @pytest.mark.parametrize("page", ["/", "/docs"])
+    def test_no_anchors_to_nowhere(self, client: TestClient, page: str) -> None:
+        body = client.get(page).text
+        assert 'href="#"' not in body, f"{page}: ссылка-заглушка"
+        assert "href=\"\"" not in body
