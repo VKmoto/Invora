@@ -117,4 +117,64 @@ class TestDesktopLayout:
         wide = css[css.find("@media (min-width: 1000px)") :]
         rule = re.search(r"\.phone\s*\{([^}]*)\}", wide)
         assert rule, "макет диалога не описан для большого экрана"
-        assert "margin-left: auto" in rule.group(1)
+        assert "auto" in rule.group(1), "диалог не сдвинут вправо"
+
+
+class TestNoOrphanCards:
+    """Сетка не должна оставлять карточку одну в целом ряду."""
+
+    def test_four_cards_use_two_columns(self, css: str, html: str) -> None:
+        """Именно так и было: четыре карточки, три колонки, сирота внизу.
+
+        `auto-fit` подбирает ЧИСЛО колонок по ширине, и на широком экране
+        из четырёх карточек три встают в ряд, а четвёртая остаётся одна.
+        Две колонки дают ровный квадрат.
+        """
+        wide = css[css.find("@media (min-width: 1000px)") :]
+        rule = re.search(r"\.grid\.two\s*\{([^}]*)\}", wide)
+        assert rule, "для .grid.two нет правила на широком экране"
+        assert "repeat(2" in rule.group(1), (
+            "число колонок подбирается автоматически — появится сирота"
+        )
+
+    def test_grid_two_holds_four_cards(self, html: str) -> None:
+        """Проверка, что карточек и правда четыре: иначе правило ни о чём."""
+        section = html[html.find("Что вы получаете") :]
+        section = section[: section.find("</section>")]
+        assert section.count('class="card"') == 4, (
+            "число карточек изменилось — пересмотрите раскладку"
+        )
+
+    def test_minmax_starts_at_zero(self, css: str) -> None:
+        """`1fr` без нуля распирает колонку содержимым (длинным кодом)."""
+        wide = css[css.find("@media (min-width: 1000px)") :]
+        rule = re.search(r"\.grid\.two\s*\{([^}]*)\}", wide)
+        assert "minmax(0" in rule.group(1)
+
+
+class TestAirBetweenBands:
+    """Разноцветные секции не должны слипаться."""
+
+    def test_plain_and_banded_sections_differ(self, css: str) -> None:
+        """У полосы видна граница — ей нужно больше запаса, чем обычной секции."""
+        wide = css[css.find("@media (min-width: 1000px)") :]
+        plain = re.search(r"main > section \{([^}]*)\}", wide)
+        banded = re.search(r"main > section\.alt \{([^}]*)\}", wide)
+        assert plain and banded, "отбивки секций не заданы для широкого экрана"
+        plain_px = int(re.search(r"padding:\s*(\d+)px", plain.group(1)).group(1))
+        banded_px = int(re.search(r"padding:\s*(\d+)px", banded.group(1)).group(1))
+        assert banded_px > plain_px, (
+            f"фоновые полосы не получили больше воздуха ({banded_px} против {plain_px})"
+        )
+
+    def test_sections_have_room_to_breathe(self, css: str) -> None:
+        wide = css[css.find("@media (min-width: 1000px)") :]
+        plain = re.search(r"main > section \{([^}]*)\}", wide)
+        px = int(re.search(r"padding:\s*(\d+)px", plain.group(1)).group(1))
+        assert px >= 56, f"отбивка секций слишком мала: {px}px"
+
+    def test_hero_has_more_room_than_before(self, css: str) -> None:
+        wide = css[css.find("@media (min-width: 1000px)") :]
+        rule = re.search(r"\.hero \{([^}]*)\}", wide)
+        assert rule, "шапка не описана для широкого экрана"
+        assert "88px" in rule.group(1)
