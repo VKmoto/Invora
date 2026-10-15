@@ -86,6 +86,40 @@ class TestFingerprint:
         # Отпечаток считается по пакету, а не по одному файлу.
         assert fingerprint != code_fingerprint(package_root() / "core")
 
+    def test_landing_files_are_covered(self) -> None:
+        """Разметка и стили входят в отпечаток: это тоже код.
+
+        На живой работе вышло так: правили вёрстку, пересобирали приложение,
+        а отпечаток не менялся — потому что считались одни модули Python.
+        Проверить «дошла ли свежая версия» было нечем, а это первое, что
+        нужно узнать после пересборки.
+        """
+        root = _tree("with-landing")
+        before = code_fingerprint(root)
+
+        (root / "pkg" / "index.html").write_text("<h1>Привет</h1>", encoding="utf-8")
+        with_html = code_fingerprint(root)
+        assert with_html != before, "разметка не влияет на отпечаток"
+
+        (root / "pkg" / "style.css").write_text(".wrap{max-width:1px}", encoding="utf-8")
+        assert code_fingerprint(root) != with_html, "стили не влияют на отпечаток"
+
+    def test_landing_of_real_package_is_covered(self) -> None:
+        """Проверка на настоящем пакете: лендинг лежит именно в нём."""
+        static = package_root() / "static"
+        assert (static / "index.html").is_file(), "лендинг пропал из пакета"
+        assert (static / "style.css").is_file()
+        assert code_fingerprint() != code_fingerprint(package_root() / "core")
+
+    def test_unrelated_files_are_ignored(self) -> None:
+        """Отпечаток не должен зависеть от того, что к коду не относится."""
+        root = _tree("one")
+        before = code_fingerprint(root)
+        (root / "pkg" / "notes.txt").write_text("черновик", encoding="utf-8")
+        (root / "pkg" / "data.json").write_text("{}", encoding="utf-8")
+
+        assert code_fingerprint(root) == before
+
 
 class TestCommit:
     def test_reads_first_known_variable(self, monkeypatch) -> None:

@@ -39,6 +39,16 @@ COMMIT_ENV_VARS = (
 #: Ограничение длины: отпечаток должен читаться глазами и влезать в лог.
 FINGERPRINT_LENGTH = 16
 
+#: Что входит в отпечаток. НЕ ТОЛЬКО МОДУЛИ.
+#:
+#: Лендинг — это тоже код: разметка и стили лежат в пакете и попадают
+#: на сервер вместе с ним. Пока учитывались одни `.py`, отпечаток
+#: не менялся при правке вёрстки, и проверить «дошла ли свежая версия»
+#: было нечем — а именно это первое, что хочется узнать после пересборки.
+#: Обнаружено на живой работе: правили стили, пересобирали, и отпечаток
+#: оставался прежним.
+TRACKED_SUFFIXES = (".py", ".html", ".css", ".js")
+
 
 def package_root() -> Path:
     """Корень пакета — тот же код, что исполняется сейчас."""
@@ -55,9 +65,14 @@ def code_fingerprint(root: Path | None = None) -> str:
     """
     base = root or package_root()
     digest = hashlib.sha256()
-    for path in sorted(base.rglob("*.py")):
-        if "__pycache__" in path.parts:
-            continue
+    files = sorted(
+        path
+        for path in base.rglob("*")
+        if path.is_file()
+        and path.suffix in TRACKED_SUFFIXES
+        and "__pycache__" not in path.parts
+    )
+    for path in files:
         digest.update(path.relative_to(base).as_posix().encode("utf-8"))
         digest.update(b"\0")
         digest.update(path.read_bytes())
