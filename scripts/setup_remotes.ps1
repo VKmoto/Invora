@@ -82,14 +82,27 @@ if ($LASTEXITCODE -ne 0) {
 if (-not $SkipAmvera) {
     Write-Output ""
     Write-Output "=== Pushing to Amvera (login and password of your Amvera account) ==="
-    git push amvera "${Branch}:${Branch}"
+    Write-Output "Amvera builds the 'master' branch of its repository, so the code"
+    Write-Output "is pushed as ${Branch}:master. Pushing '${Branch}' alone would"
+    Write-Output "leave the built branch empty and the build would not start."
+    git push amvera "${Branch}:master"
     if ($LASTEXITCODE -ne 0) {
-        Write-Output "GitHub is done. Amvera refused:"
-        Write-Output "  - check the address on the Repository tab"
-        Write-Output "  - if the app builds the 'master' branch, push like this:"
-        Write-Output "      git push amvera ${Branch}:master"
+        Write-Output ""
+        Write-Output "Amvera refused. Check, in this order:"
+        Write-Output "  1. The address on the Repository tab of the app."
+        Write-Output "  2. Login and password of your Amvera account."
+        Write-Output "     If no password is asked for and the error appears at once,"
+        Write-Output "     the credential helper is silent. Ask git directly:"
+        Write-Output "       git -c credential.helper= push amvera ${Branch}:master"
+        Write-Output "  3. Two-factor auth on the account: Amvera names it as a cause"
+        Write-Output "     of console authentication errors."
     }
 }
 
 Write-Output ""
 Write-Output "Done. Next: wait for the build on Amvera and check /version."
+Write-Output ""
+Write-Output "To confirm what was built, compare the fingerprints:"
+Write-Output "  python scripts\code_fingerprint.py        (this machine)"
+Write-Output "  curl https://<your-domain>/version        (the server)"
+Write-Output "If they differ, the server is running other code."
