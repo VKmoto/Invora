@@ -112,6 +112,34 @@ def undefined_names(source: str, *, filename: str = "<проверка>") -> lis
     return problems
 
 
+def duplicate_module_imports(source: str, *, filename: str = "<проверка>") -> list[str]:
+    """Имена, которые один и тот же модуль связывает дважды импортом.
+
+    ЗАЧЕМ ОТДЕЛЬНО. `import urllib.error` и `import urllib.request` в одном
+    модуле связывают имя `urllib` ДВАЖДЫ — линтер считает это повторным
+    определением (F811) и справедливо: одно из имён перекрывает другое.
+    Найдено на живой сборке: из-за этого упал шаг линтера, который теперь
+    блокирует. Лечится явными именами: `from urllib import request as ...`.
+    """
+    tree = ast.parse(source)
+    seen: dict[str, tuple[str, int]] = {}
+    problems: list[str] = []
+    for node in tree.body:
+        if not isinstance(node, (ast.Import, ast.ImportFrom)):
+            continue
+        for alias in node.names:
+            name = (alias.asname or alias.name).split(".")[0]
+            full = alias.name
+            previous = seen.get(name)
+            if previous is not None and previous[0] != full:
+                problems.append(
+                    f"{filename}:{node.lineno}: {name} уже связан "
+                    f"«{previous[0]}» в строке {previous[1]}"
+                )
+            seen[name] = (full, node.lineno)
+    return problems
+
+
 def source_files() -> list[pathlib.Path]:
     found: list[pathlib.Path] = []
     for root in ROOTS:
@@ -163,3 +191,25 @@ def test_no_undefined_names(path: pathlib.Path) -> None:
     problems = undefined_names(path.read_text(encoding="utf-8"), filename=path.name)
 
     assert problems == [], "используются неопределённые имена: " + "; ".join(problems)
+
+
+def test_double_submodule_import_is_caught() -> None:
+    """Проверка обязана находить ту ошибку, из-за которой появилась."""
+    broken = "import urllib.error\nimport urllib.request\n"
+
+    assert duplicate_module_imports(broken, filename="сломанный.py")
+
+
+def test_same_import_twice_is_allowed() -> None:
+    """Повтор ТОГО ЖЕ импорта линтер не считает ошибкой, и мы не считаем."""
+    assert duplicate_module_imports("import os\nimport os\n") == []
+    assert duplicate_module_imports("import a.b\nimport a.b\n") == []
+
+
+@pytest.mark.parametrize("path", source_files(), ids=lambda item: item.name)
+def test_no_double_module_imports(path: pathlib.Path) -> None:
+    problems = duplicate_module_imports(
+        path.read_text(encoding="utf-8"), filename=path.name
+    )
+
+    assert problems == [], "имя связывается дважды: " + "; ".join(problems)

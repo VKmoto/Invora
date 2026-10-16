@@ -125,8 +125,36 @@ jobs:
       # Имя шага в кавычках не для красоты: двоеточие внутри значения YAML
       # читает как вложенный словарь и объявляет файл невалидным. Проверено —
       # сборка падала именно на этой строке.
+      #
+      # Отчёт идёт в файл, в сводку и артефактом: сырые логи приватного
+      # репозитория снаружи недоступны, а по одной красной галочке невозможно
+      # понять, ЧТО нашлось, — разбор превращается в переписку. Это уже
+      # случилось: шаг упал на повторном импорте (`import urllib.error`
+      # и `import urllib.request` в одном модуле), а узнать об этом было неоткуда.
       - name: "Линтер: несуществующие имена (блокирует)"
-        run: python -m ruff check --select F821,F811,F822,F823 src scripts
+        if: always()
+        run: |
+          set -o pipefail
+          python -m ruff check --select F821,F811,F822,F823 src scripts 2>&1 | tee ruff.log
+
+      - name: Отчёт линтера в сводку запуска
+        if: always()
+        run: |
+          {
+            echo "### Линтер: несуществующие имена"
+            echo ""
+            echo '```'
+            cat ruff.log 2>/dev/null || echo "отчёт не создан"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Сохранить отчёт линтера артефактом
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ruff-log
+          path: ruff.log
+          if-no-files-found: ignore
 
       - name: Линтер (информационно)
         continue-on-error: true

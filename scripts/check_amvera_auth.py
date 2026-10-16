@@ -30,8 +30,14 @@ import base64
 import getpass
 import ssl
 import sys
-import urllib.error
-import urllib.request
+
+# Два подмодуля из одной посылки, и импортируются ЯВНО под своими именами:
+# `import urllib.error` и `import urllib.request` вместе — повторное
+# определение имени `urllib` в одной области, что линтер справедливо считает
+# ошибкой (F811). А `from urllib import request` делает то же самое, поэтому
+# имена разные — по одному на подмодуль.
+from urllib import error as urllib_error
+from urllib import request as urllib_request
 
 DEFAULT_HOST = "git.mia0.amvera.ru"
 DEFAULT_USER = "vkmoto"
@@ -49,7 +55,7 @@ def build_url(host: str, user: str, project: str) -> str:
 
 def build_request(
     url: str, user: str, password: str, bearer: str | None = None
-) -> urllib.request.Request:
+) -> urllib_request.Request:
     """Собрать запрос с авторизацией.
 
     Два способа, потому что сервер Amvera требует именно второй: на логин
@@ -66,7 +72,7 @@ def build_request(
     else:
         token = base64.b64encode(f"{user}:{password}".encode()).decode()
         authorization = f"Basic {token}"
-    request = urllib.request.Request(
+    request = urllib_request.Request(
         url, headers={"Authorization": authorization, "User-Agent": USER_AGENT}
     )
     for name, value in request.headers.items():
@@ -90,9 +96,11 @@ def probe(
     request = build_request(url, user, password, bearer)
     context = ssl.create_default_context()
     try:
-        with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS, context=context) as reply:
+        with urllib_request.urlopen(
+            request, timeout=TIMEOUT_SECONDS, context=context
+        ) as reply:
             return reply.status, reply.headers.get("WWW-Authenticate", "")
-    except urllib.error.HTTPError as exc:
+    except urllib_error.HTTPError as exc:
         return exc.code, exc.headers.get("WWW-Authenticate", "") if exc.headers else ""
     except Exception as exc:  # noqa: BLE001 — нужен точный класс и текст
         print(f"Не удалось соединиться: {type(exc).__name__}: {exc}")
