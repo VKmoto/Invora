@@ -91,7 +91,38 @@ async def choose_asset(callback: CallbackQuery, state: FSMContext) -> None:
     await state.update_data(network=network, asset=symbol)
     await state.set_state(WalletForm.address)
     if callback.message is not None:
-        await ui.safe_edit(callback.message, ADDRESS_PROMPT, keyboards.cancel_only())
+        # Подсказка про формат адреса зависит от СЕТИ. Раньше здесь стояла одна
+        # общая константа с текстом про Tron, и человек, выбравший TON или BSC,
+        # читал инструкцию про форматы Tron — а потом присылал адрес, гадая,
+        # подойдёт ли он. Проверено на живом использовании: подсказка была
+        # про Tron при выбранной сети TON.
+        hints = {
+            "tron": (
+                "Для Tron подойдёт любой из двух форматов — <code>T…</code> "
+                "(base58) или <code>41…</code> (hex). Адрес будет сохранён "
+                "в канонической форме, чтобы платежи не терялись."
+            ),
+            "bsc": (
+                "Для BSC пришлите адрес вида <code>0x…</code> — 40 "
+                "hex-символов. Регистр не важен: адрес будет сохранён "
+                "в нижнем регистре, чтобы платежи не терялись."
+            ),
+            "ton": (
+                "Для TON подойдёт адрес в любой из двух форм — raw "
+                "(<code>0:…</code>) или friendly (<code>EQ…</code>, "
+                "<code>UQ…</code>). Адрес будет приведён к канонической форме, "
+                "чтобы платежи не терялись."
+            ),
+            "solana": (
+                "Для Solana пришлите адрес в base58 — 32–44 символа. "
+                "Адрес проверяется до сохранения, чтобы платежи не терялись."
+            ),
+        }
+        hint = hints.get(network, "")
+        prompt = "Пришлите адрес кошелька, на который принимать оплату."
+        if hint:
+            prompt = f"{prompt}\n\n{hint}"
+        await ui.safe_edit(callback.message, prompt, keyboards.cancel_only())
     await callback.answer()
 
 
