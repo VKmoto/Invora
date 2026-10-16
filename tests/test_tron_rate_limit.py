@@ -157,6 +157,55 @@ class TestLimitIsNotHiddenByAnotherProvider:
         assert text.startswith("все Tron RPC недоступны"), text
 
 
+class TestLimitOnTheAddressEndpointOnly:
+    """Лимит может прийти ТОЛЬКО от адресных методов — и обязан быть узнан.
+
+    ЗАЧЕМ ОТДЕЛЬНАЯ ПРОВЕРКА. Квота TronGrid считается по методам: обычный
+    запрос узла (`getblockbynum`) ещё отвечает, а `/v1/accounts/…` уже просит
+    подождать. В этом случае до правила «при лимите блоками не читаем» дело
+    не доходило: ответ на GET выглядел обычным сбоем, проход уходил читать
+    блоки, и лимит продлевался сам собой — то есть ровно то, ради чего
+    правило и написано.
+
+    Проверяются оба свойства сразу: причина названа лимитом И блоками не читаем.
+    """
+
+    @staticmethod
+    def _client(paths: list[str]) -> TronClient:
+        def handler(request: httpx.Request) -> httpx.Response:
+            paths.append(request.url.path)
+            if request.url.path.startswith("/v1/accounts/"):
+                return httpx.Response(429, json={"error": "limit"})
+            if request.url.path.endswith("getblockbynum"):
+                # Границы окна читаются: именно поэтому до адресного запроса
+                # дело доходит, а лимит приходит уже от него.
+                return httpx.Response(
+                    200,
+                    json={
+                        "block_header": {"raw_data": {"timestamp": 1_700_000_000_000}},
+                        "blockID": "ab" * 32,
+                    },
+                )
+            return httpx.Response(200, json=[])
+
+        return TronClient(
+            ["https://api.trongrid.io"], transport=httpx.MockTransport(handler)
+        )
+
+    async def test_pass_is_skipped_and_blocks_are_not_read(self) -> None:
+        paths: list[str] = []
+        client = self._client(paths)
+
+        result = await client.transfers_in_range(100, 110, {ADDRESS})
+
+        assert result.complete is False, "проход должен быть пропущен"
+        assert result.last_block == 99, "курсор не двигается через непрочитанное"
+        assert "лимит" in (result.error or ""), result.error
+        assert not any("gettransactioninfobyblocknum" in path for path in paths), paths
+        # Адресный запрос был — иначе проверять нечего.
+        assert any(path.startswith("/v1/accounts/") for path in paths), paths
+
+
 class TestBlockModeAvoidsTheLimitedEndpoint:
     """В блочном режиме адресные методы TronGrid не вызываются вовсе.
 

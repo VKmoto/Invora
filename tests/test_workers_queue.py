@@ -265,6 +265,41 @@ class TestDeliveryWorker:
             assert delivery.status is DeliveryStatus.FAILED
             assert "400" in (delivery.error or "")
 
+    async def test_retry_carries_the_same_delivery_key(
+        self, session_factory, secret_box
+    ) -> None:
+        """Повтор несёт ТОТ ЖЕ ключ доставки, а не новый.
+
+        Получатель отсекает повторы по заголовку `X-Invora-Delivery`. Ключ,
+        выдуманный заново на каждую попытку, делает это невозможным: три
+        попытки одной доставки выглядят тремя новыми событиями. Проверка идёт
+        через очередь, а не через диспетчер: именно воркер ходит в сеть
+        по одной попытке за проход.
+        """
+        await seed_merchant(session_factory, secret_box)
+        await make_invoice(session_factory)
+        delivery_id = await queue_event(session_factory)
+        keys: list[str] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            keys.append(request.headers["X-Invora-Delivery"])
+            return httpx.Response(503)
+
+        worker = make_worker(session_factory, secret_box, handler)
+        assert (await worker.run_once()).retried == 1
+        # Сдвигаем аренду, чтобы строка снова стала доступна: так же, как это
+        # делает сам воркер, планируя повтор.
+        async with session_factory() as session:
+            delivery = await session.get(WebhookDelivery, delivery_id)
+            delivery.next_attempt_at = utcnow() - timedelta(seconds=1)
+            await session.commit()
+
+        assert (await worker.run_once()).retried == 1
+
+        assert len(keys) == 2, keys
+        assert len(set(keys)) == 1, f"повтор пришёл как новое событие: {keys}"
+        assert keys[0] == f"dlv_{delivery_id}", keys[0]
+
     async def test_attempts_are_exhausted(self, session_factory, secret_box) -> None:
         await seed_merchant(session_factory, secret_box)
         await make_invoice(session_factory)

@@ -9,10 +9,11 @@ from __future__ import annotations
 
 import httpx
 import pytest
+from sqlalchemy import select
 
 from invora.core.security import IssuedApiKey
-from invora.db.models import Merchant, MerchantStatus
-from tests.conftest import USDT_CONTRACT, ApiHarness
+from invora.db.models import Merchant, MerchantStatus, Wallet, WalletMode
+from tests.conftest import PAYER_ADDRESS, USDT_CONTRACT, ApiHarness
 
 
 async def create(api: ApiHarness, **payload) -> httpx.Response:
@@ -98,6 +99,46 @@ class TestCreateInvoice:
         second = await api.client.post("/v1/invoices", json=body, headers=headers)
         assert first.status_code == 201
         assert first.json()["public_id"] == second.json()["public_id"]
+
+    async def test_idempotent_repeat_keeps_the_invoice_address(
+        self, api: ApiHarness
+    ) -> None:
+        """Повтор отдаёт адрес ИЗ СЧЁТА, а не из выбранного сейчас кошелька.
+
+        За время между запросами кошелёк могли отключить и завести новый —
+        тогда клиент получил бы адрес, которого в счёте нет, то есть заплатил
+        бы «мимо» счёта. Случай не выдуманный: повтор как раз и происходит
+        тогда, когда ответ не дошёл, а кошелёк в боте отключается одной кнопкой.
+        """
+        headers = {**api.auth, "Idempotency-Key": "order-77"}
+        body = {"network": "tron", "asset": "USDT", "amount": "10"}
+        first = await api.client.post("/v1/invoices", json=body, headers=headers)
+        assert first.status_code == 201
+        original_address = first.json()["address"]
+
+        async with api.session_factory() as session:
+            wallets = list((await session.execute(select(Wallet))).scalars().all())
+            assert len(wallets) == 1
+            wallets[0].is_active = False
+            session.add(
+                Wallet(
+                    merchant_id=api.merchant_id,
+                    network="tron",
+                    asset="USDT",
+                    address=PAYER_ADDRESS,
+                    address_norm=PAYER_ADDRESS,
+                    mode=WalletMode.AMOUNT,
+                )
+            )
+            await session.commit()
+
+        second = await api.client.post("/v1/invoices", json=body, headers=headers)
+
+        assert second.status_code == 201
+        assert second.json()["public_id"] == first.json()["public_id"]
+        assert second.json()["address"] == original_address, (
+            "повтор вернул адрес другого кошелька — платёж уйдёт мимо счёта"
+        )
 
     async def test_unknown_asset_rejected(self, api: ApiHarness) -> None:
         response = await create(api, network="doge", asset="DOGE")

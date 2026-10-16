@@ -123,11 +123,18 @@ class WebhookDeliveryWorker:
             return "failed"
 
         merchant, url, secret = target
+        # Ключ идемпотентности берётся из строки очереди, а не выдумывается
+        # заново: все попытки одной доставки обязаны нести ОДИН ключ, иначе
+        # получатель не отличит повтор от нового события. Номер строки для
+        # этого и годится: доставка живёт ровно одну строку, и номер у неё
+        # не меняется между попытками.
+        delivery_key = f"dlv_{delivery.id}" if delivery.id is not None else None
         result = await self._dispatcher.deliver(
             url=url,
             secret=secret,
             event_type=delivery.event_type,
             data=delivery.payload,
+            delivery_id=delivery_key,
         )
         delivery.url = url
         delivery.status_code = result.status_code

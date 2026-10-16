@@ -919,6 +919,7 @@ class TronClient:
         """GET к TronGrid v1: другой API и другой формат ответа, чем у узла."""
         last_error: Exception | None = None
         unsupported = 0
+        limited = False
         for offset in range(len(self._urls)):
             index = (self._preferred + offset) % len(self._urls)
             url = self._urls[index].rstrip("/") + path
@@ -934,6 +935,20 @@ class TronClient:
                         # узла без v1, а не сбоя.
                         last_error = TronV1Unsupported(f"{url} не поддерживает {path}")
                         unsupported += 1
+                        continue
+                    if response.status_code == 429:
+                        # ЛИМИТ — отдельный случай, а не «сбой»: вызывающий
+                        # решает по ТИПУ ошибки. При лимите проход пропускается,
+                        # а не читается блоками (запрос на каждый блок продлил бы
+                        # лимит), поэтому ошибка обязана донести причину.
+                        #
+                        # Квота TronGrid считается по методам: адресные
+                        # `/v1/accounts/…` могут упереться в лимит, пока обычные
+                        # методы узла ещё отвечают. Тогда сюда доходят именно
+                        # с лимитом — раньше он выглядел обычным сбоем, и проход
+                        # уходил читать блоки.
+                        limited = True
+                        last_error = ChainError(f"{url} просит подождать (лимит запросов)")
                         continue
                     response.raise_for_status()
                     body = response.json()
@@ -951,6 +966,15 @@ class TronClient:
             self._preferred = index
             return body
 
+        # Лимит проверяется ПЕРВЫМ: причину нельзя скрыть ответом соседнего узла.
+        # Если один узел просит подождать, а второй не умеет v1, правильный вывод
+        # не «адресное чтение недоступно», а «узел просит подождать» — иначе
+        # правило «при лимите блоками не читаем» не срабатывает вовсе.
+        if limited:
+            raise RateLimited(
+                "TronGrid просит подождать (лимит запросов). "
+                f"Последняя ошибка: {last_error}"
+            ) from last_error
         if unsupported and unsupported == len(self._urls):
             raise TronV1Unsupported(f"ни один узел не поддерживает v1: {last_error}")
         raise ChainError(f"TronGrid v1 недоступен: {last_error}") from last_error

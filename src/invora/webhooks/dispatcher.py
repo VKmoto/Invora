@@ -118,10 +118,22 @@ class WebhookDispatcher:
         return b"".join(chunks).decode("utf-8", errors="replace")
 
     async def deliver(
-        self, *, url: str, secret: str, event_type: str, data: dict
+        self,
+        *,
+        url: str,
+        secret: str,
+        event_type: str,
+        data: dict,
+        delivery_id: str | None = None,
     ) -> DeliveryResult:
         body = self.build_envelope(event_type, data)
-        delivery_id = uuid.uuid4().hex
+        # КЛЮЧ ИДЕМПОТЕНТНОСТИ ДОСТАВКИ. По умолчанию случайный — для разового
+        # вызова. Очередь передаёт свой, ПОСТОЯННЫЙ: получатель, который
+        # отсекает повторы по заголовку `X-Invora-Delivery`, обязан видеть один
+        # и тот же ключ во всех попытках ОДНОЙ доставки. Со случайным ключом
+        # каждая попытка выглядела новым событием, то есть обещание «повтор
+        # не придёт дважды как новое» не выполнялось.
+        delivery_key = delivery_id or uuid.uuid4().hex
 
         last_error: str | None = None
         last_status: int | None = None
@@ -143,7 +155,7 @@ class WebhookDispatcher:
                     ok=False,
                     attempts=attempt,
                     error=f"URL отклонён: {exc}",
-                    delivery_id=delivery_id,
+                    delivery_id=delivery_key,
                 )
 
             # Подпись считается на каждую попытку: timestamp внутри неё делает
@@ -153,7 +165,7 @@ class WebhookDispatcher:
                 "Content-Type": "application/json; charset=utf-8",
                 "X-Invora-Signature": signature_header,
                 "X-Invora-Event": event_type,
-                "X-Invora-Delivery": delivery_id,
+                "X-Invora-Delivery": delivery_key,
                 "User-Agent": "Invora-Webhooks/1.0",
             }
             try:
@@ -172,7 +184,7 @@ class WebhookDispatcher:
                                 attempts=attempt,
                                 status_code=resp.status_code,
                                 response_snippet=last_snippet,
-                                delivery_id=delivery_id,
+                                delivery_id=delivery_key,
                                 signature=signature_header,
                             )
                         if not self._is_retryable_status(resp.status_code):
@@ -182,7 +194,7 @@ class WebhookDispatcher:
                                 status_code=resp.status_code,
                                 error=f"получатель ответил {resp.status_code}, повтор не нужен",
                                 response_snippet=last_snippet,
-                                delivery_id=delivery_id,
+                                delivery_id=delivery_key,
                                 signature=signature_header,
                             )
                         last_error = f"получатель ответил {resp.status_code}"
@@ -195,7 +207,7 @@ class WebhookDispatcher:
             status_code=last_status,
             error=last_error or "исчерпаны попытки доставки",
             response_snippet=last_snippet,
-            delivery_id=delivery_id,
+            delivery_id=delivery_key,
             signature=signature_header,
             # Попытки кончились на 5xx или сетевой ошибке — получатель жив,
             # но не справляется. Такой случай имеет смысл повторить позже.

@@ -175,7 +175,26 @@ async def create_invoice_endpoint(
             detail={"code": "allocation_exhausted", "message": str(exc)},
         ) from exc
 
-    return InvoiceResponse.from_invoice(invoice, wallet.address)
+    # АДРЕС БЕРЁТСЯ ИЗ СЧЁТА, А НЕ ИЗ ВЫБРАННОГО СЕЙЧАС КОШЕЛЬКА. При повторе
+    # с тем же `Idempotency-Key` возвращается прежний счёт, и адрес обязан быть
+    # тем же, что был в нём: за время между запросами кошелёк могли отключить
+    # или заменить, и клиент получил бы адрес, которого в счёте нет. Это не
+    # теория: кошелёк отключается в боте одной кнопкой, а клиент повторит
+    # запрос как раз тогда, когда ответ не дошёл.
+    address = await _address_of_invoice(session, invoice) or wallet.address
+    return InvoiceResponse.from_invoice(invoice, address)
+
+
+async def _address_of_invoice(session, invoice: Invoice) -> str | None:  # noqa: ANN001
+    """Адрес кошелька, к которому привязан счёт.
+
+    None означает, что кошелька в базе уже нет (удалён вручную). Тогда
+    вызывающий сам решает, чем подстраховаться: отдавать счёт без адреса
+    нельзя — платить будет некуда.
+    """
+    return await session.scalar(
+        select(Wallet.address).where(Wallet.id == invoice.wallet_id)
+    )
 
 
 @router.get("/{public_id}", response_model=InvoiceResponse)
