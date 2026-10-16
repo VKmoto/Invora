@@ -575,6 +575,62 @@ class TestConfirmer:
             assert EVENT_PAYMENT_CONFIRMED in kinds
             assert EVENT_PAYMENT_REVERTED in kinds
 
+    async def test_reorg_at_the_threshold_is_caught_in_the_same_pass(
+        self, session_factory, secret_box, fake_tron
+    ) -> None:
+        """Откат блока, случившийся ДО подтверждения, тоже ловится — и сразу.
+
+        ЗАЧЕМ ОТДЕЛЬНАЯ ПРОВЕРКА. Подтверждения считаются арифметикой
+        от вершины цепи: `latest − блок + 1`. Значит перевод из блока, который
+        сеть уже выбросила, по высоте дойдёт до порога и будет подтверждён —
+        как будто ничего не случилось. Утешает только то, что в ТОМ ЖЕ проходе
+        конфирмер сверяет хеш блока подтверждённого перевода и откатывает его.
+
+        Здесь это свойство закреплено, потому что от него зависит цена ошибки:
+        если однажды проверка хешей начнёт смотреть только на «старые»
+        подтверждённые переводы, ложное «товар можно выдавать» вернётся,
+        а заметить его будет нечем.
+
+        Остаточный риск при этом остаётся и назван честно: в очереди вебхуков
+        оказываются ОБА события — `payment.confirmed` и `payment.reverted`
+        (`invoice_events` хранит переход paid → pending), поэтому мерчант,
+        выдающий товар автоматически по первому событию, успевает его выдать.
+        """
+        await seed(session_factory, secret_box=secret_box, webhook=True)
+        invoice_id, amount_raw, _ = await make_invoice(
+            session_factory, confirmations_required=19
+        )
+        # Матчер прочитал блок 50 и запомнил его хеш.
+        block = transfer(amount_raw, block_number=50, block_hash="hash-50")
+        await ChainMatcher(
+            session_factory=session_factory,
+            client=fake_tron(latest=50, blocks={49: [], 50: [block]}),
+            start_lag=1,
+            safe_lag=0,
+        ).scan_once()
+
+        # Пока перевод набирал подтверждения, блок 50 переписали: у цепи
+        # на этой высоте уже другой хеш.
+        client = fake_tron(latest=68, hashes={50: "hash-50-REORGED"})
+        result = await Confirmer(session_factory=session_factory, client=client).run_once()
+
+        assert result.invoices_paid == 1, "перевод дошёл до порога по высоте"
+        assert result.transactions_reorged == 1, "откат не пойман"
+
+        async with session_factory() as session:
+            invoice = await session.get(Invoice, invoice_id)
+            # Никакого «оплачено» не остаётся: откат случился в том же проходе.
+            assert invoice.status is InvoiceStatus.PENDING
+            assert invoice.paid_at is None
+            assert invoice.received_raw == 0
+
+            kinds = [
+                d.event_type
+                for d in (await session.execute(select(WebhookDelivery))).scalars()
+            ]
+            assert EVENT_PAYMENT_CONFIRMED in kinds
+            assert EVENT_PAYMENT_REVERTED in kinds
+
     async def test_repeated_run_does_not_double_revert(
         self, session_factory, secret_box, fake_tron
     ) -> None:
