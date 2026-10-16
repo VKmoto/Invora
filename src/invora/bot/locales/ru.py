@@ -566,7 +566,267 @@ MESSAGES: dict[str, str] = {
         "не работает, ваш бот не узнает о новых платежах — статусы всегда "
         "можно посмотреть через API."
     ),
-    "notify.error_unknown": "неизвестна",    "error.internal": (
+    "notify.error_unknown": "неизвестна",
+    # --- Админ-пульт: кнопки -------------------------------------------
+    "adm.merchants": "👥 Мерчанты",
+    "adm.invoices": "🧾 Платежи",
+    "adm.unmatched": "⚠️ Несопоставленные",
+    "adm.queue": "📤 Очередь",
+    "adm.vault": "💼 Наши адреса",
+    "adm.networks": "⛓ Сети",
+    "adm.refresh": "🔄 Обновить",
+    "adm.journal": "🕓 Журнал",
+    "adm.to_menu": "🏠 В меню",
+    "adm.to_console": "🏠 Пульт",
+    "adm.find_by_number": "🔍 По номеру",
+    "adm.bind_to_invoice": "🔗 Привязать к инвойсу",
+    "adm.to_list": "◀️ К списку",
+    "adm.to_merchant": "◀️ К мерчанту",
+    "adm.to_addresses": "◀️ К адресам",
+    "adm.cancel": "Отмена",
+    "adm.requeue": "🔁 Повторить #{number} ({event})",
+    "adm.package_choice": "{title} · {invoices} инвойсов · {price} {currency}",
+    "adm.suspend": "⏸ Приостановить",
+    "adm.resume": "▶️ Возобновить",
+    "adm.credit": "💳 Начислить пакет",
+    "adm.confirm_suspend": "⏸ Да, приостановить",
+    "adm.confirm_resume": "▶️ Да, возобновить",
+    "adm.check_chains": "🔄 Проверить цепи",
+    "adm.check_again": "🔄 Проверить снова",
+    "adm.remember_address": "➕ Запомнить адрес",
+    "adm.refresh_balances": "🔄 Обновить балансы",
+    "adm.credit_transfer": "💳 Зачислить {amount} ({hash}…)",
+    "adm.forget": "🗑 Убрать из памяти",
+    "adm.vault_row": "{network} · {title}",
+    "adm.unmatched_row": "#{number} · {amount} · {title}",
+    # --- Админ-пульт: сводка -------------------------------------------
+    "adm.menu.title": "🛠 <b>Пульт Invora</b>",
+    "adm.menu.merchants": (
+        "👥 Мерчантов: <b>{total}</b> "
+        "(активных {active}, приостановлено {suspended})"
+    ),
+    "adm.menu.wallets": "👛 Кошельков активно: <b>{count}</b>",
+    "adm.menu.invoices": (
+        "🧾 Инвойсов в работе: <b>{pending}</b>, оплачено всего: <b>{paid}</b>"
+    ),
+    "adm.menu.paid": "📈 Оплачено за сутки: <b>{day}</b>, за неделю: {week}",
+    "adm.menu.volume_title": "💰 <b>Оборот за сутки</b>",
+    "adm.menu.volume_line": "   • {amount} {asset} ({network}) — {invoices} {short}",
+    "adm.menu.volume_empty": "💰 Оборот за сутки: пусто",
+    "adm.menu.unmatched": "⚠️ Несопоставленных: <b>{count}</b>",
+    "adm.menu.unmatched_none": "⚠️ Несопоставленных: нет",
+    "adm.menu.deliveries": "📤 Доставок: в очереди {pending}, с ошибкой <b>{failed}</b>",
+    "adm.menu.cursors_title": "⛓ <b>Курсоры сетей</b>",
+    "adm.menu.cursor_line": "   • {network}: {cursor} ({moment})",
+    "adm.menu.no_networks": "⛓ Ни одна сеть ещё не читалась",
+    "adm.menu.actions_title": "🕓 <b>Последние действия</b>",
+    "adm.menu.action_line": "   • {action} {target}",
+    # --- Админ-пульт: сети ---------------------------------------------
+    "adm.networks.title": "⛓ <b>Сети</b>",
+    "adm.networks.none_enabled": "⛓ <b>Сети</b>\n\nНи одна сеть не включена.",
+    "adm.networks.no_cursor": (
+        "{mark} <b>{network}</b>: курсора нет, чтение не начиналось{tail}"
+    ),
+    "adm.networks.head_ok": ", вершина цепи {head}",
+    "adm.networks.head_failed": ", вершину получить НЕ УДАЛОСЬ",
+    "adm.networks.state": (
+        "{mark} <b>{network}</b>: курсор {cursor}{lag}\n   обновлён {moment}"
+    ),
+    "adm.networks.lag": ", отставание <b>{lag}</b>",
+    "adm.networks.lag_unknown": ", вершину получить не удалось",
+    "adm.networks.polling": "Опрашиваю сети…",
+    # --- Админ-пульт: мерчанты -----------------------------------------
+    "adm.merchants.empty": "👥 <b>Мерчанты</b>\n\nПока ни одного.",
+    "adm.merchants.title": (
+        "👥 <b>Мерчанты</b> — всего {total}, страница {page} из {pages}"
+    ),
+    "adm.merchants.item": (
+        "{mark} <b>{title}</b>\n"
+        "   <code>{telegram_id}</code> · {plan} · "
+        "кошельков {wallets}, инвойсов {invoices} (оплачено {paid})"
+    ),
+    "adm.merchant.unnamed": "без имени",
+    "adm.merchant.title": "👤 <b>{title}</b>",
+    "adm.merchant.telegram": "Telegram: <code>{telegram_id}</code>",
+    "adm.merchant.state": "Состояние: {status} · тариф: {plan}",
+    "adm.merchant.created": "Подключён: {moment}",
+    "adm.merchant.wallets": "👛 Кошельков: {count}",
+    "adm.merchant.wallet_line": "   {mark} {network}/{asset} <code>{address}</code>",
+    "adm.merchant.invoices": "🧾 Инвойсов: {total}, оплачено: {paid}",
+    "adm.merchant.unmatched": "⚠️ Несопоставленных: {count}",
+    "adm.merchant.balance": "💳 Баланс: <b>{amount} {currency}</b>",
+    "adm.merchant.ledger_title": "💳 <b>Движения баланса</b>",
+    "adm.merchant.ledger_line": "   • {kind} {sign}{amount} {currency} — {moment}",
+    "adm.merchant.actions_title": "🕓 <b>Действия по нему</b>",
+    "adm.merchant.action_line": "   • {action} — {moment}",
+    "adm.merchant.not_found": "Мерчант не найден",
+    # --- Админ-пульт: подтверждение опасного действия -------------------
+    "adm.confirm.suspend_question": "Приостановить?",
+    "adm.confirm.resume_question": "Возобновить?",
+    "adm.confirm.suspend_consequence": (
+        "Мерчант перестанет пользоваться ботом, а API вернёт отказ.\n"
+        "<b>Уже оплаченные инвойсы это не затрагивает</b>: деньги, которые "
+        "уже в пути, дойдут, и уведомления по ним уйдут."
+    ),
+    "adm.confirm.resume_consequence": "Доступ вернётся сразу, данные не менялись.",
+    "adm.confirm.body": (
+        "⚠️ <b>{question}</b>\n\n"
+        "Мерчант: <b>{title}</b> (<code>{telegram_id}</code>)\n\n"
+        "{consequence}\n\n"
+        "Действие попадёт в журнал пульта."
+    ),
+    "adm.status.done": "Готово",
+    # --- Админ-пульт: инвойсы ------------------------------------------
+    "adm.invoices.empty": "🧾 <b>Инвойсы</b>\n\nПока ни одного.",
+    "adm.invoices.title": "🧾 <b>Инвойсы</b> — всего {total}, страница {page} из {pages}",
+    "adm.invoices.item": (
+        "{mark} <code>{invoice}</code> — {amount} {asset} ({network})\n"
+        "   {owner} · получено {received} · {status} · {moment}"
+    ),
+    "adm.invoice.not_found": "Инвойс с таким номером не найден.",
+    "adm.invoice.find_prompt": (
+        "🔍 <b>Поиск инвойса</b>\n\n"
+        "Пришлите номер инвойса — тот, что видит мерчант."
+    ),
+    # --- Админ-пульт: несопоставленные ---------------------------------
+    "adm.unmatched.empty": (
+        "⚠️ <b>Несопоставленные</b>\n\nПусто: все входящие переводы разобраны."
+    ),
+    "adm.unmatched.title": (
+        "⚠️ <b>Несопоставленные</b> — всего {total}, страница {page} из {pages}"
+    ),
+    "adm.unmatched.intro": (
+        "<i>Деньги на адресах мерчантов. Привязка зачисляет их на инвойс.</i>"
+    ),
+    "adm.unmatched.item": (
+        "<b>#{number}</b> — {amount} {asset} ({network})\n   {owner} · {moment}"
+    ),
+    "adm.unmatched.comment": "\n   💬 <i>{comment}</i>",
+    "adm.unmatched.card_title": "⚠️ <b>Перевод #{number}</b>",
+    "adm.unmatched.merchant": "Мерчант: <b>{title}</b>",
+    "adm.unmatched.amount": "Сумма: <b>{amount} {asset}</b> ({network})",
+    "adm.unmatched.from": "От: <code>{address}</code>",
+    "adm.unmatched.tx": "tx: <code>{tx}</code>, блок {block}",
+    "adm.unmatched.when": "Когда: {moment}",
+    "adm.unmatched.payer_wrote": "💬 Плательщик написал: <i>{comment}</i>",
+    "adm.unmatched.bind_hint": (
+        "Пришлите номер инвойса этого же мерчанта, чтобы зачислить перевод."
+    ),
+    "adm.unmatched.await_invoice": "\n\n🔗 Жду номер инвойса этого же мерчанта.",
+    "adm.unmatched.bind_retry": "{error}\n\nПришлите другой номер или нажмите «Отмена».",
+    "adm.unmatched.bound": (
+        "✅ Перевод <b>#{number}</b> зачислен на инвойс <code>{invoice}</code> ({kind})."
+    ),
+    "adm.unmatched.not_found": "Перевод не найден",
+    # --- Админ-пульт: очередь вебхуков ---------------------------------
+    "adm.queue.title": "📤 <b>Очередь вебхуков</b>",
+    "adm.queue.pending": "В очереди: <b>{count}</b>",
+    "adm.queue.delivered": "Доставлено: {count}",
+    "adm.queue.failed": "С ошибкой: <b>{count}</b>",
+    "adm.queue.oldest": "Самая старая в очереди: {moment}",
+    "adm.queue.errors_title": "❌ <b>Последние ошибки</b>",
+    "adm.queue.status_code": "код {code}",
+    "adm.queue.no_reason": "причина не записана",
+    "adm.queue.error_line": "• <code>{event}</code> — {owner}\n   попыток {attempt}, {reason}",
+    "adm.queue.no_errors": "Ошибок нет.",
+    "adm.queue.requeued": "Поставлено в очередь заново",
+    # --- Админ-пульт: наши адреса --------------------------------------
+    "adm.vault.title": "💼 <b>Наши адреса</b>",
+    "adm.vault.business_title": "<b>Учтённый доход бизнеса</b>",
+    "adm.vault.business_line": "   • {amount} {currency}",
+    "adm.vault.empty": (
+        "Пока ни одного адреса. Добавьте адрес приёма своих платежей — "
+        "и баланс будет виден здесь, а не в блок-обозревателе."
+    ),
+    "adm.vault.row_title": "{mark} <b>{title}</b>",
+    "adm.vault.row_address": "   <code>{address}</code>",
+    "adm.vault.accepted_note": "   💰 {amount} {symbol}",
+    "adm.vault.native_note": (
+        "   ⛽ {amount} {symbol} <i>— монета сети, только на комиссию</i>"
+    ),
+    "adm.vault.row_empty": "   💰 пусто",
+    "adm.vault.footer": (
+        "<i>Принимаем USDT (в Solana — USDT и USDC): это и есть оплата. "
+        "Монета сети показана отдельно — она нужна только на комиссию "
+        "и в оплату не идёт.\n"
+        "Балансы читаются у сети при каждом открытии экрана. "
+        "Отправлять средства сервис не умеет: ключей от адресов у него нет.</i>"
+    ),
+    "adm.vault.card_title": "💼 <b>{title}</b>",
+    "adm.vault.card_network": "Сеть: {network}",
+    "adm.vault.card_address": "Адрес: <code>{address}</code>",
+    "adm.vault.card_balance_title": "<b>Сейчас на адресе</b>",
+    "adm.vault.card_balance_failed": "Баланс прочитать не удалось.",
+    "adm.vault.card_transfers_title": "<b>Переводы за последний час</b>",
+    "adm.vault.card_no_transfers": "Ничего не приходило.",
+    "adm.vault.card_transfer_line": (
+        "   {index}. {amount} {symbol} · блок {block}\n"
+        "      от <code>{address}</code>"
+    ),
+    "adm.vault.ask_address": (
+        "➕ <b>Запоминаю адрес в сети {network}</b>\n\n"
+        "Пришлите адрес. Он будет проверен тем же кодом, что и кошелёк "
+        "мерчанта: адрес, которого не понимает воркер, в памяти бесполезен."
+    ),
+    "adm.vault.ask_label": (
+        "🏷 <b>Как подписать адрес?</b>\n\n"
+        "Сеть: {network}\n"
+        "Адрес: <code>{address}</code>\n\n"
+        "Подпись нужна, чтобы через месяц не разбираться, что это за адрес. "
+        "Например: «Приём оплат за пакеты»."
+    ),
+    "adm.vault.ask_kind": (
+        "❓ <b>Чей это адрес?</b>\n\n"
+        "Сеть: {network}\n\n"
+        "От ответа зависит, можно ли зачислять пришедшее в доход бизнеса: "
+        "переводы на адрес мерчанта — не наш доход."
+    ),
+    "adm.vault.choose_network": "➕ <b>Запомнить адрес</b>\n\nВыберите сеть.",
+    "adm.vault.address_rejected": (
+        "⚠️ Адрес не принят: {error}\n\n"
+        "Пришлите другой адрес или нажмите «Отмена»."
+    ),
+    "adm.vault.address_not_found": "Адрес не найден",
+    "adm.vault.reading_chain": "Читаю цепь…",
+    "adm.vault.list_stale": "Список устарел, откройте адрес заново",
+    "adm.vault.transfer_gone": "Перевод не найден в списке, откройте адрес заново",
+    "adm.vault.not_ours": "Это не наш адрес: зачислять в доход нельзя",
+    "adm.vault.remembered": (
+        "✅ Адрес запомнен: <b>{title}</b>\n<code>{address}</code>\n\n{note}"
+    ),
+    "adm.vault.remembered_ours": (
+        "Он же стал адресом приёма оплаты за пакеты: в этой сети теперь "
+        "можно купить пакет криптой."
+    ),
+    "adm.vault.remembered_other": "Баланс появится на экране «Наши адреса».",
+    "adm.vault.credited": "Зачислено",
+    "adm.vault.credited_note": (
+        "💳 В доход бизнеса зачислено <b>{amount} {currency}</b>."
+    ),
+    "adm.vault.forgotten": "Убрано из памяти",
+    "adm.vault.forgotten_note": "🗑 Адрес <code>{address}</code> убран из памяти.",
+    # --- Админ-пульт: журнал -------------------------------------------
+    "adm.journal.empty": (
+        "🕓 <b>Журнал действий</b>\n\nПусто: в пульте ещё ничего не делали."
+    ),
+    "adm.journal.title": "🕓 <b>Журнал действий</b>",
+    "adm.journal.line": "• {moment} — {actor}: <b>{action}</b>",
+    # --- Админ-пульт: начисление пакета и служебное ---------------------
+    "adm.package.choose": (
+        "<b>💳 Начислить пакет</b>\n\n"
+        "Мерчант: <b>{title}</b>\n"
+        "Выберите пакет — сумма возьмётся из тарифа:"
+    ),
+    "adm.package.not_found": "Пакет не найден",
+    "adm.package.credited": "Начислено",
+    "adm.package.credited_note": (
+        "✅ Начислено: <b>{title}</b> — {price} USDT\nМерчант: <b>{merchant}</b>"
+    ),
+    "adm.package.movement": "пакет «{title}» ({invoices} инвойсов), вручную",
+    # Причина в журнале пульта: строка хранится в записи, поэтому берётся
+    # на языке того, кто действие выполнил, а не того, кто потом читает журнал.
+    "adm.audit.via_console": "через пульт",
+    "error.internal": (
         "⚠️ <b>Внутренняя ошибка</b>\n\n"
         "Действие не выполнено: сбой на нашей стороне, и он записан в журнал. "
         "Попробуйте ещё раз; если повторяется — напишите владельцу сервиса."

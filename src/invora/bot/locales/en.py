@@ -560,6 +560,270 @@ MESSAGES: dict[str, str] = {
         "are always available through the API."
     ),
     "notify.error_unknown": "unknown",
+    # --- Админ-пульт: кнопки -------------------------------------------
+    "adm.merchants": "👥 Merchants",
+    "adm.invoices": "🧾 Payments",
+    "adm.unmatched": "⚠️ Unmatched",
+    "adm.queue": "📤 Queue",
+    "adm.vault": "💼 Our addresses",
+    "adm.networks": "⛓ Networks",
+    "adm.refresh": "🔄 Refresh",
+    "adm.journal": "🕓 Journal",
+    "adm.to_menu": "🏠 Menu",
+    "adm.to_console": "🏠 Console",
+    "adm.find_by_number": "🔍 By number",
+    "adm.bind_to_invoice": "🔗 Bind to invoice",
+    "adm.to_list": "◀️ To the list",
+    "adm.to_merchant": "◀️ To the merchant",
+    "adm.to_addresses": "◀️ To the addresses",
+    "adm.cancel": "Cancel",
+    "adm.requeue": "🔁 Retry #{number} ({event})",
+    "adm.package_choice": "{title} · {invoices} invoices · {price} {currency}",
+    "adm.suspend": "⏸ Suspend",
+    "adm.resume": "▶️ Resume",
+    "adm.credit": "💳 Credit a package",
+    "adm.confirm_suspend": "⏸ Yes, suspend",
+    "adm.confirm_resume": "▶️ Yes, resume",
+    "adm.check_chains": "🔄 Check the chains",
+    "adm.check_again": "🔄 Check again",
+    "adm.remember_address": "➕ Remember an address",
+    "adm.refresh_balances": "🔄 Refresh balances",
+    "adm.credit_transfer": "💳 Credit {amount} ({hash}…)",
+    "adm.forget": "🗑 Forget",
+    "adm.vault_row": "{network} · {title}",
+    "adm.unmatched_row": "#{number} · {amount} · {title}",
+    # --- Админ-пульт: сводка -------------------------------------------
+    "adm.menu.title": "🛠 <b>Invora console</b>",
+    "adm.menu.merchants": (
+        "👥 Merchants: <b>{total}</b> "
+        "(active {active}, suspended {suspended})"
+    ),
+    "adm.menu.wallets": "👛 Wallets active: <b>{count}</b>",
+    "adm.menu.invoices": (
+        "🧾 Invoices in progress: <b>{pending}</b>, paid in total: <b>{paid}</b>"
+    ),
+    "adm.menu.paid": "📈 Paid in the last day: <b>{day}</b>, in the last week: {week}",
+    "adm.menu.volume_title": "💰 <b>Turnover in the last day</b>",
+    "adm.menu.volume_line": "   • {amount} {asset} ({network}) — {invoices} {short}",
+    "adm.menu.volume_empty": "💰 Turnover in the last day: empty",
+    "adm.menu.unmatched": "⚠️ Unmatched: <b>{count}</b>",
+    "adm.menu.unmatched_none": "⚠️ Unmatched: none",
+    "adm.menu.deliveries": "📤 Deliveries: {pending} queued, <b>{failed}</b> failed",
+    "adm.menu.cursors_title": "⛓ <b>Network cursors</b>",
+    "adm.menu.cursor_line": "   • {network}: {cursor} ({moment})",
+    "adm.menu.no_networks": "⛓ No network has been read yet",
+    "adm.menu.actions_title": "🕓 <b>Latest actions</b>",
+    "adm.menu.action_line": "   • {action} {target}",
+    # --- Админ-пульт: сети ---------------------------------------------
+    "adm.networks.title": "⛓ <b>Networks</b>",
+    "adm.networks.none_enabled": "⛓ <b>Networks</b>\n\nNo network is enabled.",
+    "adm.networks.no_cursor": (
+        "{mark} <b>{network}</b>: no cursor, reading has not started{tail}"
+    ),
+    "adm.networks.head_ok": ", chain head {head}",
+    "adm.networks.head_failed": ", the head could NOT be fetched",
+    "adm.networks.state": (
+        "{mark} <b>{network}</b>: cursor {cursor}{lag}\n   updated {moment}"
+    ),
+    "adm.networks.lag": ", lagging by <b>{lag}</b>",
+    "adm.networks.lag_unknown": ", the head could not be fetched",
+    "adm.networks.polling": "Polling the networks…",
+    # --- Админ-пульт: мерчанты -----------------------------------------
+    "adm.merchants.empty": "👥 <b>Merchants</b>\n\nNone yet.",
+    "adm.merchants.title": (
+        "👥 <b>Merchants</b> — {total} in total, page {page} of {pages}"
+    ),
+    "adm.merchants.item": (
+        "{mark} <b>{title}</b>\n"
+        "   <code>{telegram_id}</code> · {plan} · "
+        "{wallets} wallets, {invoices} invoices ({paid} paid)"
+    ),
+    "adm.merchant.unnamed": "unnamed",
+    "adm.merchant.title": "👤 <b>{title}</b>",
+    "adm.merchant.telegram": "Telegram: <code>{telegram_id}</code>",
+    "adm.merchant.state": "State: {status} · plan: {plan}",
+    "adm.merchant.created": "Joined: {moment}",
+    "adm.merchant.wallets": "👛 Wallets: {count}",
+    "adm.merchant.wallet_line": "   {mark} {network}/{asset} <code>{address}</code>",
+    "adm.merchant.invoices": "🧾 Invoices: {total}, paid: {paid}",
+    "adm.merchant.unmatched": "⚠️ Unmatched: {count}",
+    "adm.merchant.balance": "💳 Balance: <b>{amount} {currency}</b>",
+    "adm.merchant.ledger_title": "💳 <b>Balance movements</b>",
+    "adm.merchant.ledger_line": "   • {kind} {sign}{amount} {currency} — {moment}",
+    "adm.merchant.actions_title": "🕓 <b>Actions on this merchant</b>",
+    "adm.merchant.action_line": "   • {action} — {moment}",
+    "adm.merchant.not_found": "Merchant not found",
+    # --- Админ-пульт: подтверждение опасного действия -------------------
+    "adm.confirm.suspend_question": "Suspend?",
+    "adm.confirm.resume_question": "Resume?",
+    "adm.confirm.suspend_consequence": (
+        "The merchant loses access to the bot and the API starts refusing "
+        "requests.\n<b>Invoices that are already paid are not affected</b>: "
+        "money already on its way will arrive, and its notifications will go out."
+    ),
+    "adm.confirm.resume_consequence": (
+        "Access returns at once, the data has not changed."
+    ),
+    "adm.confirm.body": (
+        "⚠️ <b>{question}</b>\n\n"
+        "Merchant: <b>{title}</b> (<code>{telegram_id}</code>)\n\n"
+        "{consequence}\n\n"
+        "The action goes to the console journal."
+    ),
+    "adm.status.done": "Done",
+    # --- Админ-пульт: инвойсы ------------------------------------------
+    "adm.invoices.empty": "🧾 <b>Invoices</b>\n\nNone yet.",
+    "adm.invoices.title": "🧾 <b>Invoices</b> — {total} in total, page {page} of {pages}",
+    "adm.invoices.item": (
+        "{mark} <code>{invoice}</code> — {amount} {asset} ({network})\n"
+        "   {owner} · received {received} · {status} · {moment}"
+    ),
+    "adm.invoice.not_found": "No invoice with this number was found.",
+    "adm.invoice.find_prompt": (
+        "🔍 <b>Find an invoice</b>\n\n"
+        "Send the invoice number — the one the merchant sees."
+    ),
+    # --- Админ-пульт: несопоставленные ---------------------------------
+    "adm.unmatched.empty": (
+        "⚠️ <b>Unmatched</b>\n\nEmpty: every incoming transfer has been sorted out."
+    ),
+    "adm.unmatched.title": (
+        "⚠️ <b>Unmatched</b> — {total} in total, page {page} of {pages}"
+    ),
+    "adm.unmatched.intro": (
+        "<i>Money sitting on merchant addresses. Binding credits it to an invoice.</i>"
+    ),
+    "adm.unmatched.item": (
+        "<b>#{number}</b> — {amount} {asset} ({network})\n   {owner} · {moment}"
+    ),
+    "adm.unmatched.comment": "\n   💬 <i>{comment}</i>",
+    "adm.unmatched.card_title": "⚠️ <b>Transfer #{number}</b>",
+    "adm.unmatched.merchant": "Merchant: <b>{title}</b>",
+    "adm.unmatched.amount": "Amount: <b>{amount} {asset}</b> ({network})",
+    "adm.unmatched.from": "From: <code>{address}</code>",
+    "adm.unmatched.tx": "tx: <code>{tx}</code>, block {block}",
+    "adm.unmatched.when": "When: {moment}",
+    "adm.unmatched.payer_wrote": "💬 The payer wrote: <i>{comment}</i>",
+    "adm.unmatched.bind_hint": (
+        "Send the invoice number of this same merchant to credit the transfer."
+    ),
+    "adm.unmatched.await_invoice": (
+        "\n\n🔗 Waiting for the invoice number of this same merchant."
+    ),
+    "adm.unmatched.bind_retry": "{error}\n\nSend another number or press “Cancel”.",
+    "adm.unmatched.bound": (
+        "✅ Transfer <b>#{number}</b> credited to the invoice "
+        "<code>{invoice}</code> ({kind})."
+    ),
+    "adm.unmatched.not_found": "Transfer not found",
+    # --- Админ-пульт: очередь вебхуков ---------------------------------
+    "adm.queue.title": "📤 <b>Webhook queue</b>",
+    "adm.queue.pending": "Queued: <b>{count}</b>",
+    "adm.queue.delivered": "Delivered: {count}",
+    "adm.queue.failed": "Failed: <b>{count}</b>",
+    "adm.queue.oldest": "Oldest in the queue: {moment}",
+    "adm.queue.errors_title": "❌ <b>Latest errors</b>",
+    "adm.queue.status_code": "code {code}",
+    "adm.queue.no_reason": "no reason recorded",
+    "adm.queue.error_line": "• <code>{event}</code> — {owner}\n   {attempt} attempts, {reason}",
+    "adm.queue.no_errors": "No errors.",
+    "adm.queue.requeued": "Queued again",
+    # --- Админ-пульт: наши адреса --------------------------------------
+    "adm.vault.title": "💼 <b>Our addresses</b>",
+    "adm.vault.business_title": "<b>Recorded business income</b>",
+    "adm.vault.business_line": "   • {amount} {currency}",
+    "adm.vault.empty": (
+        "No addresses yet. Add the address you receive your own payments at — "
+        "and its balance will be visible here instead of in a block explorer."
+    ),
+    "adm.vault.row_title": "{mark} <b>{title}</b>",
+    "adm.vault.row_address": "   <code>{address}</code>",
+    "adm.vault.accepted_note": "   💰 {amount} {symbol}",
+    "adm.vault.native_note": (
+        "   ⛽ {amount} {symbol} <i>— native coin, for fees only</i>"
+    ),
+    "adm.vault.row_empty": "   💰 empty",
+    "adm.vault.footer": (
+        "<i>We accept USDT (on Solana — USDT and USDC): that is what counts as "
+        "payment. The native coin is shown separately — it is needed for fees "
+        "only and is never part of a payment.\n"
+        "Balances are read from the network every time the screen is opened. "
+        "The service cannot send funds: it holds no keys to the addresses.</i>"
+    ),
+    "adm.vault.card_title": "💼 <b>{title}</b>",
+    "adm.vault.card_network": "Network: {network}",
+    "adm.vault.card_address": "Address: <code>{address}</code>",
+    "adm.vault.card_balance_title": "<b>On the address now</b>",
+    "adm.vault.card_balance_failed": "The balance could not be read.",
+    "adm.vault.card_transfers_title": "<b>Transfers in the last hour</b>",
+    "adm.vault.card_no_transfers": "Nothing has arrived.",
+    "adm.vault.card_transfer_line": (
+        "   {index}. {amount} {symbol} · block {block}\n"
+        "      from <code>{address}</code>"
+    ),
+    "adm.vault.ask_address": (
+        "➕ <b>Remembering an address in the {network} network</b>\n\n"
+        "Send the address. It is checked by the same code as a merchant "
+        "wallet: an address the worker cannot parse is useless to keep in memory."
+    ),
+    "adm.vault.ask_label": (
+        "🏷 <b>How should the address be labelled?</b>\n\n"
+        "Network: {network}\n"
+        "Address: <code>{address}</code>\n\n"
+        "The label is there so that in a month you do not have to work out "
+        "what this address was. For example: “Receiving payments for packages”."
+    ),
+    "adm.vault.ask_kind": (
+        "❓ <b>Whose address is this?</b>\n\n"
+        "Network: {network}\n\n"
+        "The answer decides whether incoming money may be recorded as business "
+        "income: transfers to a merchant address are not our income."
+    ),
+    "adm.vault.choose_network": "➕ <b>Remember an address</b>\n\nChoose a network.",
+    "adm.vault.address_rejected": (
+        "⚠️ The address was not accepted: {error}\n\n"
+        "Send another address or press “Cancel”."
+    ),
+    "adm.vault.address_not_found": "Address not found",
+    "adm.vault.reading_chain": "Reading the chain…",
+    "adm.vault.list_stale": "The list is stale, open the address again",
+    "adm.vault.transfer_gone": "The transfer is not in the list, open the address again",
+    "adm.vault.not_ours": "This is not our address: it cannot be credited to income",
+    "adm.vault.remembered": (
+        "✅ Address remembered: <b>{title}</b>\n<code>{address}</code>\n\n{note}"
+    ),
+    "adm.vault.remembered_ours": (
+        "It also became the address for package payments: in this network a "
+        "package can now be bought with crypto."
+    ),
+    "adm.vault.remembered_other": (
+        "The balance will appear on the “Our addresses” screen."
+    ),
+    "adm.vault.credited": "Credited",
+    "adm.vault.credited_note": (
+        "💳 Credited to business income: <b>{amount} {currency}</b>."
+    ),
+    "adm.vault.forgotten": "Forgotten",
+    "adm.vault.forgotten_note": "🗑 Address <code>{address}</code> removed from memory.",
+    # --- Админ-пульт: журнал -------------------------------------------
+    "adm.journal.empty": (
+        "🕓 <b>Action journal</b>\n\nEmpty: nothing has been done in the console yet."
+    ),
+    "adm.journal.title": "🕓 <b>Action journal</b>",
+    "adm.journal.line": "• {moment} — {actor}: <b>{action}</b>",
+    # --- Админ-пульт: начисление пакета и служебное ---------------------
+    "adm.package.choose": (
+        "<b>💳 Credit a package</b>\n\n"
+        "Merchant: <b>{title}</b>\n"
+        "Choose a package — the amount comes from the price list:"
+    ),
+    "adm.package.not_found": "Package not found",
+    "adm.package.credited": "Credited",
+    "adm.package.credited_note": (
+        "✅ Credited: <b>{title}</b> — {price} USDT\nMerchant: <b>{merchant}</b>"
+    ),
+    "adm.package.movement": "package “{title}” ({invoices} invoices), manually",
+    "adm.audit.via_console": "via the console",
     "error.internal": (
         "⚠️ <b>Internal error</b>\n\n"
         "The action was not completed: the failure is on our side and it is "

@@ -203,17 +203,19 @@ class TestLookup:
         assert locales.package_title("нет", fallback="Пакет") == "Пакет"
 
 
-#: Обработчики, которые видит МЕРЧАНТ. Админ-пульт сюда не входит: он
-#: инструмент владельца сервиса, и его перевод идёт отдельным этапом.
-MERCHANT_HANDLERS = (
-    "menu.py",
-    "wallets.py",
-    "keys.py",
-    "webhook.py",
-    "payments.py",
-    "tariff.py",
-    "unmatched.py",
-    "stats.py",
+#: Экраны бота: обработчики мерчанта, админ-пульт и сборка экранов пульта.
+#: Проверяются именно ФАЙЛЫ ИНТЕРФЕЙСА — всё, что человек видит в чате.
+USER_FACING_FILES = (
+    "handlers/menu.py",
+    "handlers/wallets.py",
+    "handlers/keys.py",
+    "handlers/webhook.py",
+    "handlers/payments.py",
+    "handlers/tariff.py",
+    "handlers/unmatched.py",
+    "handlers/stats.py",
+    "handlers/admin.py",
+    "admin_texts.py",
 )
 
 
@@ -257,22 +259,23 @@ def russian_text_in_code(path: pathlib.Path) -> list[str]:
     return problems
 
 
-def test_merchant_handlers_have_no_russian_text() -> None:
-    """Русский текст в обработчике мерчанта — это непереведённая строка.
+def test_no_russian_text_in_the_interface() -> None:
+    """Русский текст в файле интерфейса — это непереведённая строка.
 
     Проверка появилась после того, как перевод делался по частям: экраны уже
     были двуязычными, а короткие ответы на нажатия («Недоступно», «Кошелёк
     не найден») оставались русскими, и заметить это можно было только
-    глазами — то есть никак.
+    глазами — то есть никак. Теперь она охватывает и админ-пульт: он тоже
+    интерфейс, просто для одного человека.
     """
     problems = [
         item
-        for name in MERCHANT_HANDLERS
-        for item in russian_text_in_code(BOT_ROOT / "handlers" / name)
+        for name in USER_FACING_FILES
+        for item in russian_text_in_code(BOT_ROOT / name)
     ]
 
     assert problems == [], (
-        "русский текст остался в обработчиках мерчанта: " + ", ".join(problems)
+        "русский текст остался в интерфейсе: " + ", ".join(problems)
     )
 
 

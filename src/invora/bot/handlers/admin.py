@@ -27,6 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from invora.bot import admin_keyboards as keyboards
 from invora.bot import admin_texts as texts
 from invora.bot import ui
+from invora.bot.locales import package_title, t
 from invora.bot.states import AdminForm
 from invora.core.config import Settings
 from invora.core.money import format_raw
@@ -96,7 +97,7 @@ async def show_menu(
     callback: CallbackQuery, session: AsyncSession, is_admin: bool
 ) -> None:
     if not is_admin or callback.message is None:
-        await callback.answer("Недоступно", show_alert=True)
+        await callback.answer(t("alert.unavailable"), show_alert=True)
         return
     await _render_menu(callback.message, session)
     await callback.answer()
@@ -107,7 +108,7 @@ async def show_networks(
     callback: CallbackQuery, session: AsyncSession, is_admin: bool, settings: Settings
 ) -> None:
     if not is_admin or callback.message is None:
-        await callback.answer("Недоступно", show_alert=True)
+        await callback.answer(t("alert.unavailable"), show_alert=True)
         return
     states = await service.network_states(session)
     enabled = _enabled_networks(settings)
@@ -129,9 +130,9 @@ async def check_chains(
     при каждом открытии экрана значило бы дёргать все сети ради любопытства.
     """
     if not is_admin or callback.message is None:
-        await callback.answer("Недоступно", show_alert=True)
+        await callback.answer(t("alert.unavailable"), show_alert=True)
         return
-    await callback.answer("Опрашиваю сети…")
+    await callback.answer(t("adm.networks.polling"))
     states = await service.network_states(session)
     # Транзакция закрывается до опроса сетей: см. пояснение в show_vault.
     await session.commit()
@@ -148,7 +149,7 @@ async def show_merchants(
     callback: CallbackQuery, session: AsyncSession, is_admin: bool
 ) -> None:
     if not is_admin or callback.message is None:
-        await callback.answer("Недоступно", show_alert=True)
+        await callback.answer(t("alert.unavailable"), show_alert=True)
         return
     page = _page_of(callback.data.rsplit(":", 1)[1])
     await _render_merchants(callback.message, session, page)
@@ -160,12 +161,12 @@ async def show_merchant(
     callback: CallbackQuery, session: AsyncSession, is_admin: bool
 ) -> None:
     if not is_admin or callback.message is None:
-        await callback.answer("Недоступно", show_alert=True)
+        await callback.answer(t("alert.unavailable"), show_alert=True)
         return
     merchant_id = _id_of(callback.data.rsplit(":", 1)[1])
     card = await service.merchant_card(session, merchant_id)
     if card is None:
-        await callback.answer("Мерчант не найден", show_alert=True)
+        await callback.answer(t("adm.merchant.not_found"), show_alert=True)
         return
     is_active = card.merchant.status is MerchantStatus.ACTIVE
     await ui.safe_edit(
@@ -182,17 +183,17 @@ async def ask_status_change(
 ) -> None:
     """Показать, ЧТО произойдёт, и попросить подтверждение."""
     if not is_admin or callback.message is None:
-        await callback.answer("Недоступно", show_alert=True)
+        await callback.answer(t("alert.unavailable"), show_alert=True)
         return
     parts = callback.data.split(":")
     if len(parts) != 3:
-        await callback.answer("Некорректное действие")
+        await callback.answer(t("alert.bad_action"))
         return
     _, action, raw_id = parts
     target = MerchantStatus.SUSPENDED if action == "suspend" else MerchantStatus.ACTIVE
     card = await service.merchant_card(session, _id_of(raw_id))
     if card is None:
-        await callback.answer("Мерчант не найден", show_alert=True)
+        await callback.answer(t("adm.merchant.not_found"), show_alert=True)
         return
     row = service.MerchantRow(
         id=card.merchant.id,
@@ -220,11 +221,11 @@ async def apply_status_change(
     merchant: Merchant,
 ) -> None:
     if not is_admin or callback.message is None:
-        await callback.answer("Недоступно", show_alert=True)
+        await callback.answer(t("alert.unavailable"), show_alert=True)
         return
     parts = callback.data.split(":")
     if len(parts) != 5:
-        await callback.answer("Некорректное действие")
+        await callback.answer(t("alert.bad_action"))
         return
     _, _, raw_status, raw_id, _page = parts
     merchant_id = _id_of(raw_id)
@@ -233,12 +234,12 @@ async def apply_status_change(
     )
     card = await service.merchant_card(session, merchant_id)
     if card is None:
-        await callback.answer("Мерчант не найден", show_alert=True)
+        await callback.answer(t("adm.merchant.not_found"), show_alert=True)
         return
 
     actor = _admin_id(callback)
     await service.set_merchant_status(
-        session, card.merchant, target, admin_id=actor, reason="через пульт"
+        session, card.merchant, target, admin_id=actor, reason=t("adm.audit.via_console")
     )
     logger.warning(
         "владелец %s перевёл мерчанта %s в состояние %s",
@@ -256,7 +257,7 @@ async def apply_status_change(
             page=0,
         ),
     )
-    await callback.answer("Готово")
+    await callback.answer(t("adm.status.done"))
 
 
 @router.callback_query(F.data == "admin:journal")
@@ -264,7 +265,7 @@ async def show_journal(
     callback: CallbackQuery, session: AsyncSession, is_admin: bool
 ) -> None:
     if not is_admin or callback.message is None:
-        await callback.answer("Недоступно", show_alert=True)
+        await callback.answer(t("alert.unavailable"), show_alert=True)
         return
     actions = await service.recent_actions(session, limit=texts.ACTIONS_ON_SCREEN)
     await ui.safe_edit(
@@ -278,7 +279,7 @@ async def show_invoices(
     callback: CallbackQuery, session: AsyncSession, is_admin: bool
 ) -> None:
     if not is_admin or callback.message is None:
-        await callback.answer("Недоступно", show_alert=True)
+        await callback.answer(t("alert.unavailable"), show_alert=True)
         return
     page = _page_of(callback.data.rsplit(":", 1)[1])
     await _render_invoices(callback.message, session, page)
@@ -291,12 +292,12 @@ async def ask_invoice_number(
 ) -> None:
     """Поиск инвойса по номеру: мерчант присылает номер из своего бота."""
     if not is_admin or callback.message is None:
-        await callback.answer("Недоступно", show_alert=True)
+        await callback.answer(t("alert.unavailable"), show_alert=True)
         return
     await state.set_state(AdminForm.search_invoice)
     await ui.safe_edit(
         callback.message,
-        "🔍 <b>Поиск инвойса</b>\n\nПришлите номер инвойса — тот, что видит мерчант.",
+        t("adm.invoice.find_prompt"),
         keyboards.back_to_admin(),
     )
     await callback.answer()
@@ -316,7 +317,7 @@ async def receive_invoice_number(
     if row is None:
         await ui.finish_scenario(
             message,
-            "Инвойс с таким номером не найден.",
+            t("adm.invoice.not_found"),
             reply_markup=keyboards.back_to_admin(),
         )
         return
@@ -331,7 +332,7 @@ async def show_unmatched(
     callback: CallbackQuery, session: AsyncSession, is_admin: bool
 ) -> None:
     if not is_admin or callback.message is None:
-        await callback.answer("Недоступно", show_alert=True)
+        await callback.answer(t("alert.unavailable"), show_alert=True)
         return
     page = _page_of(callback.data.rsplit(":", 1)[1])
     await _render_unmatched(callback.message, session, page)
@@ -343,12 +344,12 @@ async def show_unmatched_card(
     callback: CallbackQuery, session: AsyncSession, is_admin: bool
 ) -> None:
     if not is_admin or callback.message is None:
-        await callback.answer("Недоступно", show_alert=True)
+        await callback.answer(t("alert.unavailable"), show_alert=True)
         return
     transfer_id = _id_of(callback.data.rsplit(":", 1)[1])
     row = await _unmatched_row(session, transfer_id)
     if row is None:
-        await callback.answer("Перевод не найден", show_alert=True)
+        await callback.answer(t("adm.unmatched.not_found"), show_alert=True)
         return
     await ui.safe_edit(
         callback.message,
@@ -369,19 +370,19 @@ async def ask_bind(
     инвойсу относятся деньги, должен человек.
     """
     if not is_admin or callback.message is None:
-        await callback.answer("Недоступно", show_alert=True)
+        await callback.answer(t("alert.unavailable"), show_alert=True)
         return
     transfer_id = _id_of(callback.data.rsplit(":", 1)[1])
     row = await _unmatched_row(session, transfer_id)
     if row is None:
-        await callback.answer("Перевод не найден", show_alert=True)
+        await callback.answer(t("adm.unmatched.not_found"), show_alert=True)
         return
     await state.set_state(AdminForm.bind_invoice)
     await state.update_data(admin_transfer_id=transfer_id)
     await ui.safe_edit(
         callback.message,
         texts.unmatched_card_text(row, pending=True)
-        + "\n\n🔗 Жду номер инвойса этого же мерчанта.",
+        + t("adm.unmatched.await_invoice"),
         keyboards.bind_prompt(transfer_id=transfer_id),
     )
     await callback.answer()
@@ -404,7 +405,7 @@ async def receive_bind(
     if transfer_id is None:
         await state.clear()
         await ui.finish_scenario(
-            message, "Сессия устарела, откройте раздел заново.",
+            message, t("alert.session_expired"),
             reply_markup=keyboards.back_to_admin(),
         )
         return
@@ -421,7 +422,7 @@ async def receive_bind(
         # Состояние не сбрасываем: номер можно прислать другой.
         await ui.say(
             message,
-            f"{texts.esc(exc)}\n\nПришлите другой номер или нажмите «Отмена».",
+            t("adm.unmatched.bind_retry", error=texts.esc(exc)),
             reply_markup=keyboards.bind_prompt(transfer_id=int(transfer_id)),
         )
         return
@@ -429,8 +430,12 @@ async def receive_bind(
     await state.clear()
     await ui.finish_scenario(
         message,
-        f"✅ Перевод <b>#{transfer.id}</b> зачислен на инвойс "
-        f"<code>{texts.esc(invoice.public_id)}</code> ({texts.esc(kind)}).",
+        t(
+            "adm.unmatched.bound",
+            number=transfer.id,
+            invoice=texts.esc(invoice.public_id),
+            kind=texts.esc(kind),
+        ),
         reply_markup=keyboards.back_to_admin(),
     )
 
@@ -438,7 +443,7 @@ async def receive_bind(
 @router.callback_query(F.data == "admin:queue")
 async def show_queue(callback: CallbackQuery, session: AsyncSession, is_admin: bool) -> None:
     if not is_admin or callback.message is None:
-        await callback.answer("Недоступно", show_alert=True)
+        await callback.answer(t("alert.unavailable"), show_alert=True)
         return
     state = await service.queue_state(session)
     await ui.safe_edit(
@@ -458,14 +463,14 @@ async def requeue(
     не дублируем.
     """
     if not is_admin or callback.message is None:
-        await callback.answer("Недоступно", show_alert=True)
+        await callback.answer(t("alert.unavailable"), show_alert=True)
         return
     delivery_id = _id_of(callback.data.rsplit(":", 1)[1])
     try:
         await service.requeue_delivery_as_admin(
             session, delivery_id=delivery_id, admin_id=_admin_id(callback)
         )
-        note = "Поставлено в очередь заново"
+        note = t("adm.queue.requeued")
     except service.AdminError as exc:
         note = str(exc)
     await callback.answer(note[: ui.ALERT_LIMIT])
@@ -489,14 +494,14 @@ async def show_vault(
     показать, что на адресах СЕЙЧАС, а не что было при прошлом запуске.
     """
     if not is_admin or callback.message is None:
-        await callback.answer("Недоступно", show_alert=True)
+        await callback.answer(t("alert.unavailable"), show_alert=True)
         return
     # Сюда ведут и «Отмена», и «◀️ К адресам». Состояние надо сбросить:
     # без этого начатое добавление адреса осталось бы жить, и следующее
     # обычное сообщение (например, адрес из другого разговора) молча
     # сохранилось бы как подпись адреса, а само сообщение исчезло.
     await state.clear()
-    await callback.answer("Опрашиваю сети…")
+    await callback.answer(t("adm.networks.polling"))
     rows = await service_vault.list_addresses(session)
     business = await service_vault.business_balance(session)
     # Закрываем транзакцию ДО обращения к сети. Иначе соединение с базой
@@ -517,12 +522,12 @@ async def vault_choose_network(
     callback: CallbackQuery, state: FSMContext, is_admin: bool
 ) -> None:
     if not is_admin or callback.message is None:
-        await callback.answer("Недоступно", show_alert=True)
+        await callback.answer(t("alert.unavailable"), show_alert=True)
         return
     await state.set_state(AdminForm.vault_network)
     await ui.safe_edit(
         callback.message,
-        "➕ <b>Запомнить адрес</b>\n\nВыберите сеть.",
+        t("adm.vault.choose_network"),
         keyboards.vault_networks(),
     )
     await callback.answer()
@@ -533,7 +538,7 @@ async def vault_ask_address(
     callback: CallbackQuery, state: FSMContext, is_admin: bool
 ) -> None:
     if not is_admin or callback.message is None:
-        await callback.answer("Недоступно", show_alert=True)
+        await callback.answer(t("alert.unavailable"), show_alert=True)
         return
     network = callback.data.rsplit(":", 1)[1]
     await state.update_data(vault_network=network)
@@ -563,7 +568,7 @@ async def vault_receive_address(
     if not network:
         await state.clear()
         await ui.say(
-            message, "Сессия устарела, откройте раздел заново.",
+            message, t("alert.session_expired"),
             reply_markup=keyboards.back_to_admin(),
         )
         return
@@ -573,8 +578,7 @@ async def vault_receive_address(
         # Состояние не сбрасываем: адрес можно прислать другой.
         await ui.say(
             message,
-            f"⚠️ Адрес не принят: {texts.esc(str(exc)[:200])}\n\n"
-            "Пришлите другой адрес или нажмите «Отмена».",
+            t("adm.vault.address_rejected", error=texts.esc(str(exc)[:200])),
             reply_markup=keyboards.vault_kind_prompt(network=network),
         )
         return
@@ -599,7 +603,7 @@ async def vault_receive_label(
         # Приглашение «Запоминаю адрес…» тоже убираем: сценарий оборван,
         # и оно больше ни к чему не ведёт.
         await ui.finish_scenario(
-            message, "Сессия устарела, откройте раздел заново.",
+            message, t("alert.session_expired"),
             reply_markup=keyboards.back_to_admin(),
         )
         return
@@ -634,13 +638,15 @@ async def vault_receive_label(
     # Та же ошибка была в сценарии кошелька и нашлась на живом использовании.
     await ui.finish_scenario(
         message,
-        f"✅ Адрес запомнен: <b>{texts.esc(label or address[:20])}</b>\n"
-        f"<code>{texts.esc(entry.address_norm)}</code>\n\n"
-        + (
-            "Он же стал адресом приёма оплаты за пакеты: в этой сети теперь "
-            "можно купить пакет криптой."
-            if entry.kind == WatchedKind.OURS
-            else "Баланс появится на экране «Наши адреса»."
+        t(
+            "adm.vault.remembered",
+            title=texts.esc(label or address[:20]),
+            address=texts.esc(entry.address_norm),
+            note=(
+                t("adm.vault.remembered_ours")
+                if entry.kind == WatchedKind.OURS
+                else t("adm.vault.remembered_other")
+            ),
         ),
         reply_markup=keyboards.back_to_admin(),
     )
@@ -660,15 +666,15 @@ async def vault_card(
     в доход идёт по нажатию кнопки, и перечитывать цепь ради этого незачем.
     """
     if not is_admin or callback.message is None:
-        await callback.answer("Недоступно", show_alert=True)
+        await callback.answer(t("alert.unavailable"), show_alert=True)
         return
     address_id = _id_of(callback.data.rsplit(":", 1)[1])
     rows = await service_vault.list_addresses(session)
     row = next((item for item in rows if item.id == address_id), None)
     if row is None:
-        await callback.answer("Адрес не найден", show_alert=True)
+        await callback.answer(t("adm.vault.address_not_found"), show_alert=True)
         return
-    await callback.answer("Читаю цепь…")
+    await callback.answer(t("adm.vault.reading_chain"))
 
     # Транзакция закрывается до чтения цепи: см. пояснение в show_vault.
     await session.commit()
@@ -709,11 +715,11 @@ async def vault_credit(
 ) -> None:
     """Засчитать пришедший перевод в доход бизнеса."""
     if not is_admin or callback.message is None:
-        await callback.answer("Недоступно", show_alert=True)
+        await callback.answer(t("alert.unavailable"), show_alert=True)
         return
     parts = callback.data.split(":")
     if len(parts) != 5:
-        await callback.answer("Некорректное действие")
+        await callback.answer(t("alert.bad_action"))
         return
     _, _, raw_id, raw_prefix, raw_log = parts
     data = await state.get_data()
@@ -724,12 +730,12 @@ async def vault_credit(
     # состояние могло смениться, и кнопка из старого сообщения зачислила бы
     # ЧУЖОЙ перевод. Зачисление двигает деньги, поэтому промах недопустим.
     if stored_address is None or str(stored_address) != str(_id_of(raw_id)):
-        await callback.answer("Список устарел, откройте адрес заново")
+        await callback.answer(t("adm.vault.list_stale"))
         return
     try:
         wanted_log = int(raw_log)
     except ValueError:
-        await callback.answer("Некорректное действие")
+        await callback.answer(t("alert.bad_action"))
         return
     event_data = next(
         (
@@ -741,7 +747,7 @@ async def vault_credit(
         None,
     )
     if event_data is None:
-        await callback.answer("Перевод не найден в списке, откройте адрес заново")
+        await callback.answer(t("adm.vault.transfer_gone"))
         return
 
     # Зачислять в доход бизнеса можно только на НАШ адрес: пришедшее
@@ -749,7 +755,7 @@ async def vault_credit(
     # посчитать чужие деньги своими.
     address = await service_vault.address_by_id(session, _id_of(raw_id))
     if address is None or address.kind != WatchedKind.OURS.value:
-        await callback.answer("Это не наш адрес: зачислять в доход нельзя")
+        await callback.answer(t("adm.vault.not_ours"))
         return
 
     from invora.chains.base import TransferEvent
@@ -779,12 +785,14 @@ async def vault_credit(
     # или управляемая база закроет соединение, откатится всё, а на экране
     # останется подтверждение, которого нет в учёте.
     await session.commit()
-    await callback.answer("Зачислено")
+    await callback.answer(t("adm.vault.credited"))
     await ui.say(
         callback.message,
-        "💳 В доход бизнеса зачислено <b>"
-        f"{texts.esc(format_raw(entry.amount_minor, entry.decimals))} "
-        f"{texts.esc(entry.currency)}</b>.",
+        t(
+            "adm.vault.credited_note",
+            amount=texts.esc(format_raw(entry.amount_minor, entry.decimals)),
+            currency=texts.esc(entry.currency),
+        ),
         reply_markup=keyboards.back_to_admin(),
     )
 
@@ -794,7 +802,7 @@ async def vault_forget(
     callback: CallbackQuery, session: AsyncSession, is_admin: bool
 ) -> None:
     if not is_admin or callback.message is None:
-        await callback.answer("Недоступно", show_alert=True)
+        await callback.answer(t("alert.unavailable"), show_alert=True)
         return
     address_id = _id_of(callback.data.rsplit(":", 1)[1])
     try:
@@ -806,10 +814,13 @@ async def vault_forget(
         return
     # Фиксация до подтверждения: см. пояснение в vault_credit.
     await session.commit()
-    await callback.answer("Убрано из памяти")
+    await callback.answer(t("adm.vault.forgotten"))
     await ui.say(
         callback.message,
-        f"🗑 Адрес <code>{texts.esc(entry.address_norm[:28])}</code> убран из памяти.",
+        t(
+            "adm.vault.forgotten_note",
+            address=texts.esc(entry.address_norm[:28]),
+        ),
         reply_markup=keyboards.back_to_admin(),
     )
 
@@ -872,7 +883,7 @@ async def credit_package(
     расхождение между тем, что показано в боте, и тем, что начислено.
     """
     if not is_admin or callback.message is None or callback.data is None:
-        await callback.answer("Недоступно", show_alert=True)
+        await callback.answer(t("alert.unavailable"), show_alert=True)
         return
 
     from invora.core.tariffs import find_package, format_price
@@ -881,16 +892,14 @@ async def credit_package(
     merchant_id = _id_of(parts[2]) if len(parts) > 2 else 0
     merchant = await session.get(Merchant, merchant_id)
     if merchant is None:
-        await ui.alert(callback, "Мерчант не найден")
+        await ui.alert(callback, t("adm.merchant.not_found"))
         return
 
     if len(parts) == 3:
         # Первый шаг: какой пакет. Без него сумму пришлось бы угадывать.
         await ui.safe_edit(
             callback.message,
-            "<b>💳 Начислить пакет</b>\n\n"
-            f"Мерчант: <b>{texts.esc(merchant.title)}</b>\n"
-            "Выберите пакет — сумма возьмётся из тарифа:",
+            t("adm.package.choose", title=texts.esc(merchant.title)),
             keyboards.package_choice(merchant.id),
         )
         await callback.answer()
@@ -898,21 +907,30 @@ async def credit_package(
 
     package = find_package(parts[3])
     if package is None:
-        await ui.alert(callback, "Пакет не найден")
+        await ui.alert(callback, t("adm.package.not_found"))
         return
 
     await service.credit_package(
         session,
         merchant,
         amount_minor=package.price_minor,
-        description=f"пакет «{package.title}» ({package.invoices} инвойсов), вручную",
+        # Название пакета берётся из каталога, а не из тарифа: в английском
+        # пульте русское «Старт» в записи журнала выглядело бы недоделкой.
+        description=t(
+            "adm.package.movement",
+            title=package_title(package.id, package.title),
+            invoices=package.invoices,
+        ),
         admin_id=callback.from_user.id if callback.from_user else 0,
     )
     await ui.safe_edit(
         callback.message,
-        f"✅ Начислено: <b>{texts.esc(package.title)}</b> — "
-        f"{format_price(package.price_minor)} USDT\n"
-        f"Мерчант: <b>{texts.esc(merchant.title)}</b>",
+        t(
+            "adm.package.credited_note",
+            title=texts.esc(package_title(package.id, package.title)),
+            price=format_price(package.price_minor),
+            merchant=texts.esc(merchant.title),
+        ),
         # Возврат — в карточку мерчанта, а не «куда-нибудь»: начисление может
         # понадобиться повторить другим пакетом, и это ровно тот экран, с
         # которого пришло нажатие. Здесь стояло обращение к клавиатуре,
@@ -924,7 +942,7 @@ async def credit_package(
             page=0,
         ),
     )
-    await callback.answer("Начислено")
+    await callback.answer(t("adm.package.credited"))
 
 
 async def _render_merchants(message: Message, session: AsyncSession, page: int) -> None:

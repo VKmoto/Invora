@@ -7,13 +7,19 @@
 
 Правила те же, что и в мерчантском боте: экранирование приходит из `esc`,
 суммы — через `money`, секреты здесь не показываются никогда.
+
+САМ ТЕКСТ ЖИВЁТ В КАТАЛОГАХ (`bot/locales/ru.py`, `en.py`), как и у мерчанта,
+и по той же причине: пульт — тоже интерфейс, и язык у него тот же. Здесь
+остаётся то, что зависит от данных: порядок строк, значки состояния, выбор
+ветки и форматирование сумм; строка берётся по ключу через `locales.t`.
 """
 
 from __future__ import annotations
 
+from invora.bot.locales import t
+from invora.bot.texts import esc, short_hash
 from invora.core.money import format_raw
 from invora.core.tariffs import CURRENCY, DECIMALS
-from invora.bot.texts import esc, short_hash
 from invora.services.admin import (
     InvoiceRow,
     MerchantCard,
@@ -31,57 +37,82 @@ ACTIONS_ON_SCREEN = 8
 
 def admin_menu_text(summary: ServiceSummary) -> str:
     lines = [
-        "🛠 <b>Пульт Invora</b>",
+        t("adm.menu.title"),
         "",
-        f"👥 Мерчантов: <b>{summary.merchants_total}</b> "
-        f"(активных {summary.merchants_active}, "
-        f"приостановлено {summary.merchants_suspended})",
-        f"👛 Кошельков активно: <b>{summary.wallets_active}</b>",
-        f"🧾 Инвойсов в работе: <b>{summary.invoices_pending}</b>, "
-        f"оплачено всего: <b>{summary.invoices_paid}</b>",
-        f"📈 Оплачено за сутки: <b>{summary.paid_24h}</b>, за неделю: {summary.paid_7d}",
+        t(
+            "adm.menu.merchants",
+            total=summary.merchants_total,
+            active=summary.merchants_active,
+            suspended=summary.merchants_suspended,
+        ),
+        t("adm.menu.wallets", count=summary.wallets_active),
+        t(
+            "adm.menu.invoices",
+            pending=summary.invoices_pending,
+            paid=summary.invoices_paid,
+        ),
+        t("adm.menu.paid", day=summary.paid_24h, week=summary.paid_7d),
     ]
 
     if summary.volume_24h:
         lines.append("")
-        lines.append("💰 <b>Оборот за сутки</b>")
+        lines.append(t("adm.menu.volume_title"))
         for volume in summary.volume_24h[:6]:
             amount = format_raw(volume.amount_raw, volume.decimals)
             lines.append(
-                f"   • {esc(amount)} {esc(volume.asset)} "
-                f"({esc(volume.network)}) — {volume.invoices} инв."
+                t(
+                    "adm.menu.volume_line",
+                    amount=esc(amount),
+                    asset=esc(volume.asset),
+                    network=esc(volume.network),
+                    invoices=volume.invoices,
+                    short=t("common.invoice_short"),
+                )
             )
     else:
         lines.append("")
-        lines.append("💰 Оборот за сутки: пусто")
+        lines.append(t("adm.menu.volume_empty"))
 
     lines.append("")
     if summary.unmatched_open:
-        lines.append(f"⚠️ Несопоставленных: <b>{summary.unmatched_open}</b>")
+        lines.append(t("adm.menu.unmatched", count=summary.unmatched_open))
     else:
-        lines.append("⚠️ Несопоставленных: нет")
+        lines.append(t("adm.menu.unmatched_none"))
     lines.append(
-        f"📤 Доставок: в очереди {summary.deliveries_pending}, "
-        f"с ошибкой <b>{summary.deliveries_failed}</b>"
+        t(
+            "adm.menu.deliveries",
+            pending=summary.deliveries_pending,
+            failed=summary.deliveries_failed,
+        )
     )
 
     if summary.networks:
         lines.append("")
-        lines.append("⛓ <b>Курсоры сетей</b>")
+        lines.append(t("adm.menu.cursors_title"))
         for state in summary.networks:
             lines.append(
-                f"   • {esc(state.network)}: {state.cursor} "
-                f"({format_moment(state.updated_at)})"
+                t(
+                    "adm.menu.cursor_line",
+                    network=esc(state.network),
+                    cursor=state.cursor,
+                    moment=format_moment(state.updated_at),
+                )
             )
     else:
         lines.append("")
-        lines.append("⛓ Ни одна сеть ещё не читалась")
+        lines.append(t("adm.menu.no_networks"))
 
     if summary.last_actions:
         lines.append("")
-        lines.append("🕓 <b>Последние действия</b>")
+        lines.append(t("adm.menu.actions_title"))
         for action in summary.last_actions[:3]:
-            lines.append(f"   • {esc(action.action)} {esc(_target_of(action))}")
+            lines.append(
+                t(
+                    "adm.menu.action_line",
+                    action=esc(action.action),
+                    target=esc(_target_of(action)),
+                )
+            )
 
     return "\n".join(lines)
 
@@ -101,9 +132,9 @@ def networks_text(
     чем подставлять устаревшее значение и делать вид, что оно свежее.
     """
     if not states and not enabled:
-        return "⛓ <b>Сети</b>\n\nНи одна сеть не включена."
+        return t("adm.networks.none_enabled")
 
-    lines = ["⛓ <b>Сети</b>", ""]
+    lines = [t("adm.networks.title"), ""]
     for network in sorted(enabled | {state.network for state in states}):
         state = next((item for item in states if item.network == network), None)
         mark = "✅" if network in enabled else "⛔️"
@@ -113,31 +144,42 @@ def networks_text(
             head = heads.get(network)
             tail = ""
             if head is not None:
-                tail = f", вершина цепи {head}"
+                tail = t("adm.networks.head_ok", head=head)
             elif network in heads:
-                tail = ", вершину получить НЕ УДАЛОСЬ"
+                tail = t("adm.networks.head_failed")
             lines.append(
-                f"{mark} <b>{esc(network)}</b>: курсора нет, чтение не начиналось{tail}"
+                t(
+                    "adm.networks.no_cursor",
+                    mark=mark,
+                    network=esc(network),
+                    tail=tail,
+                )
             )
             continue
         head = heads.get(network)
         lag = ""
         if head is not None:
-            lag = f", отставание <b>{max(0, head - state.cursor)}</b>"
+            lag = t("adm.networks.lag", lag=max(0, head - state.cursor))
         elif network in heads:
-            lag = ", вершину получить не удалось"
+            lag = t("adm.networks.lag_unknown")
         lines.append(
-            f"{mark} <b>{esc(network)}</b>: курсор {state.cursor}{lag}\n"
-            f"   обновлён {format_moment(state.updated_at)}"
+            t(
+                "adm.networks.state",
+                mark=mark,
+                network=esc(network),
+                cursor=state.cursor,
+                lag=lag,
+                moment=format_moment(state.updated_at),
+            )
         )
     return "\n".join(lines)
 
 
 def merchants_text(rows: list[MerchantRow], *, page: int, total: int, pages: int) -> str:
     if not rows:
-        return "👥 <b>Мерчанты</b>\n\nПока ни одного."
+        return t("adm.merchants.empty")
     lines = [
-        f"👥 <b>Мерчанты</b> — всего {total}, страница {page + 1} из {max(1, pages)}",
+        t("adm.merchants.title", total=total, page=page + 1, pages=max(1, pages)),
         "",
     ]
     for row in rows:
@@ -148,9 +190,16 @@ def merchants_text(rows: list[MerchantRow], *, page: int, total: int, pages: int
         }.get(getattr(row.status, "value", str(row.status)), "?")
         title = row.title or f"id {row.telegram_id}"
         lines.append(
-            f"{status} <b>{esc(title)}</b>\n"
-            f"   <code>{row.telegram_id}</code> · {esc(row.plan)} · "
-            f"кошельков {row.wallets}, инвойсов {row.invoices} (оплачено {row.paid})"
+            t(
+                "adm.merchants.item",
+                mark=status,
+                title=esc(title),
+                telegram_id=row.telegram_id,
+                plan=esc(row.plan),
+                wallets=row.wallets,
+                invoices=row.invoices,
+                paid=row.paid,
+            )
         )
     return "\n".join(lines)
 
@@ -160,46 +209,68 @@ def merchant_card_text(card: MerchantCard) -> str:
     status = getattr(merchant.status, "value", str(merchant.status))
     plan = getattr(merchant.plan, "value", str(merchant.plan))
     lines = [
-        f"👤 <b>{esc(merchant.title or 'без имени')}</b>",
-        f"Telegram: <code>{merchant.telegram_id}</code>",
-        f"Состояние: {esc(status)} · тариф: {esc(plan)}",
-        f"Подключён: {format_moment(merchant.created_at)}",
+        t(
+            "adm.merchant.title",
+            title=esc(merchant.title or t("adm.merchant.unnamed")),
+        ),
+        t("adm.merchant.telegram", telegram_id=merchant.telegram_id),
+        t("adm.merchant.state", status=esc(status), plan=esc(plan)),
+        t("adm.merchant.created", moment=format_moment(merchant.created_at)),
         "",
-        f"👛 Кошельков: {len(card.wallets)}",
+        t("adm.merchant.wallets", count=len(card.wallets)),
     ]
     for wallet in card.wallets[:6]:
         mark = "✅" if wallet.is_active else "⏸"
         lines.append(
-            f"   {mark} {esc(wallet.network)}/{esc(wallet.asset)} "
-            f"<code>{esc(short_hash(wallet.address, 14))}</code>"
+            t(
+                "adm.merchant.wallet_line",
+                mark=mark,
+                network=esc(wallet.network),
+                asset=esc(wallet.asset),
+                address=esc(short_hash(wallet.address, 14)),
+            )
         )
     lines += [
         "",
-        f"🧾 Инвойсов: {card.invoices_total}, оплачено: {card.invoices_paid}",
-        f"⚠️ Несопоставленных: {card.unmatched_open}",
+        t("adm.merchant.invoices", total=card.invoices_total, paid=card.invoices_paid),
+        t("adm.merchant.unmatched", count=card.unmatched_open),
         # Баланс показывается в человеческих единицах и с монетой. Голое число
         # младших единиц оператор читает как «пять миллионов» и однажды
         # начислит не ту сумму — в миллион раз больше нужной.
-        "💳 Баланс: "
-        f"<b>{format_raw(card.balance_minor, DECIMALS)} {esc(CURRENCY)}</b>",
+        t(
+            "adm.merchant.balance",
+            amount=format_raw(card.balance_minor, DECIMALS),
+            currency=esc(CURRENCY),
+        ),
     ]
     if card.ledger:
         lines.append("")
-        lines.append("💳 <b>Движения баланса</b>")
+        lines.append(t("adm.merchant.ledger_title"))
         for entry in card.ledger[:3]:
             kind = getattr(entry.kind, "value", str(entry.kind))
             decimals = getattr(entry, "decimals", None) or DECIMALS
             sign = "+" if entry.amount_minor >= 0 else "−"
             lines.append(
-                f"   • {esc(kind)} {sign}"
-                f"{format_raw(abs(entry.amount_minor), decimals)} "
-                f"{esc(entry.currency)} — {format_moment(entry.created_at)}"
+                t(
+                    "adm.merchant.ledger_line",
+                    kind=esc(kind),
+                    sign=sign,
+                    amount=format_raw(abs(entry.amount_minor), decimals),
+                    currency=esc(entry.currency),
+                    moment=format_moment(entry.created_at),
+                )
             )
     if card.last_actions:
         lines.append("")
-        lines.append("🕓 <b>Действия по нему</b>")
+        lines.append(t("adm.merchant.actions_title"))
         for action in card.last_actions[:3]:
-            lines.append(f"   • {esc(action.action)} — {format_moment(action.created_at)}")
+            lines.append(
+                t(
+                    "adm.merchant.action_line",
+                    action=esc(action.action),
+                    moment=format_moment(action.created_at),
+                )
+            )
     return "\n".join(lines)
 
 
@@ -211,20 +282,17 @@ def confirm_status_text(row: MerchantRow, *, target: str) -> str:
     """
     title = row.title or f"id {row.telegram_id}"
     if target == "suspended":
-        consequence = (
-            "Мерчант перестанет пользоваться ботом, а API вернёт отказ.\n"
-            "<b>Уже оплаченные инвойсы это не затрагивает</b>: деньги, которые "
-            "уже в пути, дойдут, и уведомления по ним уйдут."
-        )
-        question = "Приостановить?"
+        consequence = t("adm.confirm.suspend_consequence")
+        question = t("adm.confirm.suspend_question")
     else:
-        consequence = "Доступ вернётся сразу, данные не менялись."
-        question = "Возобновить?"
-    return (
-        f"⚠️ <b>{question}</b>\n\n"
-        f"Мерчант: <b>{esc(title)}</b> (<code>{row.telegram_id}</code>)\n\n"
-        f"{consequence}\n\n"
-        "Действие попадёт в журнал пульта."
+        consequence = t("adm.confirm.resume_consequence")
+        question = t("adm.confirm.resume_question")
+    return t(
+        "adm.confirm.body",
+        question=question,
+        title=esc(title),
+        telegram_id=row.telegram_id,
+        consequence=consequence,
     )
 
 
@@ -232,9 +300,9 @@ def invoices_text(
     rows: list[InvoiceRow], *, page: int, total: int, pages: int
 ) -> str:
     if not rows:
-        return "🧾 <b>Инвойсы</b>\n\nПока ни одного."
+        return t("adm.invoices.empty")
     lines = [
-        f"🧾 <b>Инвойсы</b> — всего {total}, страница {page + 1} из {max(1, pages)}",
+        t("adm.invoices.title", total=total, page=page + 1, pages=max(1, pages)),
         "",
     ]
     for row in rows:
@@ -248,11 +316,18 @@ def invoices_text(
         }.get(row.status, "❔")
         owner = row.merchant_title or f"id {row.merchant_telegram_id}"
         lines.append(
-            f"{mark} <code>{esc(row.public_id)}</code> — "
-            f"{format_raw(row.amount_raw, row.decimals)} {esc(row.asset)} "
-            f"({esc(row.network)})\n"
-            f"   {esc(owner)} · получено {format_raw(row.received_raw, row.decimals)} · "
-            f"{esc(row.status)} · {format_moment(row.created_at)}"
+            t(
+                "adm.invoices.item",
+                mark=mark,
+                invoice=esc(row.public_id),
+                amount=format_raw(row.amount_raw, row.decimals),
+                asset=esc(row.asset),
+                network=esc(row.network),
+                owner=esc(owner),
+                received=format_raw(row.received_raw, row.decimals),
+                status=esc(row.status),
+                moment=format_moment(row.created_at),
+            )
         )
     return "\n".join(lines)
 
@@ -261,72 +336,95 @@ def unmatched_text(
     rows: list[UnmatchedRow], *, page: int, total: int, pages: int
 ) -> str:
     if not rows:
-        return "⚠️ <b>Несопоставленные</b>\n\nПусто: все входящие переводы разобраны."
+        return t("adm.unmatched.empty")
     lines = [
-        f"⚠️ <b>Несопоставленные</b> — всего {total}, "
-        f"страница {page + 1} из {max(1, pages)}",
+        t("adm.unmatched.title", total=total, page=page + 1, pages=max(1, pages)),
         "",
-        "<i>Деньги на адресах мерчантов. Привязка зачисляет их на инвойс.</i>",
+        t("adm.unmatched.intro"),
         "",
     ]
     for row in rows:
         owner = row.merchant_title or f"id {row.merchant_telegram_id}"
-        line = (
-            f"<b>#{row.id}</b> — {format_raw(row.amount_raw, row.decimals)} "
-            f"{esc(row.asset)} ({esc(row.network)})\n"
-            f"   {esc(owner)} · {format_moment(row.created_at)}"
+        line = t(
+            "adm.unmatched.item",
+            number=row.id,
+            amount=format_raw(row.amount_raw, row.decimals),
+            asset=esc(row.asset),
+            network=esc(row.network),
+            owner=esc(owner),
+            moment=format_moment(row.created_at),
         )
         if row.comment:
             # Подсказка плательщика — первое, на что здесь смотрят.
-            line += f"\n   💬 <i>{esc(row.comment)}</i>"
+            line += t("adm.unmatched.comment", comment=esc(row.comment))
         lines.append(line)
     return "\n".join(lines)
 
 
 def unmatched_card_text(row: UnmatchedRow, *, pending: bool) -> str:
     lines = [
-        f"⚠️ <b>Перевод #{row.id}</b>",
+        t("adm.unmatched.card_title", number=row.id),
         "",
-        f"Мерчант: <b>{esc(row.merchant_title or f'id {row.merchant_telegram_id}')}</b>",
-        f"Сумма: <b>{format_raw(row.amount_raw, row.decimals)} {esc(row.asset)}</b> "
-        f"({esc(row.network)})",
-        f"От: <code>{esc(row.from_address)}</code>",
-        f"tx: <code>{esc(short_hash(row.tx_hash, 20))}</code>, блок {row.block_number}",
-        f"Когда: {format_moment(row.created_at)}",
+        t(
+            "adm.unmatched.merchant",
+            title=esc(row.merchant_title or f"id {row.merchant_telegram_id}"),
+        ),
+        t(
+            "adm.unmatched.amount",
+            amount=format_raw(row.amount_raw, row.decimals),
+            asset=esc(row.asset),
+            network=esc(row.network),
+        ),
+        t("adm.unmatched.from", address=esc(row.from_address)),
+        t(
+            "adm.unmatched.tx",
+            tx=esc(short_hash(row.tx_hash, 20)),
+            block=row.block_number,
+        ),
+        t("adm.unmatched.when", moment=format_moment(row.created_at)),
     ]
     if row.comment:
-        lines += ["", f"💬 Плательщик написал: <i>{esc(row.comment)}</i>"]
+        lines += ["", t("adm.unmatched.payer_wrote", comment=esc(row.comment))]
     if pending:
         lines += [
             "",
-            "Пришлите номер инвойса этого же мерчанта, чтобы зачислить перевод.",
+            t("adm.unmatched.bind_hint"),
         ]
     return "\n".join(lines)
 
 
 def queue_text(state: QueueState) -> str:
     lines = [
-        "📤 <b>Очередь вебхуков</b>",
+        t("adm.queue.title"),
         "",
-        f"В очереди: <b>{state.pending}</b>",
-        f"Доставлено: {state.delivered}",
-        f"С ошибкой: <b>{state.failed}</b>",
+        t("adm.queue.pending", count=state.pending),
+        t("adm.queue.delivered", count=state.delivered),
+        t("adm.queue.failed", count=state.failed),
     ]
     if state.oldest_pending_at:
-        lines.append(f"Самая старая в очереди: {format_moment(state.oldest_pending_at)}")
+        lines.append(
+            t("adm.queue.oldest", moment=format_moment(state.oldest_pending_at))
+        )
     if state.failed_recent:
-        lines += ["", "❌ <b>Последние ошибки</b>"]
+        lines += ["", t("adm.queue.errors_title")]
         for item in state.failed_recent:
             owner = item.merchant_title or f"id {item.merchant_id}"
             reason = item.error or (
-                f"код {item.status_code}" if item.status_code else "причина не записана"
+                t("adm.queue.status_code", code=item.status_code)
+                if item.status_code
+                else t("adm.queue.no_reason")
             )
             lines.append(
-                f"• <code>{esc(item.event_type)}</code> — {esc(owner)}\n"
-                f"   попыток {item.attempt}, {esc(reason[:120])}"
+                t(
+                    "adm.queue.error_line",
+                    event=esc(item.event_type),
+                    owner=esc(owner),
+                    attempt=item.attempt,
+                    reason=esc(reason[:120]),
+                )
             )
     elif state.failed == 0:
-        lines += ["", "Ошибок нет."]
+        lines += ["", t("adm.queue.no_errors")]
     return "\n".join(lines)
 
 
@@ -348,51 +446,56 @@ def balance_lines(balances: list) -> list[str]:  # noqa: ANN001
     lines: list[str] = []
     for item in accepted:
         lines.append(
-            f"   💰 {esc(format_raw(item.amount_raw, item.decimals))} "
-            f"{esc(item.symbol)}"
+            t(
+                "adm.vault.accepted_note",
+                amount=esc(format_raw(item.amount_raw, item.decimals)),
+                symbol=esc(item.symbol),
+            )
         )
     for item in native:
         lines.append(
-            f"   ⛽ {esc(format_raw(item.amount_raw, item.decimals))} "
-            f"{esc(item.symbol)} <i>— монета сети, только на комиссию</i>"
+            t(
+                "adm.vault.native_note",
+                amount=esc(format_raw(item.amount_raw, item.decimals)),
+                symbol=esc(item.symbol),
+            )
         )
     return lines
 
 
 def vault_text(rows: list, business: list) -> str:  # noqa: ANN001
     """Экран «наши адреса»: что помним и сколько на этом лежит."""
-    lines = ["💼 <b>Наши адреса</b>", ""]
+    lines = [t("adm.vault.title"), ""]
     if business:
-        lines.append("<b>Учтённый доход бизнеса</b>")
+        lines.append(t("adm.vault.business_title"))
         for currency, decimals, amount in business:
             # Знаковость берётся из записи, а не угадывается: иначе 5000000
             # USDT в Tron и в BSC выглядели бы одинаково, а это разные суммы.
-            lines.append(f"   • {esc(format_raw(amount, decimals))} {esc(currency)}")
+            lines.append(
+                t(
+                    "adm.vault.business_line",
+                    amount=esc(format_raw(amount, decimals)),
+                    currency=esc(currency),
+                )
+            )
         lines.append("")
     if not rows:
-        lines.append(
-            "Пока ни одного адреса. Добавьте адрес приёма своих платежей — "
-            "и баланс будет виден здесь, а не в блок-обозревателе."
-        )
+        lines.append(t("adm.vault.empty"))
         return "\n".join(lines)
 
     for row in rows:
         mark = {"ours": "💼", "merchant": "👤", "other": "👁"}.get(row.kind, "•")
-        lines.append(f"{mark} <b>{esc(row.title)}</b>")
-        lines.append(f"   <code>{esc(row.address)}</code>")
+        lines.append(t("adm.vault.row_title", mark=mark, title=esc(row.title)))
+        lines.append(t("adm.vault.row_address", address=esc(row.address)))
         if row.balances:
             lines += balance_lines(row.balances)
         elif not row.error:
-            lines.append("   💰 пусто")
+            lines.append(t("adm.vault.row_empty"))
         if row.error:
             lines.append(f"   ⚠️ {esc(row.error[:160])}")
     lines += [
         "",
-        "<i>Принимаем USDT (в Solana — USDT и USDC): это и есть оплата. "
-        "Монета сети показана отдельно — она нужна только на комиссию "
-        "и в оплату не идёт.\n"
-        "Балансы читаются у сети при каждом открытии экрана. "
-        "Отправлять средства сервис не умеет: ключей от адресов у него нет.</i>",
+        t("adm.vault.footer"),
     ]
     return "\n".join(lines)
 
@@ -400,24 +503,24 @@ def vault_text(rows: list, business: list) -> str:  # noqa: ANN001
 def vault_card_text(row, events: list, error: str | None) -> str:  # noqa: ANN001
     """Адрес подробно: что на нём и что приходило за последний час."""
     lines = [
-        f"💼 <b>{esc(row.title)}</b>",
-        f"Сеть: {esc(row.network)}",
-        f"Адрес: <code>{esc(row.address)}</code>",
+        t("adm.vault.card_title", title=esc(row.title)),
+        t("adm.vault.card_network", network=esc(row.network)),
+        t("adm.vault.card_address", address=esc(row.address)),
         "",
     ]
     if row.balances:
-        lines.append("<b>Сейчас на адресе</b>")
+        lines.append(t("adm.vault.card_balance_title"))
         lines += balance_lines(row.balances)
     else:
-        lines.append("Баланс прочитать не удалось.")
+        lines.append(t("adm.vault.card_balance_failed"))
     if row.error:
         lines.append(f"⚠️ {esc(row.error[:200])}")
 
-    lines += ["", "<b>Переводы за последний час</b>"]
+    lines += ["", t("adm.vault.card_transfers_title")]
     if error:
         lines.append(f"⚠️ {esc(error[:200])}")
     elif not events:
-        lines.append("Ничего не приходило.")
+        lines.append(t("adm.vault.card_no_transfers"))
     else:
         for index, event in enumerate(events, start=1):
             # Сумма показывается в человеческих единицах, а не в младших:
@@ -426,9 +529,14 @@ def vault_card_text(row, events: list, error: str | None) -> str:  # noqa: ANN00
             # противоречить сам себе.
             symbol, decimals = vault_asset_of(event.contract, event.network)
             lines.append(
-                f"   {index}. {esc(format_raw(event.amount_raw, decimals))} "
-                f"{esc(symbol)} · блок {event.block_number}\n"
-                f"      от <code>{esc(short_hash(event.from_address or '?', 16))}</code>"
+                t(
+                    "adm.vault.card_transfer_line",
+                    index=index,
+                    amount=esc(format_raw(event.amount_raw, decimals)),
+                    symbol=esc(symbol),
+                    block=event.block_number,
+                    address=esc(short_hash(event.from_address or "?", 16)),
+                )
             )
     return "\n".join(lines)
 
@@ -441,41 +549,35 @@ def vault_asset_of(contract: str, network: str = "") -> tuple[str, int]:
 
 
 def vault_ask_address(network: str) -> str:
-    return (
-        f"➕ <b>Запоминаю адрес в сети {esc(network.upper())}</b>\n\n"
-        "Пришлите адрес. Он будет проверен тем же кодом, что и кошелёк "
-        "мерчанта: адрес, которого не понимает воркер, в памяти бесполезен."
-    )
+    return t("adm.vault.ask_address", network=esc(network.upper()))
 
 
 def vault_ask_label(network: str, address: str) -> str:
-    return (
-        "🏷 <b>Как подписать адрес?</b>\n\n"
-        f"Сеть: {esc(network.upper())}\n"
-        f"Адрес: <code>{esc(address)}</code>\n\n"
-        "Подпись нужна, чтобы через месяц не разбираться, что это за адрес. "
-        "Например: «Приём оплат за пакеты»."
+    return t(
+        "adm.vault.ask_label",
+        network=esc(network.upper()),
+        address=esc(address),
     )
 
 
 def vault_ask_kind(network: str) -> str:
-    return (
-        f"❓ <b>Чей это адрес?</b>\n\n"
-        f"Сеть: {esc(network.upper())}\n\n"
-        "От ответа зависит, можно ли зачислять пришедшее в доход бизнеса: "
-        "переводы на адрес мерчанта — не наш доход."
-    )
+    return t("adm.vault.ask_kind", network=esc(network.upper()))
 
 
 def journal_text(actions: list) -> str:  # noqa: ANN001 — строки журнала
     if not actions:
-        return "🕓 <b>Журнал действий</b>\n\nПусто: в пульте ещё ничего не делали."
-    lines = ["🕓 <b>Журнал действий</b>", ""]
+        return t("adm.journal.empty")
+    lines = [t("adm.journal.title"), ""]
     for action in actions[:ACTIONS_ON_SCREEN]:
         meta = action.meta or {}
         target = meta.get("target") or ""
         details = meta.get("details") or ""
-        line = f"• {format_moment(action.created_at)} — {esc(action.actor)}: <b>{esc(action.action)}</b>"
+        line = t(
+            "adm.journal.line",
+            moment=format_moment(action.created_at),
+            actor=esc(action.actor),
+            action=esc(action.action),
+        )
         if target:
             line += f" {esc(target)}"
         if details:

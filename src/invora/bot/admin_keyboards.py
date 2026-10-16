@@ -6,6 +6,9 @@
 
 `callback_data` держится коротким: Telegram ограничивает его 64 байтами,
 и «admin:merchant:status:12:suspended» уже впритык.
+
+Подписи кнопок берутся из каталога (`bot/locales`), как и в меню мерчанта:
+пульт тоже интерфейс, и язык у него тот же — язык владельца сервиса.
 """
 
 from __future__ import annotations
@@ -13,6 +16,7 @@ from __future__ import annotations
 from aiogram.types import InlineKeyboardMarkup
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
+from invora.bot.locales import package_title, t
 from invora.services.admin import MerchantRow
 
 #: Сколько кнопок-строк с мерчантами помещается на странице.
@@ -22,15 +26,15 @@ MERCHANTS_PER_PAGE = 8
 def admin_menu(*, has_merchants: bool = True) -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
     if has_merchants:
-        builder.button(text="👥 Мерчанты", callback_data="admin:merchants:0")
-    builder.button(text="🧾 Платежи", callback_data="admin:invoices:0")
-    builder.button(text="⚠️ Несопоставленные", callback_data="admin:unmatched:0")
-    builder.button(text="📤 Очередь", callback_data="admin:queue")
-    builder.button(text="💼 Наши адреса", callback_data="admin:vault")
-    builder.button(text="⛓ Сети", callback_data="admin:networks")
-    builder.button(text="🔄 Обновить", callback_data="admin:main")
-    builder.button(text="🕓 Журнал", callback_data="admin:journal")
-    builder.button(text="🏠 В меню", callback_data="menu:main")
+        builder.button(text=t("adm.merchants"), callback_data="admin:merchants:0")
+    builder.button(text=t("adm.invoices"), callback_data="admin:invoices:0")
+    builder.button(text=t("adm.unmatched"), callback_data="admin:unmatched:0")
+    builder.button(text=t("adm.queue"), callback_data="admin:queue")
+    builder.button(text=t("adm.vault"), callback_data="admin:vault")
+    builder.button(text=t("adm.networks"), callback_data="admin:networks")
+    builder.button(text=t("adm.refresh"), callback_data="admin:main")
+    builder.button(text=t("adm.journal"), callback_data="admin:journal")
+    builder.button(text=t("adm.to_menu"), callback_data="menu:main")
     builder.adjust(1)
     return builder.as_markup()
 
@@ -48,8 +52,8 @@ def invoices_list(rows: list, *, page: int, pages: int) -> InlineKeyboardMarkup:
         navigation.button(text="◀️", callback_data=f"admin:invoices:{page - 1}")
     if page + 1 < pages:
         navigation.button(text="▶️", callback_data=f"admin:invoices:{page + 1}")
-    navigation.button(text="🔍 По номеру", callback_data="admin:find_invoice")
-    navigation.button(text="🏠 Пульт", callback_data="admin:main")
+    navigation.button(text=t("adm.find_by_number"), callback_data="admin:find_invoice")
+    navigation.button(text=t("adm.to_console"), callback_data="admin:main")
     navigation.adjust(2, 1, 1)
     builder.attach(navigation)
     return builder.as_markup()
@@ -60,7 +64,12 @@ def unmatched_list(rows: list, *, page: int, pages: int) -> InlineKeyboardMarkup
     for row in rows:
         title = row.merchant_title or f"id {row.merchant_telegram_id}"
         builder.button(
-            text=f"#{row.id} · {row.amount_raw} · {title[:18]}",
+            text=t(
+                "adm.unmatched_row",
+                number=row.id,
+                amount=row.amount_raw,
+                title=title[:18],
+            ),
             callback_data=f"admin:unmatched_card:{row.id}",
         )
     builder.adjust(1)
@@ -70,7 +79,7 @@ def unmatched_list(rows: list, *, page: int, pages: int) -> InlineKeyboardMarkup
         navigation.button(text="◀️", callback_data=f"admin:unmatched:{page - 1}")
     if page + 1 < pages:
         navigation.button(text="▶️", callback_data=f"admin:unmatched:{page + 1}")
-    navigation.button(text="🏠 Пульт", callback_data="admin:main")
+    navigation.button(text=t("adm.to_console"), callback_data="admin:main")
     navigation.adjust(2, 1)
     builder.attach(navigation)
     return builder.as_markup()
@@ -78,15 +87,17 @@ def unmatched_list(rows: list, *, page: int, pages: int) -> InlineKeyboardMarkup
 
 def unmatched_card(*, transfer_id: int, page: int = 0) -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
-    builder.button(text="🔗 Привязать к инвойсу", callback_data=f"admin:bind:{transfer_id}")
-    builder.button(text="◀️ К списку", callback_data=f"admin:unmatched:{page}")
+    builder.button(
+        text=t("adm.bind_to_invoice"), callback_data=f"admin:bind:{transfer_id}"
+    )
+    builder.button(text=t("adm.to_list"), callback_data=f"admin:unmatched:{page}")
     builder.adjust(1)
     return builder.as_markup()
 
 
 def bind_prompt(*, transfer_id: int) -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
-    builder.button(text="Отмена", callback_data=f"admin:unmatched_card:{transfer_id}")
+    builder.button(text=t("adm.cancel"), callback_data=f"admin:unmatched_card:{transfer_id}")
     builder.adjust(1)
     return builder.as_markup()
 
@@ -95,13 +106,13 @@ def queue(state) -> InlineKeyboardMarkup:  # noqa: ANN001 — состояние
     builder = InlineKeyboardBuilder()
     for item in state.failed_recent:
         builder.button(
-            text=f"🔁 Повторить #{item.id} ({item.event_type[:16]})",
+            text=t("adm.requeue", number=item.id, event=item.event_type[:16]),
             callback_data=f"admin:requeue:{item.id}",
         )
     if state.failed_recent:
         builder.adjust(1)
-    builder.button(text="🔄 Обновить", callback_data="admin:queue")
-    builder.button(text="🏠 Пульт", callback_data="admin:main")
+    builder.button(text=t("adm.refresh"), callback_data="admin:queue")
+    builder.button(text=t("adm.to_console"), callback_data="admin:main")
     builder.adjust(1)
     return builder.as_markup()
 
@@ -114,18 +125,21 @@ def package_choice(merchant_id: int) -> InlineKeyboardMarkup:
     совпадать. Импорт внутри функции — чтобы не заводить связь клавиатур
     с тарифами на уровне модуля ради одной кнопки.
     """
-    from invora.core.tariffs import format_price, packages
+    from invora.core.tariffs import CURRENCY, format_price, packages
 
     builder = InlineKeyboardBuilder()
     for package in packages():
         builder.button(
-            text=(
-                f"{package.title} · {package.invoices} инвойсов · "
-                f"{format_price(package.price_minor)} USDT"
+            text=t(
+                "adm.package_choice",
+                title=package_title(package.id, package.title),
+                invoices=package.invoices,
+                price=format_price(package.price_minor),
+                currency=CURRENCY,
             ),
             callback_data=f"admin:credit:{merchant_id}:{package.id}",
         )
-    builder.button(text="◀️ К мерчанту", callback_data=f"admin:merchant:{merchant_id}")
+    builder.button(text=t("adm.to_merchant"), callback_data=f"admin:merchant:{merchant_id}")
     builder.adjust(1)
     return builder.as_markup()
 
@@ -144,7 +158,7 @@ def merchants_list(
         navigation.button(text="◀️", callback_data=f"admin:merchants:{page - 1}")
     if page + 1 < pages:
         navigation.button(text="▶️", callback_data=f"admin:merchants:{page + 1}")
-    navigation.button(text="🏠 Пульт", callback_data="admin:main")
+    navigation.button(text=t("adm.to_console"), callback_data="admin:main")
     navigation.adjust(2, 1)
     builder.attach(navigation)
     return builder.as_markup()
@@ -159,11 +173,15 @@ def merchant_card(*, merchant_id: int, is_active: bool, page: int) -> InlineKeyb
     """
     builder = InlineKeyboardBuilder()
     if is_active:
-        builder.button(text="⏸ Приостановить", callback_data=f"admin:suspend:{merchant_id}")
+        builder.button(
+            text=t("adm.suspend"), callback_data=f"admin:suspend:{merchant_id}"
+        )
     else:
-        builder.button(text="▶️ Возобновить", callback_data=f"admin:resume:{merchant_id}")
-    builder.button(text="💳 Начислить пакет", callback_data=f"admin:credit:{merchant_id}")
-    builder.button(text="◀️ К списку", callback_data=f"admin:merchants:{page}")
+        builder.button(
+            text=t("adm.resume"), callback_data=f"admin:resume:{merchant_id}"
+        )
+    builder.button(text=t("adm.credit"), callback_data=f"admin:credit:{merchant_id}")
+    builder.button(text=t("adm.to_list"), callback_data=f"admin:merchants:{page}")
     builder.adjust(1)
     return builder.as_markup()
 
@@ -175,11 +193,15 @@ def confirm_status(*, merchant_id: int, target: str, page: int) -> InlineKeyboar
     прокрутивший экран не читая, всё равно увидит, на что нажимает.
     """
     builder = InlineKeyboardBuilder()
-    label = "⏸ Да, приостановить" if target == "suspended" else "▶️ Да, возобновить"
+    label = (
+        t("adm.confirm_suspend")
+        if target == "suspended"
+        else t("adm.confirm_resume")
+    )
     builder.button(
         text=label, callback_data=f"admin:apply:{target}:{merchant_id}:{page}"
     )
-    builder.button(text="Отмена", callback_data=f"admin:merchant:{merchant_id}")
+    builder.button(text=t("adm.cancel"), callback_data=f"admin:merchant:{merchant_id}")
     builder.adjust(1)
     return builder.as_markup()
 
@@ -187,17 +209,17 @@ def confirm_status(*, merchant_id: int, target: str, page: int) -> InlineKeyboar
 def networks(heads_loaded: bool) -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
     builder.button(
-        text="🔄 Проверить цепи" if not heads_loaded else "🔄 Проверить снова",
+        text=t("adm.check_again") if heads_loaded else t("adm.check_chains"),
         callback_data="admin:check",
     )
-    builder.button(text="🏠 Пульт", callback_data="admin:main")
+    builder.button(text=t("adm.to_console"), callback_data="admin:main")
     builder.adjust(1)
     return builder.as_markup()
 
 
 def back_to_admin() -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
-    builder.button(text="🏠 Пульт", callback_data="admin:main")
+    builder.button(text=t("adm.to_console"), callback_data="admin:main")
     builder.adjust(1)
     return builder.as_markup()
 
@@ -207,15 +229,15 @@ def vault_list(rows: list) -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
     for row in rows:
         builder.button(
-            text=f"{row.network} · {row.title[:26]}",
+            text=t("adm.vault_row", network=row.network, title=row.title[:26]),
             callback_data=f"admin:vault_card:{row.id}",
         )
     builder.adjust(1)
 
     navigation = InlineKeyboardBuilder()
-    navigation.button(text="➕ Запомнить адрес", callback_data="admin:vault_add")
-    navigation.button(text="🔄 Обновить балансы", callback_data="admin:vault")
-    navigation.button(text="🏠 Пульт", callback_data="admin:main")
+    navigation.button(text=t("adm.remember_address"), callback_data="admin:vault_add")
+    navigation.button(text=t("adm.refresh_balances"), callback_data="admin:vault")
+    navigation.button(text=t("adm.to_console"), callback_data="admin:main")
     navigation.adjust(1)
     builder.attach(navigation)
     return builder.as_markup()
@@ -226,7 +248,7 @@ def vault_networks() -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
     for network in ("tron", "bsc", "ton", "solana"):
         builder.button(text=network.upper(), callback_data=f"admin:vault_net:{network}")
-    builder.button(text="Отмена", callback_data="admin:vault")
+    builder.button(text=t("adm.cancel"), callback_data="admin:vault")
     builder.adjust(2, 2, 1)
     return builder.as_markup()
 
@@ -244,7 +266,11 @@ def vault_card(*, address_id: int, events: list, is_ours: bool) -> InlineKeyboar
     builder = InlineKeyboardBuilder()
     for event in events:
         builder.button(
-            text=f"💳 Зачислить {event.amount_raw} ({event.tx_hash[:8]}…)",
+            text=t(
+                "adm.credit_transfer",
+                amount=event.amount_raw,
+                hash=event.tx_hash[:8],
+            ),
             callback_data=(
                 f"admin:vault_credit:{address_id}:{event.tx_hash[:12]}:{event.log_index}"
             ),
@@ -252,16 +278,16 @@ def vault_card(*, address_id: int, events: list, is_ours: bool) -> InlineKeyboar
     if events:
         builder.adjust(1)
     builder.button(
-        text="🗑 Убрать из памяти", callback_data=f"admin:vault_forget:{address_id}"
+        text=t("adm.forget"), callback_data=f"admin:vault_forget:{address_id}"
     )
-    builder.button(text="◀️ К адресам", callback_data="admin:vault")
+    builder.button(text=t("adm.to_addresses"), callback_data="admin:vault")
     builder.adjust(1)
     return builder.as_markup()
 
 
 def vault_kind_prompt(*, network: str) -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
-    builder.button(text="Отмена", callback_data="admin:vault")
+    builder.button(text=t("adm.cancel"), callback_data="admin:vault")
     builder.adjust(1)
     return builder.as_markup()
 
