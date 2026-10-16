@@ -1,0 +1,463 @@
+"""Русский каталог: все тексты и подписи кнопок бота.
+
+ЗДЕСЬ ТОЛЬКО ТЕКСТ, НИКАКОЙ ЛОГИКИ. Порядок, склонения и числа считает код
+(`texts.py`), а сюда приходят готовые значения. Так один и тот же текст легко
+проверить на обоих языках и невозможно «потерять» при правке логики.
+
+ЧТО В ШАБЛОНАХ. `{имя}` — подстановка, `{{` и `}}` — литеральные фигурные
+скобки (нужны в примерах кода: там JSON и f-строки). Ключи без подстановок
+возвращаются как есть, поэтому скобки в них можно писать свободно — но
+единообразие важнее: помечаем всегда.
+"""
+
+from __future__ import annotations
+
+MESSAGES: dict[str, str] = {
+    # --- Общее ---------------------------------------------------------
+    "common.merchant": "мерчант",
+    "common.invoice_short": "инв.",
+    "common.native_coin": "монета сети",
+    # --- Подписи кнопок ------------------------------------------------
+    "btn.stats": "📊 Статистика",
+    "btn.payments": "🧾 Платежи",
+    "btn.new_invoice": "➕ Создать счёт",
+    "btn.wallets": "👛 Кошельки",
+    "btn.keys": "🔑 API-ключи",
+    "btn.webhook": "🔔 Вебхук",
+    "btn.unmatched": "⚠️ Несопоставленные",
+    "btn.tariff": "💎 Тариф и баланс",
+    "btn.demo": "🧪 Тестовый платёж",
+    "btn.help": "❓ Помощь",
+    "btn.admin": "🛠 Пульт",
+    "btn.menu": "🏠 В меню",
+    "btn.back_to_menu": "◀️ В меню",
+    "btn.cancel": "Отмена",
+    "btn.code_sample": "📋 Пример кода",
+    "btn.check": "✅ Проверить",
+    "btn.i_paid": "✅ Я оплатил — проверить",
+    "btn.find_invoice": "🔍 Найти счёт",
+    "btn.refresh": "🔄 Обновить",
+    "btn.cancel_invoice": "🚫 Отменить счёт",
+    "btn.to_payments": "◀️ К платежам",
+    "btn.confirm_cancel": "🚫 Да, отменить",
+    "btn.keep": "Оставить",
+    "btn.add_wallet": "➕ Добавить кошелёк",
+    "btn.disable_wallet": "🗑 Отключить {network} · {asset}",
+    "btn.wallet_choice": "{network} · {asset}",
+    "btn.demo_network": "🧪 {network} · {asset}",
+    "btn.asset_choice": "{symbol} ({decimals} знаков)",
+    "btn.issue_key": "➕ Выпустить ключ",
+    "btn.revoke_key": "🗑 Отозвать {prefix}…",
+    "btn.hook_change_url": "✏️ Изменить URL",
+    "btn.hook_set_url": "✏️ Указать URL",
+    "btn.hook_rotate": "🔑 Сменить секрет",
+    "btn.hook_show": "👁 Показать секрет",
+    "btn.hook_clear": "🚫 Отключить",
+    "btn.hook_resend": "🔁 Повторить #{number}",
+    "btn.bind_transfer": "🔗 Привязать #{number}",
+    "btn.crypto": "💳 {title} · {invoices} — криптой",
+    "btn.stars": "⭐ {title} · {invoices} — {stars} звёзд",
+    # --- Названия пакетов ----------------------------------------------
+    "package.start.title": "Старт",
+    "package.growth.title": "Рост",
+    "package.scale.title": "Масштаб",
+    # --- Состояния счёта -----------------------------------------------
+    "status.pending": "ожидает оплаты",
+    "status.partial": "оплачен частично",
+    "status.confirming": "ожидает подтверждений",
+    "status.paid": "оплачен",
+    "status.expired": "истёк",
+    "status.cancelled": "отменён",
+    "hint.pending": "ждём оплату — отправьте клиенту точную сумму с «хвостом»",
+    "hint.partial": "пришла часть суммы: доплата зачтётся, если клиент дошлёт остаток",
+    "hint.confirming": "платёж найден в цепи, ждём подтверждений — товар пока не выдавайте",
+    "hint.paid": "оплачен — можно выдавать товар",
+    "hint.expired": "срок вышел: создайте новый счёт, этот уже не оплатится по хвосту",
+    "hint.cancelled": "счёт отменён мерчантом: платить по нему больше не нужно",
+    # --- Приветствие и главное меню ------------------------------------
+    "welcome.new": (
+        "👋 <b>Invora</b> — приём криптоплатежей в Telegram-боте.\n\n"
+        "Мы <b>не храним</b> ваши ключи и <b>не принимаем</b> средства: платежи "
+        "идут напрямую в ваш кошелёк.\n\n"
+        "С чего начать:\n"
+        "1. Добавьте кошелёк — куда принимать оплату\n"
+        "2. Выпустите API-ключ — им ваш бот создаёт инвойсы\n"
+        "3. Укажите URL вебхука — куда присылать уведомления\n"
+        "4. Проверьте платёж в тестовом режиме\n\n"
+        "Выберите раздел:"
+    ),
+    "welcome.back": "С возвращением, {title}!\n\nВыберите раздел:",
+    "main.title": "<b>Invora</b> — панель управления\n",
+    "main.invoices_total": "Инвойсов всего: <b>{count}</b>",
+    "main.paid": "Оплачено: <b>{count}</b>",
+    "main.pending": "Ожидают оплаты: <b>{count}</b>",
+    "main.wallets": "Кошельков: <b>{count}</b>",
+    "main.keys": "Активных ключей: <b>{count}</b>",
+    "main.webhook_on": "Вебхук: <b>настроен</b>",
+    "main.webhook_off": "Вебхук: <i>не настроен</i>",
+    "main.stars": "⭐ Звёзд получено: <b>{count}</b>",
+    "main.unmatched": "\n⚠️ Несопоставленных платежей: <b>{count}</b>",
+    "main.start_hint": "\nНачните с добавления кошелька.",
+    # --- Помощь --------------------------------------------------------
+    "help.title": "<b>Как это работает</b>\n",
+    "help.intro": (
+        "Invora — некастодиальный шлюз. Приватные ключи остаются у вас, "
+        "средства поступают напрямую на ваш адрес. Мы не можем ни заморозить, "
+        "ни вернуть платёж — и не берём процент с оборота.\n"
+    ),
+    "help.order_title": "<b>Порядок подключения</b>",
+    "help.step1": (
+        "1. <b>Кошелёк.</b> Вставьте адрес — для Tron подойдёт и base58 (T…), "
+        "и hex (41…)."
+    ),
+    "help.step2": "2. <b>API-ключ.</b> Показывается один раз. Храните как пароль.",
+    "help.step3": (
+        "3. <b>Вебхук.</b> Укажите HTTPS-адрес. Подпись приходит в заголовке "
+        "<code>X-Invora-Signature</code> вида <code>t=…,v1=…</code>: это "
+        "HMAC-SHA256 от <code>t + \".\" + тело_запроса</code>."
+    ),
+    "help.step4": (
+        "4. <b>Создание инвойса.</b> <code>POST /v1/invoices</code> с заголовком "
+        "<code>Authorization: Bearer &lt;ключ&gt;</code>."
+    ),
+    "help.amount_title": "\n<b>Важно про сумму</b>",
+    "help.amount_body": (
+        "В ответе приходит сумма с уникальным «хвостом» (например "
+        "<code>10.004271</code>). Плательщик должен отправить <b>ровно её</b> — "
+        "по хвосту платёж сопоставляется с инвойсом. Если сумму округлят, "
+        "платёж попадёт в раздел «Несопоставленные», и его можно привязать "
+        "вручную."
+    ),
+    "help.events_title": "\n<b>События вебхука</b>",
+    "help.event_confirmed": "<code>payment.confirmed</code> — можно выдавать товар",
+    "help.event_reverted": (
+        "<code>payment.reverted</code> — платёж исчез из цепи (реорг), товар надо отозвать"
+    ),
+    "help.event_expired": "<code>invoice.expired</code> — срок вышел",
+    "help.note": (
+        "\n<i>Адрес может быть записан в разных форматах — это главная причина "
+        "«потерянных» платежей. Поэтому адрес проверяется при добавлении.</i>"
+    ),
+    "help.docs": "\nДокументация API: <code>GET /docs</code> на вашем домене.",
+    # --- Кошельки ------------------------------------------------------
+    "wallets.empty": (
+        "👛 <b>Кошельки</b>\n\nПока ни одного. Добавьте адрес, на который "
+        "хотите принимать оплату."
+    ),
+    "wallets.title": "👛 <b>Кошельки</b>\n",
+    "wallets.item": "{index}. <b>{network} · {asset}</b>\n   <code>{address}</code>",
+    "wallets.original_form": "   <i>исходная форма: {address}</i>",
+    "wallets.attribution": "   атрибуция: {mode}",
+    "wallets.mode_amount": "уникальная сумма",
+    "wallets.mode_hd": "HD-адреса",
+    "wallets.footer": (
+        "\n<i>Отключить кошелёк с активными инвойсами нельзя — дождитесь их закрытия.</i>"
+    ),
+    "wallet.added_title": "✅ Кошелёк добавлен\n",
+    "wallet.field_network": "Сеть: <b>{network}</b>",
+    "wallet.field_asset": "Актив: <b>{asset}</b>",
+    "wallet.field_address": "Адрес: <code>{address}</code>",
+    "wallet.canonical_note": (
+        "\n<i>Адрес сохранён в канонической форме. Исходная запись: "
+        "<code>{address}</code></i>"
+    ),
+    "wallet.next_step": "\nТеперь выпустите API-ключ, чтобы бот мог создавать инвойсы.",
+    # --- API-ключи -----------------------------------------------------
+    "keys.empty": (
+        "🔑 <b>API-ключи</b>\n\nПока ни одного. Ключ нужен, чтобы ваш бот "
+        "создавал инвойсы через API."
+    ),
+    "keys.title": "🔑 <b>API-ключи</b>\n",
+    "keys.item": (
+        "{index}. <code>{prefix}…</code> — <b>{state}</b>\n"
+        "   создан: {created}, использован: {used}"
+    ),
+    "keys.state_revoked": "отозван",
+    "keys.state_active": "активен",
+    "keys.used_never": "не использовался",
+    "keys.label": "   метка: {label}",
+    "keys.footer": (
+        "\n<i>Полное значение ключа показывается только один раз — при выпуске. "
+        "В базе лежит только его хеш.</i>"
+    ),
+    "key.issued_title": "🔑 <b>API-ключ выпущен</b>\n\n",
+    "key.copy_now": (
+        "⚠️ <b>Скопируйте сейчас.</b> Это единственный раз, когда ключ виден: "
+        "в базе хранится только его хеш, восстановить невозможно.\n\n"
+        "Запрос к API:"
+    ),
+    "key.request": (
+        "<code>curl -X POST https://&lt;ваш-домен&gt;/v1/invoices \\\n"
+        "  -H \"Authorization: Bearer {key}\" \\\n"
+        "  -H \"Content-Type: application/json\" \\\n"
+        "  -d '{{\"amount\":\"10.50\"}}'</code>"
+    ),
+    # --- Вебхук --------------------------------------------------------
+    "webhook.title": "🔔 <b>Вебхук</b>\n",
+    "webhook.url": "URL: <code>{url}</code>",
+    "webhook.url_missing": "URL: <i>не задан — уведомления о платежах не доставляются</i>",
+    "webhook.secret": "\nСекрет для проверки подписи:\n<code>{secret}</code>",
+    "webhook.secret_set": "\nСекрет: <b>задан</b> (нажмите «Показать секрет», чтобы увидеть)",
+    "webhook.secret_missing": "\nСекрет: <i>не создан</i>",
+    "webhook.check": (
+        "\nПроверка подписи:\n"
+        "<code>HMAC-SHA256(secret, f\"{{t}}.{{body}}\")</code>,\n"
+        "заголовок <code>X-Invora-Signature: t=…,v1=…</code>"
+    ),
+    "webhook.failed": (
+        "\n⚠️ Не доставлено после всех попыток: <b>{failed}</b>\n"
+        "<i>Нажмите «Повторить», чтобы отправить событие заново.</i>"
+    ),
+    "webhook.delivered": "\n✅ Доставлено событий: <b>{delivered}</b>",
+    # --- Статистика ----------------------------------------------------
+    "stats.title": "📊 <b>Статистика</b>\n",
+    "stats.total": "Всего инвойсов: <b>{count}</b>",
+    "stats.by_status": "  · {label}: {count}",
+    "stats.paid_7d": "\nОплачено за 7 дней: <b>{count}</b>",
+    "stats.volumes_title": "\n<b>Получено по активам</b>",
+    "stats.volume_line": (
+        "  · {network} {asset}: <b>{amount}</b> ({invoices} {short})"
+    ),
+    "stats.no_payments": "\n<i>Подтверждённых платежей пока нет.</i>",
+    "stats.stars_title": "\n<b>Telegram Stars</b>",
+    "stats.stars_received": "  · получено: <b>{stars}</b> ⭐ ({payments} платежей)",
+    "stats.stars_refunded": "  · возвращено: {stars} ⭐",
+    "stats.wallets": "\nКошельков активно: {count}",
+    "stats.keys": "Ключей активно: {count}",
+    "stats.unmatched": "Несопоставленных: {count}",
+    # --- Несопоставленные ----------------------------------------------
+    "unmatched.empty": (
+        "✅ <b>Несопоставленные платежи</b>\n\nПусто. Все входящие переводы "
+        "сопоставлены с инвойсами."
+    ),
+    "unmatched.title": "⚠️ <b>Несопоставленные платежи</b>\n",
+    "unmatched.intro": (
+        "Эти переводы пришли на ваши адреса, но их сумма не совпала ни с одним "
+        "активным инвойсом — обычно потому, что плательщик округлил сумму. "
+        "Деньги уже у вас: привяжите платёж к инвойсу вручную или оставьте как есть.\n"
+    ),
+    "unmatched.item": (
+        "{header} — {amount} {asset}\n"
+        "   от <code>{from_address}</code>\n"
+        "   tx <code>{tx}</code>, блок {block}"
+    ),
+    "unmatched.native": (
+        "{header} — {amount} {asset} ⚠️\n"
+        "   <b>Это монета сети, а не токен.</b> Оплатой не считается, "
+        "инвойс не закрыт. Вернуть перевод нельзя: ключей от адреса "
+        "у сервиса нет.\n"
+        "   от <code>{from_address}</code>\n"
+        "   tx <code>{tx}</code>, блок {block}"
+    ),
+    "unmatched.comment": "   💬 <i>{comment}</i>",
+    "bound.title": "✅ Перевод привязан\n\n",
+    "bound.line": "Перевод <b>#{number}</b> → инвойс <code>{invoice}</code>\n",
+    "bound.received": "Получено: <b>{received}</b> из {amount} {asset}\n",
+    "bound.result": "Результат: {result}",
+    "bound.kind_paid": "инвойс закрыт",
+    "bound.kind_overpaid": "инвойс закрыт с переплатой",
+    "bound.kind_partial": "зачислена частичная оплата",
+    "bound.kind_none": "сумма не зачтена",
+    # --- Платежи -------------------------------------------------------
+    "payments.empty_recent": "💸 <b>Платежи</b>\n\nПодтверждённых платежей пока нет.",
+    "payments.recent_title": "💸 <b>Последние платежи</b>\n",
+    "payments.recent_item": (
+        "· {amount} {asset} — <code>{invoice}</code>\n  tx <code>{tx}</code>"
+    ),
+    "payments.empty": (
+        "💸 <b>Платежи</b>\n\nПлатежей пока нет.\n\n"
+        "<i>Как только клиент оплатит счёт, платёж появится здесь, "
+        "а ваш бот получит событие вебхука.</i>"
+    ),
+    "payments.title": "💸 <b>Платежи</b> — всего {total}, страница {page} из {pages}",
+    "payments.item": (
+        "{mark} <b>{amount} {asset}</b>{stamp}\n"
+        "  счёт <code>{invoice}</code>, tx <code>{tx}</code>"
+    ),
+    "payments.reorg_warning": (
+        "⚠️ <i>Перевод исчез из цепи (реорг). Товар по такому платежу "
+        "надо отозвать.</i>"
+    ),
+    "payments.invoice_line": "<code>{invoice}</code> — {amount} {asset} ({status})",
+    # --- Карточка счёта ------------------------------------------------
+    "card.title": "🧾 <b>Счёт {number}</b>",
+    "card.status": "Состояние: <b>{status}</b> — {hint}",
+    "card.amount": "К оплате: <b>{amount} {asset}</b> ({network})",
+    "card.received": "Получено: <b>{received}</b>",
+    "card.overpaid": ", переплата {amount}",
+    "card.address": "Адрес: <code>{address}</code>",
+    "card.time_left": "Осталось: <b>{minutes} мин</b>",
+    "card.expired": "Срок истёк — обновите состояние.",
+    "card.transfer_found": (
+        "Найден перевод: подтверждений <b>{confirmations}</b> из {required}"
+    ),
+    "card.confirmations": "Подтверждений: <b>{confirmations}</b> из {required}",
+    "card.paid_at": "Оплачен: {stamp}",
+    "card.transfers_title": "<b>Переводы</b>",
+    "card.transfer_line": (
+        "· {amount} {asset} — <code>{tx}</code>, подтверждений {confirmations}"
+    ),
+    "card.no_transfers": "<i>Переводов по этому счёту ещё не было.</i>",
+    "cancel.title": "🚫 <b>Отменить счёт {number}?</b>\n\n",
+    "cancel.amount": "К оплате: <b>{amount} {asset}</b> ({network})\n\n",
+    "cancel.consequences": (
+        "Что произойдёт: счёт перестанет ждать оплату, а занятая сумма "
+        "вернётся в оборот — новый счёт сможет получить такой же хвост.\n"
+        "Если клиент уже отправил перевод, отменять не нужно: платёж по "
+        "отменённому счёту не зачтётся и попадёт в «Несопоставленные»."
+    ),
+    # --- Счёт из меню --------------------------------------------------
+    "new_invoice.title": "➕ <b>Новый счёт</b>\n\n",
+    "new_invoice.fields": "Сеть: <b>{network}</b>, актив: <b>{asset}</b>\n",
+    "new_invoice.left": "Осталось ручных счетов: <b>{left}</b>\n\n",
+    "new_invoice.ask": "Пришлите сумму — например <code>1.5</code> или <code>0,5</code>.\n\n",
+    "new_invoice.note": (
+        "<i>Счёт настоящий: он попадёт в статистику и учтётся в бесплатном "
+        "лимите. Дальше откроется обычная карточка счёта — та же, что "
+        "у платежей ваших клиентов, с обновлением и отменой.</i>"
+    ),
+    "new_invoice.no_wallets": (
+        "➕ <b>Новый счёт</b>\n\n"
+        "Счёт выставляется на ваш кошелёк — адрес, куда принимать оплату. "
+        "Добавьте кошелёк и вернитесь сюда."
+    ),
+    "new_invoice.choose_network": "➕ <b>Новый счёт</b>\n\nВ какой сети выставить счёт?",
+    "manual.exhausted": (
+        "➕ <b>Новый счёт</b>\n\n"
+        "Ручных счетов из меню больше нет: израсходованы все <b>{limit}</b>.\n\n"
+        "Это ограничение инструмента, а не тарифа: счета из API не ограничены "
+        "и работают как обычно. Если ручные счёты нужны ещё — напишите "
+        "владельцу сервиса, предел поднимается настройкой."
+    ),
+    "manual.exhausted_short": "Ручные счета из меню израсходованы",
+    "stars.rejected": (
+        "⚠️ <b>Telegram отклонил счёт на звёзды</b>\n\n"
+        "Причина от Telegram: <code>{reason}</code>\n\n"
+        "Звёздный счёт выставляет сам Telegram, поэтому отказ — это про "
+        "настройку бота, а не про наш сервис. Что проверить: в @BotFather "
+        "у бота должны быть включены платежи (<b>Bot Settings → Payments</b>).\n\n"
+        "<i>Оплата криптой от этого не зависит — она работает всегда.</i>"
+    ),
+    # --- Тариф и пакеты ------------------------------------------------
+    "topup.ask_network": (
+        "💳 <b>Оплата пакета «{title}»</b>\n\n"
+        "{price} {currency} · {invoices} инвойсов\n\n"
+        "В какой сети выставить счёт? Платить нужно в той же сети: "
+        "перевод из другой по этому счёту не зачтётся."
+    ),
+    "tariff.title": "💎 <b>Тариф и баланс</b>",
+    "tariff.plan": "Тариф: <b>{plan}</b>",
+    "tariff.free": "Бесплатных инвойсов в этом месяце: <b>{left}</b> из {limit}",
+    "tariff.price_after": "Дальше каждый счёт стоит <b>{price} {currency}</b>",
+    "tariff.balance": "Баланс: <b>{balance} {currency}</b>",
+    "tariff.blocked": "⛔️ <b>Выставлять счета нельзя: {reason}</b>",
+    "tariff.refill": "Пополните баланс, чтобы продолжить.",
+    "tariff.grace": (
+        "⚠️ Бесплатные кончились, баланс исчерпан. Сервис продолжает "
+        "работать до <b>{until}</b>, потом счета перестанут создаваться."
+    ),
+    "tariff.beyond_free": "Сверх бесплатных выставлено счетов: <b>{count}</b>",
+    "tariff.movements_title": "<b>Движения баланса</b>",
+    "tariff.movement_line": "· {sign}{amount} {currency} — {description}",
+    "tariff.packages_title": "<b>Пакеты инвойсов</b>",
+    "tariff.package_line": (
+        "· <b>{title}</b> — {invoices} инвойсов за <b>{price} {currency}</b>{stars}"
+    ),
+    "tariff.per_invoice": "   это {price} {currency} за инвойс",
+    "tariff.footer": "<i>Купленный пакет начисляется на баланс сразу после оплаты.</i>",
+    "tariff.stars_suffix": ", {stars} ⭐",
+    "topup.invoice": (
+        "🧾 <b>Оплата пакета «{title}»</b>\n\n"
+        "Сумма: <b>{amount} {asset}</b>\n"
+        "Сеть: <b>{network}</b>\n"
+        "Счёт: <code>{invoice}</code>\n\n"
+        "Отправьте <b>ровно эту сумму</b> — по «хвосту» платёж находит ваш счёт. "
+        "Если округлить, деньги придут, но зачислятся вручную.\n\n"
+        "<i>Пакет: {invoices} инвойсов за {price} {currency}.</i>"
+    ),
+    "package.granted": (
+        "✅ <b>Пакет «{title}» начислен</b>\n\n"
+        "Инвойсов в пакете: <b>{invoices}</b>\n"
+        "Баланс: <b>{balance} {currency}</b>\n\n"
+        "Списание идёт автоматически после исчерпания бесплатных."
+    ),
+    # --- Тестовый платёж -----------------------------------------------
+    "demo.invoice": (
+        "🧪 <b>Тестовый платёж</b>\n\n"
+        "{network_line}"
+        "Проверим весь путь целиком: вы отправите минимальную сумму себе же, "
+        "а сервис её найдёт, подтвердит и покажет.\n\n"
+        "Отправьте ровно <b>{amount} {asset}</b>\n"
+        "на адрес\n<code>{address}</code>\n\n"
+        "Счёт: <code>{invoice}</code>, действует 30 минут.\n\n"
+        "<i>«Хвост» суммы обязателен: именно по нему платёж связывается "
+        "с этим счётом. Округлите — и он попадёт в несопоставленные.</i>\n\n"
+        "После отправки нажмите «Проверить»."
+    ),
+    "demo.network_line": "Сеть: <b>{network}</b>\n\n",
+    "demo.success": (
+        "✅ <b>Платёж прошёл весь путь</b>\n\n"
+        "Счёт <code>{invoice}</code> оплачен, подтверждения собраны, событие "
+        "вебхука поставлено в очередь.\n\n"
+        "Значит, работает: кошелёк принимает, индексер видит, сопоставление "
+        "находит, подтверждения считаются.\n\n"
+        "Дальше — встроить вызов в своего бота. Готовый пример: раздел "
+        "«Помощь» → «Пример кода»."
+    ),
+    # --- Пример кода ---------------------------------------------------
+    "code.title": "📋 <b>Пример кода</b>\n\n",
+    "code.curl_title": "<b>1. Из терминала (проверить за минуту)</b>\n",
+    "code.curl": (
+        "<pre>curl -X POST {api}/v1/invoices \\\n"
+        "  -H \"Authorization: Bearer ВАШ_КЛЮЧ\" \\\n"
+        "  -H \"Content-Type: application/json\" \\\n"
+        "  -d '{{\"amount\": \"10.00\", \"asset\": \"USDT\",\n"
+        "       \"network\": \"tron\", \"ttl_seconds\": 1800}}'</pre>\n"
+    ),
+    "code.curl_note": (
+        "В ответе придёт <code>amount</code> с «хвостом» и адрес. Покажите "
+        "эту сумму покупателю — он должен отправить ровно её.\n\n"
+    ),
+    "code.aiogram_title": "<b>2. В боте на aiogram</b>\n",
+    "code.aiogram": (
+        "<pre>import httpx\n\n"
+        "async def create_payment(amount: str) -> dict:\n"
+        "    async with httpx.AsyncClient() as client:\n"
+        "        response = await client.post(\n"
+        "            \"{api}/v1/invoices\",\n"
+        "            headers={{\"Authorization\": f\"Bearer {{API_KEY}}\"}},\n"
+        "            json={{\"amount\": amount, \"asset\": \"USDT\",\n"
+        "                  \"network\": \"tron\"}},\n"
+        "            timeout=15,\n"
+        "        )\n"
+        "        response.raise_for_status()\n"
+        "        return response.json()</pre>\n"
+    ),
+    "code.webhook_title": "<b>3. Событие вебхука</b>\n",
+    "code.webhook_note": (
+        "Когда платёж подтверждён, придёт <code>payment.confirmed</code> "
+        "с заголовком <code>X-Invora-Signature</code>. Проверяйте подпись "
+        "и выдавайте товар только по этому событию."
+    ),
+    # --- Короткие ответы на нажатия ------------------------------------
+    "alert.unavailable": "Недоступно",
+    "alert.not_cancellable": "Этот счёт отменить нельзя",
+    "alert.wallet_not_found": "Кошелёк не найден",
+    "alert.wallet_needed": "Сначала добавьте кошелёк",
+    "alert.invoice_not_found": "Счёт не найден",
+    "alert.stars_not_configured": "Оплата звёздами не настроена",
+    "alert.stars_package_absent": "Этот пакет звёздами не продаётся",
+    "alert.unknown_package": "Этот пакет больше не продаётся",
+    "alert.cancelled": "Отменено",
+    "alert.session_expired": "Сессия устарела, откройте раздел заново.",
+    "alert.suspended": "⛔️ Доступ к сервису приостановлен.",
+    "alert.suspended_short": "Доступ приостановлен",
+    "alert.wallet_gone": "Кошелёк больше не доступен — начните заново.",
+    "alert.internal_error": "Внутренняя ошибка, попробуйте ещё раз",
+    "error.prefix": "⚠️ {message}",
+    "error.internal": (
+        "⚠️ <b>Внутренняя ошибка</b>\n\n"
+        "Действие не выполнено: сбой на нашей стороне, и он записан в журнал. "
+        "Попробуйте ещё раз; если повторяется — напишите владельцу сервиса."
+    ),
+}

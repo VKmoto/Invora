@@ -2,6 +2,11 @@
 
 Схема callback-данных: `<раздел>:<действие>[:<аргумент>]`. Плоские строки
 вместо вложенных структур — их видно в логах и легко фильтровать.
+
+ПОДПИСИ КНОПОК ЖИВУТ В КАТАЛОГАХ (`bot/locales`). Здесь только состав
+клавиатуры и порядок кнопок: язык меняется подписью, а не устройством меню.
+Названия пакетов тоже берутся из каталога — «Старт» и «Start» это текст
+интерфейса, а не расчёт.
 """
 
 from __future__ import annotations
@@ -11,6 +16,7 @@ from collections.abc import Sequence
 from aiogram.types import InlineKeyboardMarkup
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
+from invora.bot.locales import package_title, t
 from invora.core.assets import assets_for_network
 from invora.db.models import (
     ApiKey,
@@ -36,18 +42,18 @@ def main_menu(*, admin: bool = False) -> InlineKeyboardMarkup:
     не нарушено.
     """
     builder = InlineKeyboardBuilder()
-    builder.button(text="📊 Статистика", callback_data="menu:stats")
-    builder.button(text="🧾 Платежи", callback_data="menu:payments")
-    builder.button(text="➕ Создать счёт", callback_data="menu:new_invoice")
-    builder.button(text="👛 Кошельки", callback_data="menu:wallets")
-    builder.button(text="🔑 API-ключи", callback_data="menu:keys")
-    builder.button(text="🔔 Вебхук", callback_data="menu:webhook")
-    builder.button(text="⚠️ Несопоставленные", callback_data="menu:unmatched")
-    builder.button(text="💎 Тариф и баланс", callback_data="menu:tariff")
-    builder.button(text="🧪 Тестовый платёж", callback_data="menu:demo")
-    builder.button(text="❓ Помощь", callback_data="menu:help")
+    builder.button(text=t("btn.stats"), callback_data="menu:stats")
+    builder.button(text=t("btn.payments"), callback_data="menu:payments")
+    builder.button(text=t("btn.new_invoice"), callback_data="menu:new_invoice")
+    builder.button(text=t("btn.wallets"), callback_data="menu:wallets")
+    builder.button(text=t("btn.keys"), callback_data="menu:keys")
+    builder.button(text=t("btn.webhook"), callback_data="menu:webhook")
+    builder.button(text=t("btn.unmatched"), callback_data="menu:unmatched")
+    builder.button(text=t("btn.tariff"), callback_data="menu:tariff")
+    builder.button(text=t("btn.demo"), callback_data="menu:demo")
+    builder.button(text=t("btn.help"), callback_data="menu:help")
     if admin:
-        builder.button(text="🛠 Пульт", callback_data="admin:main")
+        builder.button(text=t("btn.admin"), callback_data="admin:main")
         builder.adjust(2, 2, 2, 2, 1, 1)
     else:
         builder.adjust(2, 2, 2, 2, 1)
@@ -64,10 +70,14 @@ def invoice_wallets_menu(wallets) -> InlineKeyboardMarkup:  # noqa: ANN001
     builder = InlineKeyboardBuilder()
     for wallet in wallets:
         builder.button(
-            text=f"{wallet.network.upper()} · {wallet.asset}",
+            text=t(
+                "btn.wallet_choice",
+                network=wallet.network.upper(),
+                asset=wallet.asset,
+            ),
             callback_data=f"inv:net:{wallet.id}",
         )
-    builder.button(text="🏠 В меню", callback_data="menu:main")
+    builder.button(text=t("btn.menu"), callback_data="menu:main")
     builder.adjust(1)
     return builder.as_markup()
 
@@ -75,8 +85,8 @@ def invoice_wallets_menu(wallets) -> InlineKeyboardMarkup:  # noqa: ANN001
 def help_menu() -> InlineKeyboardMarkup:
     """Помощь: пример кода рядом с объяснением, а не в другом разделе."""
     builder = InlineKeyboardBuilder()
-    builder.button(text="📋 Пример кода", callback_data="help:code")
-    builder.button(text="🏠 В меню", callback_data="menu:main")
+    builder.button(text=t("btn.code_sample"), callback_data="help:code")
+    builder.button(text=t("btn.menu"), callback_data="menu:main")
     builder.adjust(1)
     return builder.as_markup()
 
@@ -92,10 +102,14 @@ def demo_wallets_menu(wallets) -> InlineKeyboardMarkup:  # noqa: ANN001
     builder = InlineKeyboardBuilder()
     for wallet in wallets:
         builder.button(
-            text=f"🧪 {wallet.network.upper()} · {wallet.asset}",
+            text=t(
+                "btn.demo_network",
+                network=wallet.network.upper(),
+                asset=wallet.asset,
+            ),
             callback_data=f"demo:wallet:{wallet.id}",
         )
-    builder.button(text="🏠 В меню", callback_data="menu:main")
+    builder.button(text=t("btn.menu"), callback_data="menu:main")
     builder.adjust(1)
     return builder.as_markup()
 
@@ -103,9 +117,9 @@ def demo_wallets_menu(wallets) -> InlineKeyboardMarkup:  # noqa: ANN001
 def demo_menu(*, invoice_id: int) -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
     builder.button(
-        text="✅ Проверить", callback_data=f"demo:check:{invoice_id}"
+        text=t("btn.check"), callback_data=f"demo:check:{invoice_id}"
     )
-    builder.button(text="🏠 В меню", callback_data="menu:main")
+    builder.button(text=t("btn.menu"), callback_data="menu:main")
     builder.adjust(1)
     return builder.as_markup()
 
@@ -121,18 +135,28 @@ def tariff_menu(
     """
     builder = InlineKeyboardBuilder()
     for package in packages:
+        title = package_title(package.id, package.title)
         if can_pay_crypto:
             builder.button(
-                text=f"💳 {package.title} · {package.invoices} — криптой",
+                text=t(
+                    "btn.crypto",
+                    title=title,
+                    invoices=package.invoices,
+                ),
                 callback_data=f"tariff:pay:crypto:{package.id}",
             )
         if can_pay_stars and package.stars:
             builder.button(
-                text=f"⭐ {package.title} · {package.invoices} — {package.stars} звёзд",
+                text=t(
+                    "btn.stars",
+                    title=title,
+                    invoices=package.invoices,
+                    stars=package.stars,
+                ),
                 callback_data=f"tariff:pay:stars:{package.id}",
             )
     builder.adjust(1)
-    builder.button(text="🏠 В меню", callback_data="menu:main")
+    builder.button(text=t("btn.menu"), callback_data="menu:main")
     return builder.as_markup()
 
 
@@ -147,7 +171,7 @@ def tariff_networks(*, package_id: str, networks: Sequence[str]) -> InlineKeyboa
         builder.button(
             text=network.upper(), callback_data=f"tariff:net:{package_id}:{network}"
         )
-    builder.button(text="🏠 В меню", callback_data="menu:main")
+    builder.button(text=t("btn.menu"), callback_data="menu:main")
     builder.adjust(1)
     return builder.as_markup()
 
@@ -155,9 +179,9 @@ def tariff_networks(*, package_id: str, networks: Sequence[str]) -> InlineKeyboa
 def topup_menu(*, package_id: str) -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
     builder.button(
-        text="✅ Я оплатил — проверить", callback_data=f"tariff:check:{package_id}"
+        text=t("btn.i_paid"), callback_data=f"tariff:check:{package_id}"
     )
-    builder.button(text="🏠 В меню", callback_data="menu:main")
+    builder.button(text=t("btn.menu"), callback_data="menu:main")
     builder.adjust(1)
     return builder.as_markup()
 
@@ -187,8 +211,8 @@ def payments_menu(
         navigation.button(text="▶️", callback_data=f"pay:list:{page + 1}")
     if page > 0 or page + 1 < pages:
         navigation.adjust(2)
-    navigation.button(text="🔍 Найти счёт", callback_data="pay:find")
-    navigation.button(text="🏠 В меню", callback_data="menu:main")
+    navigation.button(text=t("btn.find_invoice"), callback_data="pay:find")
+    navigation.button(text=t("btn.menu"), callback_data="menu:main")
     builder.attach(navigation)
     return builder.as_markup()
 
@@ -208,13 +232,13 @@ def invoice_card_menu(
     ведущая в отказ, хуже её отсутствия.
     """
     builder = InlineKeyboardBuilder()
-    builder.button(text="🔄 Обновить", callback_data=f"pay:card:{invoice_id}")
+    builder.button(text=t("btn.refresh"), callback_data=f"pay:card:{invoice_id}")
     if cancellable:
         builder.button(
-            text="🚫 Отменить счёт", callback_data=f"pay:cancel_ask:{invoice_id}"
+            text=t("btn.cancel_invoice"), callback_data=f"pay:cancel_ask:{invoice_id}"
         )
-    builder.button(text="◀️ К платежам", callback_data="pay:list:0")
-    builder.button(text="🏠 В меню", callback_data="menu:main")
+    builder.button(text=t("btn.to_payments"), callback_data="pay:list:0")
+    builder.button(text=t("btn.menu"), callback_data="menu:main")
     builder.adjust(1)
     return builder.as_markup()
 
@@ -227,33 +251,39 @@ def invoice_cancel_confirm(*, invoice_id: int) -> InlineKeyboardMarkup:
     передумать, а не «отмена отмены» через главное меню.
     """
     builder = InlineKeyboardBuilder()
-    builder.button(text="🚫 Да, отменить", callback_data=f"pay:cancel:{invoice_id}")
-    builder.button(text="Оставить", callback_data=f"pay:card:{invoice_id}")
+    builder.button(
+        text=t("btn.confirm_cancel"), callback_data=f"pay:cancel:{invoice_id}"
+    )
+    builder.button(text=t("btn.keep"), callback_data=f"pay:card:{invoice_id}")
     builder.adjust(1)
     return builder.as_markup()
 
 
 def back_to_menu() -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
-    builder.button(text="◀️ В меню", callback_data="menu:main")
+    builder.button(text=t("btn.back_to_menu"), callback_data="menu:main")
     return builder.as_markup()
 
 
 def cancel_only() -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
-    builder.button(text="Отмена", callback_data="nav:cancel")
+    builder.button(text=t("btn.cancel"), callback_data="nav:cancel")
     return builder.as_markup()
 
 
 def wallets_menu(wallets: list[Wallet]) -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
-    builder.button(text="➕ Добавить кошелёк", callback_data="wallet:add")
+    builder.button(text=t("btn.add_wallet"), callback_data="wallet:add")
     for wallet in wallets:
         builder.button(
-            text=f"🗑 Отключить {wallet.network.upper()} · {wallet.asset}",
+            text=t(
+                "btn.disable_wallet",
+                network=wallet.network.upper(),
+                asset=wallet.asset,
+            ),
             callback_data=f"wallet:disable:{wallet.id}",
         )
-    builder.button(text="◀️ В меню", callback_data="menu:main")
+    builder.button(text=t("btn.back_to_menu"), callback_data="menu:main")
     builder.adjust(1)
     return builder.as_markup()
 
@@ -282,7 +312,7 @@ def network_choices() -> InlineKeyboardMarkup:
     for network in MERCHANT_NETWORKS:
         if assets_for_network(network):
             builder.button(text=network.upper(), callback_data=f"wallet:net:{network}")
-    builder.button(text="Отмена", callback_data="wallet:cancel")
+    builder.button(text=t("btn.cancel"), callback_data="wallet:cancel")
     builder.adjust(1)
     return builder.as_markup()
 
@@ -291,23 +321,24 @@ def asset_choices(network: str) -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
     for asset in assets_for_network(network):
         builder.button(
-            text=f"{asset.symbol} ({asset.decimals} знаков)",
+            text=t("btn.asset_choice", symbol=asset.symbol, decimals=asset.decimals),
             callback_data=f"wallet:asset:{network}:{asset.symbol}",
         )
-    builder.button(text="Отмена", callback_data="wallet:cancel")
+    builder.button(text=t("btn.cancel"), callback_data="wallet:cancel")
     builder.adjust(1)
     return builder.as_markup()
 
 
 def keys_menu(keys: list[ApiKey]) -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
-    builder.button(text="➕ Выпустить ключ", callback_data="key:issue")
+    builder.button(text=t("btn.issue_key"), callback_data="key:issue")
     for key in keys:
         if key.revoked_at is None:
             builder.button(
-                text=f"🗑 Отозвать {key.prefix}…", callback_data=f"key:revoke:{key.id}"
+                text=t("btn.revoke_key", prefix=key.prefix),
+                callback_data=f"key:revoke:{key.id}",
             )
-    builder.button(text="◀️ В меню", callback_data="menu:main")
+    builder.button(text=t("btn.back_to_menu"), callback_data="menu:main")
     builder.adjust(1)
     return builder.as_markup()
 
@@ -318,18 +349,18 @@ def webhook_menu(
     """Меню вебхука. Кнопки повтора показываются только для проваленных."""
     builder = InlineKeyboardBuilder()
     if merchant.webhook_url:
-        builder.button(text="✏️ Изменить URL", callback_data="hook:set")
-        builder.button(text="🔑 Сменить секрет", callback_data="hook:rotate")
-        builder.button(text="👁 Показать секрет", callback_data="hook:show")
-        builder.button(text="🚫 Отключить", callback_data="hook:clear")
+        builder.button(text=t("btn.hook_change_url"), callback_data="hook:set")
+        builder.button(text=t("btn.hook_rotate"), callback_data="hook:rotate")
+        builder.button(text=t("btn.hook_show"), callback_data="hook:show")
+        builder.button(text=t("btn.hook_clear"), callback_data="hook:clear")
     else:
-        builder.button(text="✏️ Указать URL", callback_data="hook:set")
+        builder.button(text=t("btn.hook_set_url"), callback_data="hook:set")
     for delivery in failed:
         builder.button(
-            text=f"🔁 Повторить #{delivery.id}",
+            text=t("btn.hook_resend", number=delivery.id),
             callback_data=f"hook:resend:{delivery.id}",
         )
-    builder.button(text="◀️ В меню", callback_data="menu:main")
+    builder.button(text=t("btn.back_to_menu"), callback_data="menu:main")
     builder.adjust(1)
     return builder.as_markup()
 
@@ -338,9 +369,9 @@ def unmatched_menu(transfers: list[UnmatchedTransfer]) -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
     for transfer in transfers:
         builder.button(
-            text=f"🔗 Привязать #{transfer.id}",
+            text=t("btn.bind_transfer", number=transfer.id),
             callback_data=f"unm:bind:{transfer.id}",
         )
-    builder.button(text="◀️ В меню", callback_data="menu:main")
+    builder.button(text=t("btn.back_to_menu"), callback_data="menu:main")
     builder.adjust(1)
     return builder.as_markup()

@@ -23,8 +23,10 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from invora.bot import keyboards, ui
 from invora.bot.handlers import build_router
+from invora.bot.locales import t as tr
 from invora.bot.middlewares import (
     DbSessionMiddleware,
+    LanguageMiddleware,
     MerchantMiddleware,
     UpdateLogMiddleware,
 )
@@ -59,10 +61,15 @@ def build_dispatcher(
         settings=settings,
         secret_box=secret_box,
     )
-    # Порядок важен: сессия нужна всем последующим middleware и обработчикам.
-    # Журналирование апдейтов ставится ПЕРВЫМ, чтобы записать начало работы
-    # даже если дальше всё встанет (см. `UpdateLogMiddleware`).
+    # Порядок важен и проверен:
+    # 1. журналирование — первым, чтобы записать начало работы даже если
+    #    дальше всё встанет (см. `UpdateLogMiddleware`);
+    # 2. язык — ДО мерчанта: текст отказа приостановленному мерчанту собирается
+    #    в следующем middleware, и язык должен быть уже выбран;
+    # 3. сессия базы — нужна всем последующим;
+    # 4. мерчант — по нему определяется владелец и запоминается язык.
     dispatcher.update.outer_middleware(UpdateLogMiddleware())
+    dispatcher.update.outer_middleware(LanguageMiddleware())
     dispatcher.update.outer_middleware(DbSessionMiddleware(session_factory))
     dispatcher.update.outer_middleware(MerchantMiddleware())
     dispatcher.include_router(router if router is not None else build_router())
@@ -81,16 +88,14 @@ async def on_handler_error(event: ErrorEvent) -> None:
     (её видно в панели хостинга), а человек получает короткое объяснение.
     """
     logger.error("обработчик упал: %r", event.exception, exc_info=event.exception)
-    text = (
-        "⚠️ <b>Внутренняя ошибка</b>\n\n"
-        "Действие не выполнено: сбой на нашей стороне, и он записан в журнал. "
-        "Попробуйте ещё раз; если повторяется — напишите владельцу сервиса."
-    )
+    # Текст берётся из каталога: падение обработчика случается и у английского
+    # мерчанта, а «внутренняя ошибка» на чужом языке читается как поломка.
+    text = tr("error.internal")
     try:
         update = event.update
         callback = update.callback_query
         if callback is not None:
-            await callback.answer("Внутренняя ошибка, попробуйте ещё раз", show_alert=True)
+            await callback.answer(tr("alert.internal_error"), show_alert=True)
             if callback.message is not None:
                 await ui.say(
                     callback.message, text, reply_markup=keyboards.back_to_menu()

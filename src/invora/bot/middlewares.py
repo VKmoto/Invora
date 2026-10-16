@@ -19,6 +19,13 @@ from aiogram import BaseMiddleware
 from aiogram.types import CallbackQuery, Message, TelegramObject
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from invora.bot.locales import (
+    current_language,
+    language_of,
+    reset_language,
+    set_language,
+    t,
+)
 from invora.db.models import Merchant, MerchantStatus
 from invora.services.merchants import get_or_create_merchant
 
@@ -69,6 +76,43 @@ def describe_update(event: TelegramObject) -> str:
     if text:
         return "сообщение с текстом (не пишется в журнал)"
     return type(event).__name__
+
+
+class LanguageMiddleware(BaseMiddleware):
+    """Определить язык интерфейса по языку клиента Telegram.
+
+    СТАВИТСЯ ПЕРЕД ОПРЕДЕЛЕНИЕМ МЕРЧАНТА, и это важно: текст отказа
+    («доступ приостановлен») собирается там же, и язык должен быть уже выбран.
+    Запоминание языка в базе делает следующий middleware — ему нужен мерчант.
+
+    Правило заказчика: русский — русский, любой другой — английский. Язык
+    берётся у ОТПРАВИТЕЛЯ апдейта (`event_from_user`), а не у чата: в личной
+    переписке это одно и то же, но не в общем чате.
+
+    Язык ставится в `ContextVar` и живёт до конца обработки этого апдейта.
+    Параметром его протаскивать не нужно — иначе пришлось бы менять подписи
+    двадцати с лишним обработчиков, а забытое место дало бы русскую кнопку
+    в английском меню.
+    """
+
+    async def __call__(
+        self,
+        handler: Callable[[TelegramObject, dict[str, Any]], Awaitable[Any]],
+        event: TelegramObject,
+        data: dict[str, Any],
+    ) -> Any:
+        user = data.get("event_from_user")
+        code = getattr(user, "language_code", None) if user is not None else None
+        # Код языка может прийти и как enum, а не строка: `str()` безопаснее.
+        language = language_of(str(code) if code else None)
+        token = set_language(language)
+        try:
+            return await handler(event, data)
+        finally:
+            # Возврат обязателен: обработка идёт в одной задаче на несколько
+            # апдейтов, и незакрытая подстановка перенесла бы английский
+            # следующему русскому мерчанту.
+            reset_language(token)
 
 
 class DbSessionMiddleware(BaseMiddleware):
@@ -126,6 +170,12 @@ class MerchantMiddleware(BaseMiddleware):
         merchant, created = await get_or_create_merchant(
             session, user.id, title=user.full_name
         )
+        # Запомнить язык, которым пользуется мерчант. Пишем только при изменении:
+        # иначе каждый апдейт порождал бы обновление строки на пустом месте.
+        # Здесь, а не в `LanguageMiddleware`, потому что для записи нужен
+        # объект мерчанта.
+        if merchant.language != current_language():
+            merchant.language = current_language()
         # Владельца сервиса приостановка не останавливает: иначе он не сможет
         # снять приостановку — ни с себя, ни с кого-либо ещё. Это не лазейка,
         # а условие восстановления после ошибки.
@@ -138,9 +188,9 @@ class MerchantMiddleware(BaseMiddleware):
             answer = getattr(event, "answer", None)
             if callable(answer):
                 if isinstance(event, CallbackQuery):
-                    await answer("Доступ приостановлен", show_alert=True)
+                    await answer(t("alert.suspended_short"), show_alert=True)
                 else:
-                    await answer("⛔️ Доступ к сервису приостановлен.")
+                    await answer(t("alert.suspended"))
             return None
 
         data["merchant"] = merchant

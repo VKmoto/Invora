@@ -232,6 +232,18 @@ class Merchant(TimestampMixin, Base):
     )
     plan: Mapped[Plan] = mapped_column(_enum(Plan, "plan"), default=Plan.FREE, nullable=False)
 
+    #: Язык интерфейса мерчанта: `ru` или `en`.
+    #:
+    #: Хранится затем, что часть сообщений мерчанту отправляют ВОРКЕРЫ, а не
+    #: бот: уведомления о платежах рождаются в фоновом цикле, где нет апдейта
+    #: Telegram и, значит, неоткуда взять язык клиента. Бот запоминает язык при
+    #: первом же обращении, а воркер читает его отсюда.
+    #:
+    #: Пустое значение — законное состояние: мерчант ещё не писал боту (например,
+    #: отправил платёж, не открыв бота). Тогда используется английский: русский
+    #: по догадке показывать нельзя, а международный вариант нейтрален.
+    language: Mapped[str | None] = mapped_column(String(8))
+
     api_keys: Mapped[list[ApiKey]] = relationship(back_populates="merchant")
     wallets: Mapped[list[Wallet]] = relationship(back_populates="merchant")
 

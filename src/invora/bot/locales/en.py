@@ -1,0 +1,459 @@
+"""Английский каталог: тот же набор ключей, что в `ru.py`.
+
+ПОЧЕМУ НАБОР КЛЮЧЕЙ ОБЯЗАН СОВПАДАТЬ. Код спрашивает строку по ключу и не
+знает, на каком языке его показывают. Пропущенный ключ означал бы «в английском
+интерфейсе внезапно русская строка», поэтому совпадение наборов проверяется
+тестом, а не глазами.
+
+ПРИМЕРЫ КОДА НЕ ПЕРЕВОДЯТСЯ. В `code.*` и `key.request` лежат куски curl
+и Python: их читают как код, и перевод сломал бы копирование. Переведены
+только подписи и пояснения к ним.
+"""
+
+from __future__ import annotations
+
+MESSAGES: dict[str, str] = {
+    # --- Общее ---------------------------------------------------------
+    "common.merchant": "merchant",
+    "common.invoice_short": "inv.",
+    "common.native_coin": "native coin",
+    # --- Подписи кнопок ------------------------------------------------
+    "btn.stats": "📊 Statistics",
+    "btn.payments": "🧾 Payments",
+    "btn.new_invoice": "➕ New invoice",
+    "btn.wallets": "👛 Wallets",
+    "btn.keys": "🔑 API keys",
+    "btn.webhook": "🔔 Webhook",
+    "btn.unmatched": "⚠️ Unmatched",
+    "btn.tariff": "💎 Plan and balance",
+    "btn.demo": "🧪 Test payment",
+    "btn.help": "❓ Help",
+    "btn.admin": "🛠 Console",
+    "btn.menu": "🏠 Menu",
+    "btn.back_to_menu": "◀️ Menu",
+    "btn.cancel": "Cancel",
+    "btn.code_sample": "📋 Code sample",
+    "btn.check": "✅ Check",
+    "btn.i_paid": "✅ I paid — check",
+    "btn.find_invoice": "🔍 Find invoice",
+    "btn.refresh": "🔄 Refresh",
+    "btn.cancel_invoice": "🚫 Cancel invoice",
+    "btn.to_payments": "◀️ To payments",
+    "btn.confirm_cancel": "🚫 Yes, cancel",
+    "btn.keep": "Keep",
+    "btn.add_wallet": "➕ Add wallet",
+    "btn.disable_wallet": "🗑 Disable {network} · {asset}",
+    "btn.wallet_choice": "{network} · {asset}",
+    "btn.demo_network": "🧪 {network} · {asset}",
+    "btn.asset_choice": "{symbol} ({decimals} decimals)",
+    "btn.issue_key": "➕ Issue key",
+    "btn.revoke_key": "🗑 Revoke {prefix}…",
+    "btn.hook_change_url": "✏️ Change URL",
+    "btn.hook_set_url": "✏️ Set URL",
+    "btn.hook_rotate": "🔑 Rotate secret",
+    "btn.hook_show": "👁 Show secret",
+    "btn.hook_clear": "🚫 Disable",
+    "btn.hook_resend": "🔁 Retry #{number}",
+    "btn.bind_transfer": "🔗 Bind #{number}",
+    "btn.crypto": "💳 {title} · {invoices} — crypto",
+    "btn.stars": "⭐ {title} · {invoices} — {stars} stars",
+    # --- Названия пакетов ----------------------------------------------
+    "package.start.title": "Start",
+    "package.growth.title": "Growth",
+    "package.scale.title": "Scale",
+    # --- Состояния счёта -----------------------------------------------
+    "status.pending": "awaiting payment",
+    "status.partial": "partially paid",
+    "status.confirming": "awaiting confirmations",
+    "status.paid": "paid",
+    "status.expired": "expired",
+    "status.cancelled": "cancelled",
+    "hint.pending": "waiting for payment — send the client the exact amount with its tail",
+    "hint.partial": "part of the amount arrived: the rest will count once the client sends it",
+    "hint.confirming": "payment found on chain, waiting for confirmations — do not ship yet",
+    "hint.paid": "paid — you can ship the goods",
+    "hint.expired": "expired: create a new invoice, this one can no longer be paid by its tail",
+    "hint.cancelled": "cancelled by the merchant: it no longer needs to be paid",
+    # --- Приветствие и главное меню ------------------------------------
+    "welcome.new": (
+        "👋 <b>Invora</b> — crypto payments for your Telegram bot.\n\n"
+        "We <b>never hold</b> your keys and <b>never take</b> the money: payments "
+        "go straight to your own wallet.\n\n"
+        "Where to start:\n"
+        "1. Add a wallet — where you want to get paid\n"
+        "2. Issue an API key — your bot uses it to create invoices\n"
+        "3. Set the webhook URL — where notifications are sent\n"
+        "4. Run a test payment\n\n"
+        "Pick a section:"
+    ),
+    "welcome.back": "Welcome back, {title}!\n\nPick a section:",
+    "main.title": "<b>Invora</b> — control panel\n",
+    "main.invoices_total": "Invoices in total: <b>{count}</b>",
+    "main.paid": "Paid: <b>{count}</b>",
+    "main.pending": "Awaiting payment: <b>{count}</b>",
+    "main.wallets": "Wallets: <b>{count}</b>",
+    "main.keys": "Active keys: <b>{count}</b>",
+    "main.webhook_on": "Webhook: <b>configured</b>",
+    "main.webhook_off": "Webhook: <i>not configured</i>",
+    "main.stars": "⭐ Stars received: <b>{count}</b>",
+    "main.unmatched": "\n⚠️ Unmatched payments: <b>{count}</b>",
+    "main.start_hint": "\nStart by adding a wallet.",
+    # --- Помощь --------------------------------------------------------
+    "help.title": "<b>How it works</b>\n",
+    "help.intro": (
+        "Invora is a non-custodial gateway. Private keys stay with you, and "
+        "the money arrives directly at your address. We can neither freeze "
+        "nor refund a payment — and we take no cut of your turnover.\n"
+    ),
+    "help.order_title": "<b>Setup order</b>",
+    "help.step1": (
+        "1. <b>Wallet.</b> Paste the address — for Tron both base58 (T…) "
+        "and hex (41…) work."
+    ),
+    "help.step2": "2. <b>API key.</b> Shown once. Keep it like a password.",
+    "help.step3": (
+        "3. <b>Webhook.</b> Set an HTTPS URL. The signature arrives in the "
+        "<code>X-Invora-Signature</code> header as <code>t=…,v1=…</code>: it is "
+        "HMAC-SHA256 over <code>t + \".\" + request_body</code>."
+    ),
+    "help.step4": (
+        "4. <b>Creating an invoice.</b> <code>POST /v1/invoices</code> with the "
+        "<code>Authorization: Bearer &lt;key&gt;</code> header."
+    ),
+    "help.amount_title": "\n<b>The amount matters</b>",
+    "help.amount_body": (
+        "The response contains an amount with a unique tail (for example "
+        "<code>10.004271</code>). The payer must send <b>exactly that</b> — the "
+        "tail is how the payment is matched to the invoice. If the amount is "
+        "rounded, the payment lands in “Unmatched”, where you can bind it by hand."
+    ),
+    "help.events_title": "\n<b>Webhook events</b>",
+    "help.event_confirmed": "<code>payment.confirmed</code> — you can ship the goods",
+    "help.event_reverted": (
+        "<code>payment.reverted</code> — the payment left the chain (reorg), take the goods back"
+    ),
+    "help.event_expired": "<code>invoice.expired</code> — the invoice timed out",
+    "help.note": (
+        "\n<i>An address can be written in several formats — that is the main "
+        "cause of “lost” payments. That is why the address is checked when added.</i>"
+    ),
+    "help.docs": "\nAPI documentation: <code>GET /docs</code> on your domain.",
+    # --- Кошельки ------------------------------------------------------
+    "wallets.empty": (
+        "👛 <b>Wallets</b>\n\nNone yet. Add the address you want to get paid to."
+    ),
+    "wallets.title": "👛 <b>Wallets</b>\n",
+    "wallets.item": "{index}. <b>{network} · {asset}</b>\n   <code>{address}</code>",
+    "wallets.original_form": "   <i>as entered: {address}</i>",
+    "wallets.attribution": "   attribution: {mode}",
+    "wallets.mode_amount": "unique amount",
+    "wallets.mode_hd": "HD addresses",
+    "wallets.footer": (
+        "\n<i>A wallet with active invoices cannot be disabled — wait for them to close.</i>"
+    ),
+    "wallet.added_title": "✅ Wallet added\n",
+    "wallet.field_network": "Network: <b>{network}</b>",
+    "wallet.field_asset": "Asset: <b>{asset}</b>",
+    "wallet.field_address": "Address: <code>{address}</code>",
+    "wallet.canonical_note": (
+        "\n<i>The address is stored in canonical form. What you sent: "
+        "<code>{address}</code></i>"
+    ),
+    "wallet.next_step": "\nNow issue an API key so your bot can create invoices.",
+    # --- API-ключи -----------------------------------------------------
+    "keys.empty": (
+        "🔑 <b>API keys</b>\n\nNone yet. Your bot needs a key to create "
+        "invoices through the API."
+    ),
+    "keys.title": "🔑 <b>API keys</b>\n",
+    "keys.item": (
+        "{index}. <code>{prefix}…</code> — <b>{state}</b>\n"
+        "   created: {created}, last used: {used}"
+    ),
+    "keys.state_revoked": "revoked",
+    "keys.state_active": "active",
+    "keys.used_never": "never used",
+    "keys.label": "   label: {label}",
+    "keys.footer": (
+        "\n<i>The full key is shown only once — when it is issued. Only its hash "
+        "is stored, so it cannot be recovered.</i>"
+    ),
+    "key.issued_title": "🔑 <b>API key issued</b>\n\n",
+    "key.copy_now": (
+        "⚠️ <b>Copy it now.</b> This is the only time the key is visible: "
+        "only its hash is stored, so it cannot be recovered.\n\n"
+        "API request:"
+    ),
+    "key.request": (
+        "<code>curl -X POST https://&lt;your-domain&gt;/v1/invoices \\\n"
+        "  -H \"Authorization: Bearer {key}\" \\\n"
+        "  -H \"Content-Type: application/json\" \\\n"
+        "  -d '{{\"amount\":\"10.50\"}}'</code>"
+    ),
+    # --- Вебхук --------------------------------------------------------
+    "webhook.title": "🔔 <b>Webhook</b>\n",
+    "webhook.url": "URL: <code>{url}</code>",
+    "webhook.url_missing": "URL: <i>not set — payment notifications are not delivered</i>",
+    "webhook.secret": "\nSecret for signature checks:\n<code>{secret}</code>",
+    "webhook.secret_set": "\nSecret: <b>set</b> (press “Show secret” to see it)",
+    "webhook.secret_missing": "\nSecret: <i>not created</i>",
+    "webhook.check": (
+        "\nSignature check:\n"
+        "<code>HMAC-SHA256(secret, f\"{{t}}.{{body}}\")</code>,\n"
+        "header <code>X-Invora-Signature: t=…,v1=…</code>"
+    ),
+    "webhook.failed": (
+        "\n⚠️ Not delivered after all attempts: <b>{failed}</b>\n"
+        "<i>Press “Retry” to send the event again.</i>"
+    ),
+    "webhook.delivered": "\n✅ Events delivered: <b>{delivered}</b>",
+    # --- Статистика ----------------------------------------------------
+    "stats.title": "📊 <b>Statistics</b>\n",
+    "stats.total": "Invoices in total: <b>{count}</b>",
+    "stats.by_status": "  · {label}: {count}",
+    "stats.paid_7d": "\nPaid in the last 7 days: <b>{count}</b>",
+    "stats.volumes_title": "\n<b>Received by asset</b>",
+    "stats.volume_line": "  · {network} {asset}: <b>{amount}</b> ({invoices} {short})",
+    "stats.no_payments": "\n<i>No confirmed payments yet.</i>",
+    "stats.stars_title": "\n<b>Telegram Stars</b>",
+    "stats.stars_received": "  · received: <b>{stars}</b> ⭐ ({payments} payments)",
+    "stats.stars_refunded": "  · refunded: {stars} ⭐",
+    "stats.wallets": "\nWallets active: {count}",
+    "stats.keys": "Keys active: {count}",
+    "stats.unmatched": "Unmatched: {count}",
+    # --- Несопоставленные ----------------------------------------------
+    "unmatched.empty": (
+        "✅ <b>Unmatched payments</b>\n\nEmpty. Every incoming transfer is "
+        "matched to an invoice."
+    ),
+    "unmatched.title": "⚠️ <b>Unmatched payments</b>\n",
+    "unmatched.intro": (
+        "These transfers arrived at your addresses, but the amount matched no "
+        "active invoice — usually because the payer rounded it. The money is "
+        "already yours: bind the payment to an invoice by hand, or leave it as is.\n"
+    ),
+    "unmatched.item": (
+        "{header} — {amount} {asset}\n"
+        "   from <code>{from_address}</code>\n"
+        "   tx <code>{tx}</code>, block {block}"
+    ),
+    "unmatched.native": (
+        "{header} — {amount} {asset} ⚠️\n"
+        "   <b>This is the network coin, not a token.</b> It does not count as "
+        "payment and the invoice stays open. The transfer cannot be returned: "
+        "the service holds no keys to the address.\n"
+        "   from <code>{from_address}</code>\n"
+        "   tx <code>{tx}</code>, block {block}"
+    ),
+    "unmatched.comment": "   💬 <i>{comment}</i>",
+    "bound.title": "✅ Transfer bound\n\n",
+    "bound.line": "Transfer <b>#{number}</b> → invoice <code>{invoice}</code>\n",
+    "bound.received": "Received: <b>{received}</b> of {amount} {asset}\n",
+    "bound.result": "Result: {result}",
+    "bound.kind_paid": "invoice closed",
+    "bound.kind_overpaid": "invoice closed with an overpayment",
+    "bound.kind_partial": "partial payment credited",
+    "bound.kind_none": "amount not credited",
+    # --- Платежи -------------------------------------------------------
+    "payments.empty_recent": "💸 <b>Payments</b>\n\nNo confirmed payments yet.",
+    "payments.recent_title": "💸 <b>Latest payments</b>\n",
+    "payments.recent_item": (
+        "· {amount} {asset} — <code>{invoice}</code>\n  tx <code>{tx}</code>"
+    ),
+    "payments.empty": (
+        "💸 <b>Payments</b>\n\nNo payments yet.\n\n"
+        "<i>As soon as a client pays an invoice, the payment appears here and "
+        "your bot receives a webhook event.</i>"
+    ),
+    "payments.title": "💸 <b>Payments</b> — {total} in total, page {page} of {pages}",
+    "payments.item": (
+        "{mark} <b>{amount} {asset}</b>{stamp}\n"
+        "  invoice <code>{invoice}</code>, tx <code>{tx}</code>"
+    ),
+    "payments.reorg_warning": (
+        "⚠️ <i>The transfer left the chain (reorg). Goods for this payment "
+        "must be taken back.</i>"
+    ),
+    "payments.invoice_line": "<code>{invoice}</code> — {amount} {asset} ({status})",
+    # --- Карточка счёта ------------------------------------------------
+    "card.title": "🧾 <b>Invoice {number}</b>",
+    "card.status": "State: <b>{status}</b> — {hint}",
+    "card.amount": "To pay: <b>{amount} {asset}</b> ({network})",
+    "card.received": "Received: <b>{received}</b>",
+    "card.overpaid": ", overpaid {amount}",
+    "card.address": "Address: <code>{address}</code>",
+    "card.time_left": "Time left: <b>{minutes} min</b>",
+    "card.expired": "Expired — refresh the state.",
+    "card.transfer_found": (
+        "Transfer found: <b>{confirmations}</b> of {required} confirmations"
+    ),
+    "card.confirmations": "Confirmations: <b>{confirmations}</b> of {required}",
+    "card.paid_at": "Paid: {stamp}",
+    "card.transfers_title": "<b>Transfers</b>",
+    "card.transfer_line": (
+        "· {amount} {asset} — <code>{tx}</code>, {confirmations} confirmations"
+    ),
+    "card.no_transfers": "<i>No transfers for this invoice yet.</i>",
+    "cancel.title": "🚫 <b>Cancel invoice {number}?</b>\n\n",
+    "cancel.amount": "To pay: <b>{amount} {asset}</b> ({network})\n\n",
+    "cancel.consequences": (
+        "What happens: the invoice stops awaiting payment and the reserved "
+        "amount returns to circulation — a new invoice may get the same tail.\n"
+        "If the client has already sent the transfer, do not cancel: a payment "
+        "to a cancelled invoice is not credited and lands in “Unmatched”."
+    ),
+    # --- Счёт из меню --------------------------------------------------
+    "new_invoice.title": "➕ <b>New invoice</b>\n\n",
+    "new_invoice.fields": "Network: <b>{network}</b>, asset: <b>{asset}</b>\n",
+    "new_invoice.left": "Manual invoices left: <b>{left}</b>\n\n",
+    "new_invoice.ask": "Send the amount — for example <code>1.5</code>.\n\n",
+    "new_invoice.note": (
+        "<i>This is a real invoice: it counts in your statistics and in the free "
+        "limit. Next you get the usual invoice card — the same one your clients’ "
+        "payments have, with refresh and cancel.</i>"
+    ),
+    "new_invoice.no_wallets": (
+        "➕ <b>New invoice</b>\n\n"
+        "An invoice is issued to your wallet — the address you accept payments "
+        "at. Add a wallet and come back here."
+    ),
+    "new_invoice.choose_network": "➕ <b>New invoice</b>\n\nWhich network?",
+    "manual.exhausted": (
+        "➕ <b>New invoice</b>\n\n"
+        "No manual invoices left: all <b>{limit}</b> are used.\n\n"
+        "This is a limit of the tool, not of the plan: invoices created through "
+        "the API are not limited and work as usual. If you need more manual "
+        "invoices — write to the service owner, the limit is raised by a setting."
+    ),
+    "manual.exhausted_short": "All manual invoices are used",
+    "stars.rejected": (
+        "⚠️ <b>Telegram rejected the Stars invoice</b>\n\n"
+        "Reason from Telegram: <code>{reason}</code>\n\n"
+        "Telegram issues the Stars invoice itself, so a refusal is about the "
+        "bot's configuration, not about our service. What to check: payments must "
+        "be enabled for the bot in @BotFather (<b>Bot Settings → Payments</b>).\n\n"
+        "<i>Crypto payments do not depend on this — they always work.</i>"
+    ),
+    # --- Тариф и пакеты ------------------------------------------------
+    "topup.ask_network": (
+        "💳 <b>Buying the “{title}” package</b>\n\n"
+        "{price} {currency} · {invoices} invoices\n\n"
+        "Which network should the invoice use? Pay in the same network: "
+        "a transfer from another one will not be credited to this invoice."
+    ),
+    "tariff.title": "💎 <b>Plan and balance</b>",
+    "tariff.plan": "Plan: <b>{plan}</b>",
+    "tariff.free": "Free invoices this month: <b>{left}</b> of {limit}",
+    "tariff.price_after": "After that every invoice costs <b>{price} {currency}</b>",
+    "tariff.balance": "Balance: <b>{balance} {currency}</b>",
+    "tariff.blocked": "⛔️ <b>Invoices cannot be created: {reason}</b>",
+    "tariff.refill": "Top up the balance to continue.",
+    "tariff.grace": (
+        "⚠️ The free invoices are over and the balance is empty. The service "
+        "keeps working until <b>{until}</b>, after that invoices stop being created."
+    ),
+    "tariff.beyond_free": "Invoices beyond the free limit: <b>{count}</b>",
+    "tariff.movements_title": "<b>Balance movements</b>",
+    "tariff.movement_line": "· {sign}{amount} {currency} — {description}",
+    "tariff.packages_title": "<b>Invoice packages</b>",
+    "tariff.package_line": (
+        "· <b>{title}</b> — {invoices} invoices for <b>{price} {currency}</b>{stars}"
+    ),
+    "tariff.per_invoice": "   that is {price} {currency} per invoice",
+    "tariff.footer": "<i>A purchased package is credited to the balance right after payment.</i>",
+    "tariff.stars_suffix": ", {stars} ⭐",
+    "topup.invoice": (
+        "🧾 <b>Buying the “{title}” package</b>\n\n"
+        "Amount: <b>{amount} {asset}</b>\n"
+        "Network: <b>{network}</b>\n"
+        "Invoice: <code>{invoice}</code>\n\n"
+        "Send <b>exactly this amount</b> — the tail is how the payment finds "
+        "your invoice. If it is rounded, the money arrives but is credited by hand.\n\n"
+        "<i>Package: {invoices} invoices for {price} {currency}.</i>"
+    ),
+    "package.granted": (
+        "✅ <b>The “{title}” package is credited</b>\n\n"
+        "Invoices in the package: <b>{invoices}</b>\n"
+        "Balance: <b>{balance} {currency}</b>\n\n"
+        "Charges are automatic once the free invoices run out."
+    ),
+    # --- Тестовый платёж -----------------------------------------------
+    "demo.invoice": (
+        "🧪 <b>Test payment</b>\n\n"
+        "{network_line}"
+        "Let us walk the whole path: you send a minimal amount to yourself, and "
+        "the service finds it, confirms it and shows it.\n\n"
+        "Send exactly <b>{amount} {asset}</b>\nto the address\n"
+        "<code>{address}</code>\n\n"
+        "Invoice: <code>{invoice}</code>, valid for 30 minutes.\n\n"
+        "<i>The amount tail is required: it is what links the payment to this "
+        "invoice. Round it and the payment lands in unmatched.</i>\n\n"
+        "Press “Check” after sending."
+    ),
+    "demo.network_line": "Network: <b>{network}</b>\n\n",
+    "demo.success": (
+        "✅ <b>The payment went all the way</b>\n\n"
+        "Invoice <code>{invoice}</code> is paid, confirmations are collected, "
+        "and the webhook event is queued.\n\n"
+        "So it works: the wallet accepts, the indexer sees it, matching finds "
+        "it, confirmations are counted.\n\n"
+        "Next step is to call it from your bot. A ready example: “Help” → "
+        "“Code sample”."
+    ),
+    # --- Пример кода ---------------------------------------------------
+    "code.title": "📋 <b>Code sample</b>\n\n",
+    "code.curl_title": "<b>1. From the terminal (check in a minute)</b>\n",
+    "code.curl": (
+        "<pre>curl -X POST {api}/v1/invoices \\\n"
+        "  -H \"Authorization: Bearer YOUR_KEY\" \\\n"
+        "  -H \"Content-Type: application/json\" \\\n"
+        "  -d '{{\"amount\": \"10.00\", \"asset\": \"USDT\",\n"
+        "       \"network\": \"tron\", \"ttl_seconds\": 1800}}'</pre>\n"
+    ),
+    "code.curl_note": (
+        "The response carries <code>amount</code> with its tail and the address. "
+        "Show that amount to the buyer — they must send exactly it.\n\n"
+    ),
+    "code.aiogram_title": "<b>2. In an aiogram bot</b>\n",
+    "code.aiogram": (
+        "<pre>import httpx\n\n"
+        "async def create_payment(amount: str) -> dict:\n"
+        "    async with httpx.AsyncClient() as client:\n"
+        "        response = await client.post(\n"
+        "            \"{api}/v1/invoices\",\n"
+        "            headers={{\"Authorization\": f\"Bearer {{API_KEY}}\"}},\n"
+        "            json={{\"amount\": amount, \"asset\": \"USDT\",\n"
+        "                  \"network\": \"tron\"}},\n"
+        "            timeout=15,\n"
+        "        )\n"
+        "        response.raise_for_status()\n"
+        "        return response.json()</pre>\n"
+    ),
+    "code.webhook_title": "<b>3. The webhook event</b>\n",
+    "code.webhook_note": (
+        "Once the payment is confirmed you get <code>payment.confirmed</code> "
+        "with the <code>X-Invora-Signature</code> header. Verify the signature "
+        "and ship the goods only on this event."
+    ),
+    # --- Короткие ответы на нажатия ------------------------------------
+    "alert.unavailable": "Not available",
+    "alert.not_cancellable": "This invoice cannot be cancelled",
+    "alert.wallet_not_found": "Wallet not found",
+    "alert.wallet_needed": "Add a wallet first",
+    "alert.invoice_not_found": "Invoice not found",
+    "alert.stars_not_configured": "Stars payments are not configured",
+    "alert.stars_package_absent": "This package is not sold for Stars",
+    "alert.unknown_package": "This package is no longer sold",
+    "alert.cancelled": "Cancelled",
+    "alert.session_expired": "The session expired, open the section again.",
+    "alert.suspended": "⛔️ Access to the service is suspended.",
+    "alert.suspended_short": "Access suspended",
+    "alert.wallet_gone": "The wallet is no longer available — start again.",
+    "alert.internal_error": "Internal error, please try again",
+    "error.prefix": "⚠️ {message}",
+    "error.internal": (
+        "⚠️ <b>Internal error</b>\n\n"
+        "The action was not completed: the failure is on our side and it is "
+        "written to the log. Try again; if it repeats, write to the service owner."
+    ),
+}
