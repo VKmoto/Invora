@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import logging
 
-from aiogram import Bot, Dispatcher
+from aiogram import Bot, Dispatcher, Router
 from aiogram.client.default import DefaultBotProperties
 from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.client.telegram import TelegramAPIServer
@@ -23,7 +23,11 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from invora.bot import keyboards, ui
 from invora.bot.handlers import build_router
-from invora.bot.middlewares import DbSessionMiddleware, MerchantMiddleware
+from invora.bot.middlewares import (
+    DbSessionMiddleware,
+    MerchantMiddleware,
+    UpdateLogMiddleware,
+)
 from invora.core.config import Settings, get_settings
 from invora.core.heartbeat import beat_forever
 from invora.core.preflight import Level, collect_issues, errors
@@ -37,11 +41,18 @@ def build_dispatcher(
     settings: Settings,
     session_factory: async_sessionmaker[AsyncSession],
     secret_box: SecretBox,
+    *,
+    router: Router | None = None,
 ) -> Dispatcher:
     """Собрать диспетчер.
 
     `settings` и `secret_box` уходят в `workflow_data` — они одинаковы для
     всех апдейтов и не должны вычисляться в каждом обработчике.
+
+    Роутер можно передать своим: `build_router()` включает МОДУЛЬНЫЕ роутеры,
+    а один и тот же роутер aiogram запрещает включать в двух родителей. В бою
+    диспетчер собирается один раз на процесс, поэтому там это не мешает;
+    в проверках своя копия позволяет собрать диспетчер, не мешая другим.
     """
     dispatcher = Dispatcher(
         storage=MemoryStorage(),
@@ -49,9 +60,12 @@ def build_dispatcher(
         secret_box=secret_box,
     )
     # Порядок важен: сессия нужна всем последующим middleware и обработчикам.
+    # Журналирование апдейтов ставится ПЕРВЫМ, чтобы записать начало работы
+    # даже если дальше всё встанет (см. `UpdateLogMiddleware`).
+    dispatcher.update.outer_middleware(UpdateLogMiddleware())
     dispatcher.update.outer_middleware(DbSessionMiddleware(session_factory))
     dispatcher.update.outer_middleware(MerchantMiddleware())
-    dispatcher.include_router(build_router())
+    dispatcher.include_router(router if router is not None else build_router())
     # Падение обработчика не должно выглядеть как «бот завис».
     dispatcher.errors.register(on_handler_error)
     return dispatcher

@@ -26,6 +26,7 @@ from invora.chains.ton import TonClient
 from invora.chains.tron import TronClient
 from invora.core.assets import assets_for_network
 from invora.core.config import Settings, get_settings
+from invora.core.heartbeat import beat_forever
 from invora.core.preflight import Level, collect_issues, errors
 from invora.core.security import SecretBox
 from invora.db.models import Wallet

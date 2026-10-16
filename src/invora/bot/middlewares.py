@@ -25,6 +25,52 @@ from invora.services.merchants import get_or_create_merchant
 logger = logging.getLogger(__name__)
 
 
+class UpdateLogMiddleware(BaseMiddleware):
+    """Записать в журнал начало и конец обработки апдейта.
+
+    ЗАЧЕМ. aiogram пишет только «апдейт обработан, длительность N». Если
+    обработчик НЕ ЗАВЕРШИЛСЯ, в журнале нет ничего: не видно даже, какую
+    кнопку нажали последней. Ровно на этом мы потеряли время при разборе
+    зависания бота: по логам было ясно, что после 16:32:30 бот молчит,
+    но что именно он делал — неизвестно. Теперь начало пишется отдельной
+    строкой, и строка начала без строки конца сразу называет застрявший
+    апдейт.
+
+    В журнал попадает только КНОПКА (callback data) и команда. Текст
+    сообщений не пишется: в нём бывают адреса кошельков и URL вебхука,
+    а журнал хостинга — не место для данных мерчанта.
+    """
+
+    async def __call__(
+        self,
+        handler: Callable[[TelegramObject, dict[str, Any]], Awaitable[Any]],
+        event: TelegramObject,
+        data: dict[str, Any],
+    ) -> Any:
+        logger.info("апдейт начат: %s", describe_update(event))
+        return await handler(event, data)
+
+
+def describe_update(event: TelegramObject) -> str:
+    """Короткое описание апдейта для журнала: кнопка, команда или вид события."""
+    callback = getattr(event, "data", None)
+    if callback:
+        return f"кнопка {callback}"
+    # Платежи Telegram приходят не текстом: без этих ветвей в журнале было бы
+    # просто «Message», и разбирать оплату звёздами пришлось бы наугад.
+    if getattr(event, "successful_payment", None) is not None:
+        return "платёж Telegram (успешный)"
+    if getattr(event, "pre_checkout_query", None) is not None:
+        return "проверка перед оплатой Telegram"
+    text = (getattr(event, "text", None) or "").strip()
+    if text.startswith("/"):
+        # Только имя команды: после него может идти аргумент с данными.
+        return f"команда {text.split()[0][:32]}"
+    if text:
+        return "сообщение с текстом (не пишется в журнал)"
+    return type(event).__name__
+
+
 class DbSessionMiddleware(BaseMiddleware):
     """Одна сессия БД на апдейт.
 
