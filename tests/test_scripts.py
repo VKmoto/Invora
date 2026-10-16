@@ -13,6 +13,7 @@ from scripts.check_database import (
     describe_url,
     normalize_url,
 )
+from scripts.check_tron_nodes import CANDIDATES, Verdict, build_parser, usable_for_blocks
 from scripts.inspect_indexes import CRITICAL, dialect_of
 
 from invora.core.config import Settings
@@ -23,6 +24,37 @@ DSN = f"postgresql://invora_user:{SECRET}@{HOST}:5432/invora"
 #: Пример с заведомо ненастоящим хостом: сканер секретов в тестах упаковки
 #: считает подозрительным DSN с паролем на реалистичном хосте, и это правильно.
 OTHER_DSN = f"postgres://invora_user:{SECRET}@{HOST}:5432/invora"
+
+
+class TestTronNodeChecker:
+    """Проверка скрипта подбора узлов Tron.
+
+    Скрипт не ходит в сеть в тестах: проверяется то, из-за чего он ошибается
+    молча — состав списка кандидатов и правило «что годится для блочного чтения».
+    """
+
+    def test_candidates_are_https_and_unique(self) -> None:
+        assert CANDIDATES, "список кандидатов пуст"
+        assert len(set(CANDIDATES)) == len(CANDIDATES), "есть повторы"
+        assert all(url.startswith("https://") for url in CANDIDATES)
+
+    def test_trongrid_is_not_offered_for_block_reading(self) -> None:
+        """TronGrid отдаёт блоки, но его квота нужна адресному режиму.
+
+        Если поставить его в список блочного чтения, вечером откажет основное —
+        адресное, — и платежи начнут находиться с задержкой.
+        """
+        verdicts = [
+            Verdict("https://api.trongrid.io", True, "блок 1"),
+            Verdict("https://tron-rpc.publicnode.com", True, "блок 2"),
+            Verdict("https://tron.drpc.org", False, "HTTP 400"),
+        ]
+        assert usable_for_blocks(verdicts) == ["https://tron-rpc.publicnode.com"]
+
+    def test_extra_nodes_are_accepted(self) -> None:
+        """Свой узел можно проверить, не правя скрипт."""
+        args = build_parser().parse_args(["--extra", "https://example.node"])
+        assert args.extra == ["https://example.node"]
 
 
 class TestNormalizeUrl:

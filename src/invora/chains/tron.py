@@ -19,6 +19,7 @@ import hashlib
 import logging
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -359,6 +360,16 @@ class TronClient:
         self._transport = transport
         self._concurrency = max(1, concurrency)
         self._block_rpc_urls = [url for url in (block_rpc_urls or []) if url.strip()]
+        #: Кому можно показывать ключ TronGrid. Ключ выдан для адресного чтения
+        #: (`/v1/...`), поэтому его получают узлы с «trongrid» в имени — то есть
+        #: те, для кого он и предназначен. Чужие блочные узлы ключа не получают:
+        #: иначе он уезжал бы третьим лицам, а ключ открывает платную квоту
+        #: владельца. См. `_headers`.
+        self._key_hosts = {
+            urlsplit(url).netloc
+            for url in self._urls + self._block_rpc_urls
+            if "trongrid" in urlsplit(url).netloc
+        }
         self._scan_mode = (
             scan_mode if scan_mode in (self.SCAN_ADDRESS, self.SCAN_BLOCK)
             else self.SCAN_ADDRESS
@@ -377,9 +388,17 @@ class TronClient:
         """Действующий режим чтения. Может смениться сам при недоступности v1."""
         return self._scan_mode
 
-    def _headers(self) -> dict[str, str]:
+    def _headers(self, url: str) -> dict[str, str]:
+        """Заголовки запроса к конкретному узлу.
+
+        КЛЮЧ TronGrid УХОДИТ ТОЛЬКО НА УЗЛЫ TronGrid. Заголовок ходил на любой
+        узел из списка, и пока в списке был один TronGrid, это было незаметно.
+        Как только в блочный список добавляются чужие узлы (а добавлять их надо:
+        у бесплатных к вечеру выбирается квота), ключ начал бы уезжать третьим
+        лицам: он даёт доступ к платной квоте владельца.
+        """
         headers = {"Content-Type": "application/json"}
-        if self._api_key:
+        if self._api_key and (urlsplit(url).netloc in self._key_hosts):
             headers["TRON-PRO-API-KEY"] = self._api_key
         return headers
 
@@ -436,7 +455,7 @@ class TronClient:
                         timeout=self._timeout, transport=self._transport
                     ) as client:
                         response = await client.post(
-                            url, json=payload, headers=self._headers()
+                            url, json=payload, headers=self._headers(url)
                         )
                         response.raise_for_status()
                     self._preferred = index
@@ -939,7 +958,7 @@ class TronClient:
                     timeout=self._timeout, transport=self._transport
                 ) as client:
                     response = await client.get(
-                        url, params=params, headers=self._headers()
+                        url, params=params, headers=self._headers(url)
                     )
                     if response.status_code in (404, 405, 501):
                         # Не «сломалось», а «здесь такого нет»: это признак

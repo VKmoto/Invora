@@ -19,6 +19,34 @@ from invora.chains.base import ChainError
 from invora.chains.tron import TronClient
 
 ADDRESS = "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t"
+GRID = "https://api.trongrid.io"
+PUBLIC = "https://tron-rpc.publicnode.com"
+
+
+class TestApiKeyGoesOnlyToTronGrid:
+    """Ключ TronGrid не уходит на чужие узлы.
+
+    ЗАЧЕМ. Заголовок `TRON-PRO-API-KEY` ставился на ЛЮБОЙ узел из списка.
+    Пока в списке был один TronGrid, это было незаметно; как только в блочный
+    список добавляются чужие узлы (а без них вечером не обойтись — у бесплатных
+    выбирается суточная квота), ключ начал бы уезжать третьим лицам. Ключ
+    открывает платную квоту владельца, поэтому это не косметика.
+    """
+
+    def test_key_is_sent_to_trongrid(self) -> None:
+        client = TronClient([GRID], api_key="secret-key", block_rpc_urls=[PUBLIC])
+        headers = client._headers(GRID + "/wallet/getnowblock")  # noqa: SLF001
+        assert headers["TRON-PRO-API-KEY"] == "secret-key"
+
+    def test_key_is_not_sent_to_a_third_party_node(self) -> None:
+        client = TronClient([GRID], api_key="secret-key", block_rpc_urls=[PUBLIC])
+        headers = client._headers(PUBLIC + "/wallet/getnowblock")  # noqa: SLF001
+        assert "TRON-PRO-API-KEY" not in headers
+
+    def test_without_a_key_there_is_nothing_to_leak(self) -> None:
+        client = TronClient([GRID], block_rpc_urls=[PUBLIC])
+        headers = client._headers(GRID + "/wallet/getnowblock")  # noqa: SLF001
+        assert "TRON-PRO-API-KEY" not in headers
 
 
 def limited_client(paths: list[str]) -> TronClient:
