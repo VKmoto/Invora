@@ -16,8 +16,16 @@ REQUIRED = {
     "sqlalchemy": "ORM",
     "alembic": "миграции",
     "httpx": "HTTP-клиент (сети и вебхуки)",
-    "aiogram": "Telegram-бот",
     "cryptography": "шифрование секретов и подпись вебхуков",
+}
+
+#: Нужны только тому, кто работает над ботом: extra `bot` в pyproject.
+#:
+#: Отдельный список, а не общий REQUIRED, потому что совет «поставь [dev]»
+#: на отсутствующем aiogram не помогал: aiogram живёт в extra `bot`, и для
+#: API с воркерами он не нужен вовсе (README, «Разработка»).
+BOT = {
+    "aiogram": "Telegram-бот",
 }
 
 DEV = {
@@ -43,11 +51,15 @@ def report(title: str, packages: dict[str, str]) -> list[str]:
 def main() -> int:
     print(f"Python {sys.version.split()[0]}  ({sys.executable})\n")
     missing = report("Runtime", REQUIRED)
+    bot_missing = report("Bot (нужен только боту)", BOT)
     missing += report("Development", DEV)
     print()
-    if missing:
+    if missing or bot_missing:
         print("Установить:")
-        print(f'  python -m pip install -e ".[dev]"')
+        if missing:
+            print('  python -m pip install -e ".[dev]"')
+        if bot_missing:
+            print('  python -m pip install -e ".[dev,bot]"   # для работы над ботом')
         print()
         print("Если pip висит — сеть закрыта песочницей: выполни команду")
         print("в обычном терминале вне агента.")
