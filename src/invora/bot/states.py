@@ -23,6 +23,8 @@ class InvoiceForm(StatesGroup):
     """Поиск счёта по номеру, который видит покупатель."""
 
     search = State()
+    #: Сумма для счёта, выставленного вручную: ждём число от мерчанта.
+    amount = State()
 
 
 class AdminForm(StatesGroup):

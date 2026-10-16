@@ -143,6 +143,20 @@ class TestPostgresDdl:
                 r"comment\s+VARCHAR\(256\)", ddl, re.IGNORECASE
             ), f"{name}: comment объявлен не как VARCHAR(256)"
 
+    def test_invoice_source_column_exists_on_both_dialects(
+        self, postgres_ddl: str, sqlite_ddl: str
+    ) -> None:
+        """Источник счёта — тоже добавленная колонка, и тоже в обеих ветках.
+
+        Проверяется по той же причине, что и комментарий к переводу: миграция
+        добавления колонки — ровно тот случай, когда на SQLite всё работает,
+        а на PostgreSQL колонки нет, и тесты этого не замечают.
+        """
+        for name, ddl in (("postgres", postgres_ddl), ("sqlite", sqlite_ddl)):
+            assert re.search(
+                r"source\s+VARCHAR\(16\)", ddl, re.IGNORECASE
+            ), f"{name}: колонки source нет в DDL"
+
     def test_all_tables_present(self, postgres_ddl: str) -> None:
         for table in (
             "merchants",

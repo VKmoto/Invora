@@ -334,6 +334,16 @@ class Invoice(TimestampMixin, Base):
     overpaid_raw: Mapped[int] = mapped_column(RawAmount, default=0, nullable=False)
 
     idempotency_key: Mapped[str | None] = mapped_column(String(128))
+
+    #: Откуда счёт пришёл: `api`, `bot` (выставлен вручную из меню мерчанта),
+    #: `bot_test` (тестовый платёж), `topup` (наш счёт на оплату пакета).
+    #:
+    #: Зачем отдельным полем, а не догадкой по ключу идемпотентности: по нему
+    #: считается ограничение на ручные счета из меню, и «источник» — это
+    #: свойство счёта, а не совпадение строк. У счетов, созданных до появления
+    #: поля, значение пустое: это честнее, чем приписать им API.
+    source: Mapped[str | None] = mapped_column(String(16))
+
     expires_at: Mapped[datetime] = mapped_column(UtcDateTime, nullable=False)
     paid_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
 

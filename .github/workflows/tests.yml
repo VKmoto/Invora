@@ -46,7 +46,31 @@ jobs:
   tests:
     name: Тесты
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
+
+    # PostgreSQL поднимается ЗДЕСЬ, а не «когда-нибудь на сервере». Без него
+    # 19 проверок (NUMERIC(38,0), SKIP LOCKED, частичные уникальные индексы
+    # с настоящей изоляцией) пропускались в каждом прогоне — то есть зелёный
+    # лог ничего о них не говорил. На живую базу они уже прогонялись и прошли.
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: invora
+          POSTGRES_PASSWORD: invora
+          POSTGRES_DB: invora_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U invora"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      INVORA_TEST_POSTGRES_URL: postgresql+asyncpg://invora:invora@127.0.0.1:5432/invora_test
+      # Пропускать нельзя: если DSN не подставился, тесты обязаны падать.
+      INVORA_REQUIRE_POSTGRES: "1"
 
     steps:
       - name: Получить код

@@ -1,4 +1,4 @@
-"""Тесты против настоящего PostgreSQL. Включаются только при заданном DSN.
+"""Тесты против настоящего PostgreSQL. Включаются заданным DSN.
 
 Все прочие тесты идут на SQLite, поэтому поведение, которое есть только
 в PostgreSQL, иначе осталось бы непроверенным: `NUMERIC(38,0)` для больших
@@ -8,6 +8,13 @@
 Запуск:
     $env:INVORA_TEST_POSTGRES_URL="postgresql+asyncpg://user:pass@host:5432/db"
     pytest tests/test_postgres_live.py -q
+
+ОНИ ПРОВЕРЯЮТСЯ НА ЖИВОЙ БАЗЕ AMVERA и уже один раз прошли против неё.
+«Пропущено 19» в обычном прогоне означает не «базу не проверить», а «DSN
+не подставлен». Поэтому в CI поднимается PostgreSQL, а прогон объявляется
+обязательным (`INVORA_REQUIRE_POSTGRES=1`): при пустом DSN тесты не
+пропускаются, а падают — набор, который пропускается всегда, ничего не
+проверяет, и заметить это по зелёному логу невозможно.
 
 БЕЗОПАСНОСТЬ: тесты работают в отдельной схеме `invora_test` и удаляют только
 её. Схема `public` не трогается никогда, поэтому запускать их можно и против
@@ -50,6 +57,11 @@ from invora.webhooks.dispatcher import WebhookDispatcher
 from invora.workers.delivery import WebhookDeliveryWorker
 
 URL_ENV = "INVORA_TEST_POSTGRES_URL"
+#: Флаг «пропускать нельзя». Ставится там, где база заведомо есть (CI): тесты,
+#: которые пропускаются всегда, ничего не проверяют, и «пропущено 19» в логе
+#: выглядит как порядок. Здесь лучше громкая ошибка: она означает, что прогон
+#: настроен неверно, а не что проверять нечего.
+REQUIRE_ENV = "INVORA_REQUIRE_POSTGRES"
 #: Отдельная схема: рабочая база не должна пострадать от прогона тестов.
 SCHEMA = "invora_test"
 
@@ -60,6 +72,13 @@ BSC_ASSET = Asset(network="bsc", symbol="USDT", contract=BSC_USDT, decimals=18)
 TEN_TOKENS = 10**19
 
 
+async def _service_wallet(session, network: str = "tron"):  # noqa: ANN001, ANN202
+    """Наш адрес приёма: в пульте он становится кошельком служебного мерчанта."""
+    return await billing.ensure_service_wallet(
+        session, network=network, address=USDT_CONTRACT
+    )
+
+
 def dsn() -> str | None:
     raw = os.environ.get(URL_ENV, "").strip()
     if not raw:
@@ -68,6 +87,18 @@ def dsn() -> str | None:
         return raw.replace("postgresql://", "postgresql+asyncpg://", 1)
     return raw
 
+
+def _required() -> bool:
+    return os.environ.get(REQUIRE_ENV, "").strip().lower() in ("1", "true", "yes")
+
+
+if dsn() is None and _required():
+    # Падение на сборке, а не пропуск: если прогон объявлен обязательным,
+    # отсутствие DSN — это ошибка настройки, и молчать о ней нельзя.
+    raise RuntimeError(
+        f"{REQUIRE_ENV} задан, но {URL_ENV} пуст: проверки PostgreSQL "
+        "обязаны выполняться, а не пропускаться"
+    )
 
 pytestmark = pytest.mark.skipif(
     dsn() is None,
@@ -450,26 +481,22 @@ class TestConcurrencyOfMoney:
 
         return list(await asyncio.gather(attempt(), attempt()))
 
-    async def _pay_for_package(self, factory, settings, telegram_id: int):  # noqa: ANN001
+    async def _pay_for_package(self, factory, telegram_id: int):  # noqa: ANN001
         """Свежий покупатель с оплаченным счётом на пополнение."""
         merchant_id = await self._merchant_id(factory, telegram_id)
         async with factory() as session:
             merchant = await session.get(Merchant, merchant_id)
+            # Наш адрес приёма — из пульта, то есть из базы: настройки в этом
+            # больше не участвуют, и счёт за пакет выставляется на кошелёк
+            # служебного мерчанта.
+            await _service_wallet(session)
             invoice, _ = await billing.create_topup_invoice(
-                session, settings, merchant, self.PACKAGE
+                session, merchant, self.PACKAGE
             )
             invoice.status = InvoiceStatus.PAID
             invoice.received_raw = invoice.amount_raw
             await session.commit()
             return merchant_id, invoice.id
-
-    @staticmethod
-    def _settings():  # noqa: ANN205
-        from invora.core.config import Settings
-
-        settings = Settings(secret_key=SecretBox.generate_key())
-        settings.company_wallets = f"tron:{USDT_CONTRACT}"
-        return settings
 
     # --- Механизмы: проверяются детерминированно --------------------------
 
@@ -480,9 +507,8 @@ class TestConcurrencyOfMoney:
         вообще нужна блокировка. База сама по себе такую вставку не запрещает:
         у движения нет уникальности по паре «мерчант + счёт».
         """
-        settings = self._settings()
         merchant_id, invoice_id = await self._pay_for_package(
-            pg_factory, settings, 771_001
+            pg_factory, 771_001
         )
 
         def entry(mark: str) -> LedgerEntry:
@@ -517,9 +543,8 @@ class TestConcurrencyOfMoney:
         `FOR UPDATE` не работал, она ответила бы мгновенно, и тест упал бы
         на отсутствии таймаута.
         """
-        settings = self._settings()
         _merchant_id, invoice_id = await self._pay_for_package(
-            pg_factory, settings, 771_002
+            pg_factory, 771_002
         )
 
         async with pg_factory() as holder:
@@ -599,9 +624,8 @@ class TestConcurrencyOfMoney:
         `FOR SHARE` с вставкой по ключу совместима, а с `FOR UPDATE` — нет,
         поэтому ожидание возникает ровно из-за блокировки в сервисе.
         """
-        settings = self._settings()
         merchant_id, invoice_id = await self._pay_for_package(
-            pg_factory, settings, 771_004
+            pg_factory, 771_004
         )
 
         async with pg_factory() as holder:
@@ -659,9 +683,8 @@ class TestConcurrencyOfMoney:
     async def test_two_confirmations_of_one_invoice_grant_once(self, pg_factory) -> None:
         """Две одновременные проверки одного счёта — одно начисление."""
         package = self.PACKAGE
-        settings = self._settings()
         merchant_id, _invoice_id = await self._pay_for_package(
-            pg_factory, settings, 770_002
+            pg_factory, 770_002
         )
 
         async def action(session):  # noqa: ANN001

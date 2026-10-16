@@ -11,7 +11,7 @@
 
 from __future__ import annotations
 
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 
 from aiogram import F, Router
 from aiogram.filters import StateFilter
@@ -19,13 +19,23 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from invora.attribution.base import AttributionError
 from invora.bot import keyboards, texts, ui
 from invora.bot.states import InvoiceForm
 from invora.core.assets import UnknownAsset, get_asset
 from invora.core.config import Settings
-from invora.core.money import to_raw
-from invora.db.models import InvoiceStatus, Merchant
-from invora.services.invoices import InvoiceError, cancel_invoice, create_invoice
+from invora.core.money import MoneyError, to_raw
+from invora.db.models import InvoiceStatus, Merchant, Wallet
+from invora.services.billing import BillingError
+from invora.services.invoices import (
+    INVOICE_SOURCE_BOT,
+    INVOICE_SOURCE_BOT_TEST,
+    InvoiceError,
+    cancel_invoice,
+    confirmations_for,
+    create_invoice,
+    manual_invoices_count,
+)
 from invora.services.merchants import (
     MerchantError,
     invoice_card,
@@ -47,6 +57,16 @@ DEMO_AMOUNT = Decimal("0.01")
 
 #: Срок жизни тестового счёта: полчаса, чтобы успеть оплатить и увидеть.
 DEMO_TTL_SECONDS = 1800
+
+#: Что сказать, если сумму не удалось разобрать. Отдельным текстом, потому
+#: что это самая частая ошибка ввода, и в ней нужно назвать и формат, и предел
+#: знаков после запятой — иначе человек будет перебирать варианты.
+BAD_AMOUNT_HINT = (
+    "Сумму нужно прислать числом: например <code>1.5</code> или "
+    "<code>0,5</code>.\n\n"
+    "Ограничение одно: знаков после запятой не больше, чем у актива "
+    "(у USDT — шесть)."
+)
 
 
 @router.callback_query(F.data == "menu:payments")
@@ -137,6 +157,215 @@ async def cancel_card(
             _card_markup(card),
         )
     await callback.answer("Счёт отменён")
+
+
+@router.callback_query(F.data == "menu:new_invoice")
+async def new_invoice(
+    callback: CallbackQuery,
+    session: AsyncSession,
+    merchant: Merchant,
+    state: FSMContext,
+    settings: Settings,
+) -> None:
+    """Выставить счёт вручную — без API и без кода на стороне мерчанта.
+
+    ЗАЧЕМ ЭТО В БОТЕ. Пока интеграция не написана, единственный способ
+    увидеть своими глазами, как работает приём в конкретной сети, — выставить
+    счёт руками. Тестовый платёж для этого тоже годится, но он всегда на
+    минимальную сумму и с одним подтверждением: по нему не видно ни того,
+    как ведёт себя счёт на настоящую сумму, ни того, что увидит покупатель.
+
+    ПОЧЕМУ СЧЕТОВ ДЕСЯТЬ. Счёт из меню — инструмент знакомства, а не замена
+    API: без ограничения бот стал бы бесплатным генератором счетов в обход
+    интеграции, и по журналу нельзя было бы понять, пользуются API или
+    щёлкают кнопки. Предел задаётся настройкой, чтобы владелец сервиса мог
+    его поднять, не трогая код.
+    """
+    if callback.message is None:
+        await callback.answer("Недоступно", show_alert=True)
+        return
+    limit = settings.manual_invoice_limit
+    left = await _manual_invoices_left(session, merchant, settings)
+    if left <= 0 and limit > 0:
+        await ui.safe_edit(
+            callback.message,
+            texts.manual_invoices_exhausted_text(limit=limit),
+            keyboards.back_to_menu(),
+        )
+        await callback.answer()
+        return
+    wallets = await list_wallets(session, merchant)
+    if not wallets:
+        await ui.safe_edit(
+            callback.message,
+            "➕ <b>Новый счёт</b>\n\n"
+            "Счёт выставляется на ваш кошелёк — адрес, куда принимать оплату. "
+            "Добавьте кошелёк и вернитесь сюда.",
+            keyboards.wallets_menu([]),
+        )
+        await callback.answer()
+        return
+    if len(wallets) > 1:
+        await ui.safe_edit(
+            callback.message,
+            "➕ <b>Новый счёт</b>\n\nВ какой сети выставить счёт?",
+            keyboards.invoice_wallets_menu(wallets),
+        )
+        await callback.answer()
+        return
+    await _ask_amount(callback, state, wallets[0], left=left)
+
+
+@router.callback_query(F.data.startswith("inv:net:"))
+async def choose_invoice_wallet(
+    callback: CallbackQuery,
+    session: AsyncSession,
+    merchant: Merchant,
+    state: FSMContext,
+    settings: Settings,
+) -> None:
+    """Кошелёк для счёта: идентификатор ищется среди СВОИХ кошельков.
+
+    Данные кнопки приходят извне и могут быть любыми: подстановка чужого
+    идентификатора выставила бы счёт на чужой адрес.
+    """
+    if callback.data is None:
+        await callback.answer("Недоступно", show_alert=True)
+        return
+    wallet = await _own_wallet(session, merchant, callback.data.rsplit(":", 1)[1])
+    if wallet is None:
+        await callback.answer("Кошелёк не найден", show_alert=True)
+        return
+    # Предел проверяется и здесь: между открытием экрана и нажатием кнопки
+    # мерчант мог израсходовать остаток в другом окне.
+    left = await _manual_invoices_left(session, merchant, settings)
+    if left <= 0 and settings.manual_invoice_limit > 0:
+        await callback.answer(
+            "Ручные счета из меню израсходованы", show_alert=True
+        )
+        return
+    await _ask_amount(callback, state, wallet, left=left)
+
+
+async def _manual_invoices_left(
+    session: AsyncSession, merchant: Merchant, settings: Settings
+) -> int:
+    """Сколько ручных счетов осталось. Ноль в настройке — без ограничения.
+
+    Возвращается большое число вместо минуса: вызывающему важно «хватает ли»,
+    и отрицательный остаток превращался бы в отдельную ветку проверок.
+    """
+    if settings.manual_invoice_limit <= 0:
+        return 10**9
+    used = await manual_invoices_count(session, merchant.id)
+    return max(0, settings.manual_invoice_limit - used)
+
+
+async def _ask_amount(
+    callback: CallbackQuery, state: FSMContext, wallet: Wallet, *, left: int
+) -> None:
+    """Спросить сумму и запомнить выбранный кошелёк в состоянии диалога."""
+    await state.set_state(InvoiceForm.amount)
+    await state.update_data(invoice_wallet_id=wallet.id)
+    if callback.message is not None:
+        await ui.safe_edit(
+            callback.message,
+            texts.new_invoice_amount_text(wallet, left=left),
+            keyboards.cancel_only(),
+        )
+    await callback.answer()
+
+
+@router.message(StateFilter(InvoiceForm.amount), F.text, ~F.text.startswith("/"))
+async def create_manual_invoice(
+    message: Message,
+    state: FSMContext,
+    session: AsyncSession,
+    merchant: Merchant,
+    settings: Settings,
+) -> None:
+    """Создать счёт на присланную сумму и показать обычную карточку счёта.
+
+    Счёт НАСТОЯЩИЙ: он идёт тем же путём, что счёт из API, — сопоставление,
+    подтверждения, вебхук. Именно поэтому он годится для проверки сети:
+    мерчант видит не макет, а то же, что увидит его покупатель.
+    """
+    await ui.drop_incoming(message)
+    data = await state.get_data()
+    wallet = await _own_wallet(session, merchant, data.get("invoice_wallet_id"))
+    if wallet is None:
+        await state.clear()
+        await ui.say(
+            message,
+            "Кошелёк больше не доступен — начните заново.",
+            reply_markup=keyboards.back_to_menu(),
+        )
+        return
+    try:
+        asset = get_asset(wallet.network, wallet.asset)
+    except UnknownAsset as exc:
+        await state.clear()
+        await ui.say(
+            message,
+            f"⚠️ {texts.esc(str(exc))}",
+            reply_markup=keyboards.back_to_menu(),
+        )
+        return
+
+    amount_raw = _amount_to_raw(message.text or "", asset)
+    if amount_raw is None:
+        # Состояние НЕ сбрасываем: сумму легко перепутать или прислать
+        # с лишними знаками, и начинать из-за опечатки заново незачем.
+        await ui.say(message, BAD_AMOUNT_HINT, reply_markup=keyboards.cancel_only())
+        return
+
+    # Предел проверяется ЕЩЁ РАЗ, прямо перед созданием: между вопросом о сумме
+    # и ответом мог пройти не один час, а состояние в базе за это время
+    # изменилось. Проверка «на входе» без этой была бы украшением.
+    if settings.manual_invoice_limit > 0:
+        used = await manual_invoices_count(session, merchant.id)
+        if used >= settings.manual_invoice_limit:
+            await state.clear()
+            await ui.say(
+                message,
+                texts.manual_invoices_exhausted_text(
+                    limit=settings.manual_invoice_limit
+                ),
+                reply_markup=keyboards.back_to_menu(),
+            )
+            return
+
+    try:
+        invoice, _allocation, _created = await create_invoice(
+            session,
+            merchant=merchant,
+            wallet=wallet,
+            asset=asset,
+            amount_base_raw=amount_raw,
+            # Та же глубина подтверждений, что у счёта из API: иначе проверка
+            # показывала бы не то, что будет у клиента.
+            confirmations_required=confirmations_for(settings, asset),
+            ttl_seconds=settings.invoice_ttl_seconds,
+            tolerance_bps=settings.default_tolerance_bps,
+            source=INVOICE_SOURCE_BOT,
+        )
+    except (BillingError, AttributionError) as exc:
+        # Тарифный отказ или исчерпанная ёмкость сумм — не поломка: мерчант
+        # должен увидеть причину, а не пустой экран.
+        await state.clear()
+        await ui.say(
+            message,
+            f"⛔️ {texts.esc(str(exc))}",
+            reply_markup=keyboards.back_to_menu(),
+        )
+        return
+
+    await state.clear()
+    # Фиксация до ответа: показывать счёт, которого нет в базе, нельзя —
+    # мерчант заплатит по нему и не найдёт.
+    await session.commit()
+    card = await invoice_card(session, merchant, invoice_id=invoice.id)
+    await ui.say(message, texts.invoice_card_text(card), reply_markup=_card_markup(card))
 
 
 @router.callback_query(F.data == "pay:find")
@@ -266,6 +495,7 @@ async def _issue_demo(
         confirmations_required=1,
         ttl_seconds=DEMO_TTL_SECONDS,
         tolerance_bps=100,
+        source=INVOICE_SOURCE_BOT_TEST,
     )
     # Фиксация до показа: счёт обязан существовать в базе к моменту, когда
     # мерчант увидит сумму. Иначе он заплатит по счёту, которого нет.
@@ -400,3 +630,35 @@ def _card_markup(card):  # noqa: ANN001, ANN202 — карточка счёта
         invoice_id=card.invoice.id,
         cancellable=card.invoice.status is InvoiceStatus.PENDING,
     )
+
+
+async def _own_wallet(session: AsyncSession, merchant: Merchant, raw_id: object) -> Wallet | None:
+    """Кошелёк мерчанта по идентификатору из callback-данных или состояния.
+
+    Идентификатор приходит извне, поэтому ищется СРЕДИ СВОИХ: подстановка
+    чужого выставила бы счёт на адрес, которого мерчант не контролирует.
+    """
+    try:
+        wallet_id = int(raw_id)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+    wallets = await list_wallets(session, merchant)
+    return next((item for item in wallets if item.id == wallet_id), None)
+
+
+def _amount_to_raw(text: str, asset) -> int | None:  # noqa: ANN001 — Asset из core.money
+    """Сумма из сообщения в младшие единицы. None — разобрать не удалось.
+
+    Запятая принимается как десятичный разделитель: по-русски пишут «0,5»,
+    и отказ из-за неё выглядел бы поломкой бота. Пробелы внутри числа
+    убираются по той же причине («1 000» — это тысяча, а не ошибка).
+    """
+    cleaned = text.strip().replace(",", ".").replace(" ", "").replace("\u00a0", "")
+    if not cleaned:
+        return None
+    try:
+        raw = to_raw(Decimal(cleaned), asset.decimals)
+    except (InvalidOperation, MoneyError, ValueError):
+        return None
+    # Ноль и отрицательное — не сумма: счёт на них выставить нечем.
+    return raw if raw > 0 else None

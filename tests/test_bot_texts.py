@@ -479,6 +479,9 @@ def _keyboard_samples() -> dict[str, tuple[InlineKeyboardMarkup, ...]]:
                 packages=catalog, can_pay_crypto=False, can_pay_stars=False
             ),
         ),
+        "keyboards.tariff_networks": many(
+            keyboards.tariff_networks(package_id="start", networks=["tron", "bsc"])
+        ),
         "keyboards.topup_menu": many(keyboards.topup_menu(package_id="start")),
         "keyboards.payments_menu": many(
             # Одна страница: листания нет.
@@ -488,6 +491,16 @@ def _keyboard_samples() -> dict[str, tuple[InlineKeyboardMarkup, ...]]:
             # Последняя страница: только «назад».
             keyboards.payments_menu([payment_row], page=2, pages=3),
             keyboards.payments_menu([], page=0, pages=1),
+        ),
+        "keyboards.invoice_wallets_menu": many(
+            keyboards.invoice_wallets_menu(
+                [
+                    sample_wallet(),
+                    sample_wallet(
+                        2, network="bsc", asset="USDT", address="0x" + "22" * 20
+                    ),
+                ]
+            )
         ),
         "keyboards.invoice_card_menu": many(
             keyboards.invoice_card_menu(invoice_id=invoice.id),

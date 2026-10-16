@@ -26,7 +26,13 @@ from invora.db.models import (
     TransactionStatus,
     utcnow,
 )
-from invora.services.invoices import create_invoice
+from invora.services.invoices import (
+    INVOICE_SOURCE_API,
+    INVOICE_SOURCE_BOT,
+    INVOICE_SOURCE_BOT_TEST,
+    create_invoice,
+    manual_invoices_count,
+)
 from invora.services.merchants import (
     MerchantError,
     add_wallet,
@@ -498,6 +504,141 @@ class TestCancel:
 
         assert invoice.status is InvoiceStatus.CONFIRMING
         assert callback.last_answer[0], "бот промолчал вместо объяснения"
+
+
+class TestManualInvoice:
+    """Счёт из меню: сеть, сумма, настоящий счёт и предел ручных счетов.
+
+    Зачем этот путь вообще есть: пока интеграция не написана, проверить сеть
+    можно только руками. Счёт при этом настоящий — тот же путь, что у клиента.
+    """
+
+    async def test_without_wallets_it_says_what_to_do(self, session, merchant) -> None:
+        callback = FakeCallbackQuery(data="menu:new_invoice", message=FakeMessage())
+
+        await handler.new_invoice(callback, session, merchant, FakeState(), Settings(secret_key=""))
+
+        assert "Добавьте кошелёк" in callback.message.last_edit.text
+        assert "wallet:add" in callback_data_of(callback.message.last_edit.markup)
+
+    async def test_several_wallets_asks_the_network(self, session, merchant) -> None:
+        await _wallet(session, merchant)
+        await add_wallet(
+            session,
+            merchant,
+            network="bsc",
+            asset_symbol="USDT",
+            address="0x" + "22" * 20,
+        )
+        callback = FakeCallbackQuery(data="menu:new_invoice", message=FakeMessage())
+
+        await handler.new_invoice(callback, session, merchant, FakeState(), Settings(secret_key=""))
+
+        markup = callback_data_of(callback.message.last_edit.markup)
+        assert sum(1 for value in markup if value.startswith("inv:net:")) == 2
+
+    async def test_amount_becomes_a_real_invoice(self, session, merchant) -> None:
+        """Счёт настоящий: он идёт тем же путём, что счёт из API."""
+        wallet = await _wallet(session, merchant)
+        state = FakeState()
+        callback = FakeCallbackQuery(data="menu:new_invoice", message=FakeMessage())
+        await handler.new_invoice(callback, session, merchant, state, Settings(secret_key=""))
+        message = FakeMessage(text="1,5")
+
+        await handler.create_manual_invoice(message, state, session, merchant, Settings(secret_key=""))
+
+        invoice = (await session.execute(select(Invoice))).scalars().one()
+        assert invoice.wallet_id == wallet.id
+        assert invoice.amount_base_raw == to_raw(Decimal("1.5"), 6)
+        assert invoice.source == INVOICE_SOURCE_BOT
+        # Дальше — обычная карточка: тем же экраном пользуется клиентский платёж.
+        assert "Счёт" in message.last_sent.text
+        assert f"pay:cancel_ask:{invoice.id}" in callback_data_of(message.last_sent.markup)
+
+    async def test_bad_amount_keeps_the_dialog_open(self, session, merchant) -> None:
+        """Опечатка в сумме не должна заставлять начинать заново."""
+        await _wallet(session, merchant)
+        state = FakeState()
+        callback = FakeCallbackQuery(data="menu:new_invoice", message=FakeMessage())
+        await handler.new_invoice(callback, session, merchant, state, Settings(secret_key=""))
+        message = FakeMessage(text="полтора")
+
+        await handler.create_manual_invoice(message, state, session, merchant, Settings(secret_key=""))
+
+        assert "например" in message.last_sent.text
+        assert state.state is not None, "состояние сброшено из-за опечатки"
+        assert (await session.execute(select(Invoice))).scalars().all() == []
+
+    async def test_limit_stops_the_extra_invoice(self, session, merchant) -> None:
+        """Одиннадцатый ручной счёт не выставляется, и причина названа."""
+        wallet = await _wallet(session, merchant)
+        for _ in range(10):
+            await create_invoice(
+                session,
+                merchant=merchant,
+                wallet=wallet,
+                asset=USDT,
+                amount_base_raw=to_raw(Decimal("10"), 6),
+                confirmations_required=19,
+                ttl_seconds=1800,
+                tolerance_bps=100,
+                source=INVOICE_SOURCE_BOT,
+            )
+        await session.flush()
+        callback = FakeCallbackQuery(data="menu:new_invoice", message=FakeMessage())
+
+        await handler.new_invoice(callback, session, merchant, FakeState(), Settings(secret_key=""))
+
+        text = callback.message.last_edit.text
+        assert "больше нет" in text
+        assert "не ограничены" in text, "не сказано, что API работает как обычно"
+        # И через ввод суммы тоже не создаётся: проверка стоит и там.
+        state = FakeState(data={"invoice_wallet_id": wallet.id})
+        message = FakeMessage(text="1")
+        await handler.create_manual_invoice(message, state, session, merchant, Settings(secret_key=""))
+        assert len((await session.execute(select(Invoice))).scalars().all()) == 10
+
+    async def test_limit_counts_only_manual_invoices(self, session, merchant) -> None:
+        """Тестовые счета и счета из API предел не расходуют."""
+        wallet = await _wallet(session, merchant)
+        for source in (INVOICE_SOURCE_BOT_TEST, INVOICE_SOURCE_API, None):
+            await create_invoice(
+                session,
+                merchant=merchant,
+                wallet=wallet,
+                asset=USDT,
+                amount_base_raw=to_raw(Decimal("10"), 6),
+                confirmations_required=19,
+                ttl_seconds=1800,
+                tolerance_bps=100,
+                source=source,
+            )
+        await session.flush()
+
+        assert await manual_invoices_count(session, merchant.id) == 0
+
+    async def test_zero_limit_means_no_limit(self, session, merchant) -> None:
+        """Ноль в настройке — «без ограничения»: владелец снимает предел сам."""
+        wallet = await _wallet(session, merchant)
+        for _ in range(11):
+            await create_invoice(
+                session,
+                merchant=merchant,
+                wallet=wallet,
+                asset=USDT,
+                amount_base_raw=to_raw(Decimal("10"), 6),
+                confirmations_required=19,
+                ttl_seconds=1800,
+                tolerance_bps=100,
+                source=INVOICE_SOURCE_BOT,
+            )
+        await session.flush()
+        settings = Settings(secret_key="", manual_invoice_limit=0)
+        callback = FakeCallbackQuery(data="menu:new_invoice", message=FakeMessage())
+
+        await handler.new_invoice(callback, session, merchant, FakeState(), settings)
+
+        assert "Осталось ручных счетов" in callback.message.last_edit.text
 
 
 class TestCodeSample:

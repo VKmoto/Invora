@@ -16,6 +16,7 @@ from decimal import Decimal
 from types import SimpleNamespace
 
 import pytest
+from sqlalchemy import select
 
 from invora.bot import texts
 from invora.bot.handlers import tariff as handler
@@ -24,6 +25,7 @@ from invora.core.config import Settings
 from invora.core.money import Asset, to_raw
 from invora.core.tariffs import (
     CURRENCY,
+    DECIMALS,
     FREE_INVOICES_PER_MONTH,
     GRACE_DAYS,
     PACKAGE_SPECS,
@@ -52,6 +54,20 @@ USDT_CONTRACT = "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t"
 USDT = Asset(network="tron", symbol="USDT", contract=USDT_CONTRACT, decimals=6)
 START = find_package("start")
 COMPANY_ADDRESS = "TF2Hxh3wAqWdQrUp4572DapTypv6G9zANf"
+#: Адрес для второй сети: у BSC своя форма записи, и адрес Tron там не примут.
+BSC_ADDRESS = "0x" + "22" * 20
+
+
+async def _service_wallet(session, network: str = "tron"):  # noqa: ANN001, ANN202
+    """Наш адрес приёма оплаты за пакеты.
+
+    В пульте такой адрес сразу становится кошельком служебного мерчанта —
+    из этого же списка берётся, в каких сетях предлагать оплату криптой.
+    """
+    address = BSC_ADDRESS if network == "bsc" else COMPANY_ADDRESS
+    return await billing.ensure_service_wallet(
+        session, network=network, address=address
+    )
 
 
 async def _wallet(session, merchant):  # noqa: ANN001, ANN202
@@ -375,6 +391,25 @@ class TestPriceIsComputedFromOneNumber:
         with pytest.raises(ValidationError):
             Settings(price_per_invoice="0.0000001")
 
+    def test_star_prices_cover_the_holding_period(self) -> None:
+        """Звёзды дороже крипты на 10–20 %: это плата за холд 21 день.
+
+        Доход на звезду у Telegram фиксированный (порядка $0.013), поэтому
+        «дороже» считается в деньгах, а не в числе звёзд. Проверка нужна
+        потому, что связь между двумя ценами ниоткуда не видна: правя одну,
+        вторую легко забыть — а тогда пакет за звёзды продавался бы дешевле,
+        чем за крипту, и ожидание вывода оплачивали бы мы.
+        """
+        star_usd = Decimal("0.013")
+        unit = Decimal(10**DECIMALS)
+        for package in packages():
+            received = Decimal(package.stars) * star_usd
+            price = Decimal(package.price_minor) / unit
+            markup = (received - price) / price
+            assert Decimal("0.10") <= markup <= Decimal("0.20"), (
+                f"{package.title}: надбавка за холд {markup:.1%} вне полосы 10–20 %"
+            )
+
     def test_price_and_packages_agree_with_billing(self) -> None:
         """Цена за счёт в младших единицах — та же арифметика, что и в балансе."""
         assert to_minor(Decimal("0.02")) == 20_000
@@ -385,10 +420,10 @@ class TestCryptoTopUp:
     async def test_topup_invoice_uses_our_address_and_names_the_buyer(
         self, session, merchant, settings
     ) -> None:
-        settings.company_wallets = f"tron:{COMPANY_ADDRESS}"
+        await _service_wallet(session)
 
         invoice, created = await billing.create_topup_invoice(
-            session, settings, merchant, START
+            session, merchant, START
         )
         await session.flush()
 
@@ -404,19 +439,19 @@ class TestCryptoTopUp:
         self, session, merchant, settings
     ) -> None:
         """Повторное нажатие не должно создавать второй счёт."""
-        settings.company_wallets = f"tron:{COMPANY_ADDRESS}"
-        first, _ = await billing.create_topup_invoice(session, settings, merchant, START)
+        await _service_wallet(session)
+        first, _ = await billing.create_topup_invoice(session, merchant, START)
         await session.flush()
         second, created = await billing.create_topup_invoice(
-            session, settings, merchant, START
+            session, merchant, START
         )
 
         assert not created
         assert second.id == first.id
 
     async def test_unpaid_invoice_does_not_grant(self, session, merchant, settings) -> None:
-        settings.company_wallets = f"tron:{COMPANY_ADDRESS}"
-        await billing.create_topup_invoice(session, settings, merchant, START)
+        await _service_wallet(session)
+        await billing.create_topup_invoice(session, merchant, START)
         await session.flush()
 
         with pytest.raises(billing.BillingError, match="не подтверждена"):
@@ -426,8 +461,8 @@ class TestCryptoTopUp:
 
     async def test_paid_invoice_grants_exactly_once(self, session, merchant, settings) -> None:
         """Повторная проверка не должна начислять пакет второй раз."""
-        settings.company_wallets = f"tron:{COMPANY_ADDRESS}"
-        invoice, _ = await billing.create_topup_invoice(session, settings, merchant, START)
+        await _service_wallet(session)
+        invoice, _ = await billing.create_topup_invoice(session, merchant, START)
         invoice.status = InvoiceStatus.PAID
         invoice.received_raw = invoice.amount_raw
         await session.flush()
@@ -442,9 +477,8 @@ class TestCryptoTopUp:
         assert await billing.balance_minor(session, merchant.id) == START.price_minor
 
     async def test_unconfigured_network_is_refused(self, session, merchant, settings) -> None:
-        settings.company_wallets = ""
         with pytest.raises(billing.BillingError, match="не настроена"):
-            await billing.create_topup_invoice(session, settings, merchant, START)
+            await billing.create_topup_invoice(session, merchant, START)
 
     async def test_underpaid_topup_does_not_grant(self, session, merchant, settings) -> None:
         """Счёт за пакет, закрытый копеечным переводом, пакета не даёт.
@@ -453,8 +487,8 @@ class TestCryptoTopUp:
         за 5 USDT закрылся переводом на копейки. Начислить по такому счёту
         полный пакет значило бы подарить его.
         """
-        settings.company_wallets = f"tron:{COMPANY_ADDRESS}"
-        invoice, _ = await billing.create_topup_invoice(session, settings, merchant, START)
+        await _service_wallet(session)
+        invoice, _ = await billing.create_topup_invoice(session, merchant, START)
         invoice.status = InvoiceStatus.PAID
         invoice.received_raw = 1_000  # копейки против цены пакета
         await session.flush()
@@ -471,13 +505,13 @@ class TestCryptoTopUp:
         в список активных, и деньги уйдут в несопоставленные. Поэтому на новое
         нажатие выставляется НОВЫЙ счёт.
         """
-        settings.company_wallets = f"tron:{COMPANY_ADDRESS}"
-        first, _ = await billing.create_topup_invoice(session, settings, merchant, START)
+        await _service_wallet(session)
+        first, _ = await billing.create_topup_invoice(session, merchant, START)
         first.status = InvoiceStatus.EXPIRED
         await session.flush()
 
         second, created = await billing.create_topup_invoice(
-            session, settings, merchant, START
+            session, merchant, START
         )
 
         assert second.id != first.id, "вернулся истёкший счёт"
@@ -488,8 +522,8 @@ class TestCryptoTopUp:
         self, session, merchant, settings
     ) -> None:
         """Мерчант может закрыть бота — пакет обязан начислиться сам."""
-        settings.company_wallets = f"tron:{COMPANY_ADDRESS}"
-        invoice, _ = await billing.create_topup_invoice(session, settings, merchant, START)
+        await _service_wallet(session)
+        invoice, _ = await billing.create_topup_invoice(session, merchant, START)
         invoice.status = InvoiceStatus.PAID
         invoice.received_raw = invoice.amount_raw
         await session.flush()
@@ -595,11 +629,8 @@ class TestTariffScreen:
 
     async def test_screen_opens_and_offers_both_payments(self, session, merchant) -> None:
         callback = FakeCallbackQuery(data="menu:tariff", message=FakeMessage())
-        settings = Settings(
-            secret_key="",
-            telegram_bot_token="123:abc",
-            company_wallets=f"tron:{COMPANY_ADDRESS}",
-        )
+        await _service_wallet(session)
+        settings = Settings(secret_key="", telegram_bot_token="123:abc")
 
         await handler.show_tariff(callback, session, merchant, settings)
 
@@ -612,7 +643,7 @@ class TestTariffScreen:
     async def test_no_payment_methods_means_no_buttons(self, session, merchant) -> None:
         """Кнопка оплаты, которая ведёт в отказ, хуже её отсутствия."""
         callback = FakeCallbackQuery(data="menu:tariff", message=FakeMessage())
-        settings = Settings(secret_key="", telegram_bot_token="", company_wallets="")
+        settings = Settings(secret_key="", telegram_bot_token="")
 
         await handler.show_tariff(callback, session, merchant, settings)
 
@@ -620,11 +651,63 @@ class TestTariffScreen:
         assert "tariff:pay:crypto" not in markup
         assert "tariff:pay:stars" not in markup
 
+    async def test_two_networks_means_a_question_not_a_guess(
+        self, session, merchant
+    ) -> None:
+        """Счёт выставляется в ОДНОЙ сети: выбирать её за покупателя нельзя.
+
+        Раньше сеть бралась из настроек (первая в списке), и покупатель, у
+        которого есть кошелёк только в TON, получал счёт в Tron. Теперь сеть
+        спрашивают, если наши адреса есть в нескольких.
+        """
+        await _service_wallet(session, network="tron")
+        await _service_wallet(session, network="bsc")
+        callback = FakeCallbackQuery(
+            data="tariff:pay:crypto:start", message=FakeMessage()
+        )
+        settings = Settings(secret_key="")
+
+        await handler.pay_crypto(callback, session, merchant, settings)
+
+        markup = str(callback.message.last_edit.markup)
+        assert "tariff:net:start:tron" in markup
+        assert "tariff:net:start:bsc" in markup
+        # И ни одного счёта до выбора сети.
+        assert (await session.execute(select(Invoice))).scalars().all() == []
+
+    async def test_chosen_network_is_used_for_the_invoice(
+        self, session, merchant
+    ) -> None:
+        await _service_wallet(session, network="tron")
+        await _service_wallet(session, network="bsc")
+        callback = FakeCallbackQuery(data="tariff:net:start:bsc", message=FakeMessage())
+        settings = Settings(secret_key="")
+
+        await handler.pay_crypto_in_network(callback, session, merchant, settings)
+
+        invoice = (await session.execute(select(Invoice))).scalars().one()
+        assert invoice.network == "bsc"
+        assert "bsc" in callback.message.last_edit.text.lower()
+
+    async def test_network_without_our_address_is_refused(
+        self, session, merchant
+    ) -> None:
+        """Данные кнопки приходят извне: сети без нашего адреса не бывает."""
+        await _service_wallet(session, network="tron")
+        callback = FakeCallbackQuery(data="tariff:net:start:bsc", message=FakeMessage())
+        settings = Settings(secret_key="")
+
+        await handler.pay_crypto_in_network(callback, session, merchant, settings)
+
+        assert callback.last_answer[0], "бот промолчал вместо объяснения"
+        assert (await session.execute(select(Invoice))).scalars().all() == []
+
     async def test_crypto_button_shows_the_invoice(self, session, merchant) -> None:
         callback = FakeCallbackQuery(
             data="tariff:pay:crypto:start", message=FakeMessage()
         )
-        settings = Settings(secret_key="", company_wallets=f"tron:{COMPANY_ADDRESS}")
+        await _service_wallet(session)
+        settings = Settings(secret_key="")
 
         await handler.pay_crypto(callback, session, merchant, settings)
 
@@ -636,8 +719,8 @@ class TestTariffScreen:
     async def test_check_before_payment_answers_without_granting(
         self, session, merchant, settings
     ) -> None:
-        settings.company_wallets = f"tron:{COMPANY_ADDRESS}"
-        await billing.create_topup_invoice(session, settings, merchant, START)
+        await _service_wallet(session)
+        await billing.create_topup_invoice(session, merchant, START)
         await session.flush()
         callback = FakeCallbackQuery(data="tariff:check:start", message=FakeMessage())
 
@@ -649,8 +732,8 @@ class TestTariffScreen:
     async def test_check_after_payment_grants_and_reports(
         self, session, merchant, settings
     ) -> None:
-        settings.company_wallets = f"tron:{COMPANY_ADDRESS}"
-        invoice, _ = await billing.create_topup_invoice(session, settings, merchant, START)
+        await _service_wallet(session)
+        invoice, _ = await billing.create_topup_invoice(session, merchant, START)
         invoice.status = InvoiceStatus.PAID
         invoice.received_raw = invoice.amount_raw
         await session.flush()

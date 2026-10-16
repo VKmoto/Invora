@@ -38,6 +38,7 @@ def main_menu(*, admin: bool = False) -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
     builder.button(text="📊 Статистика", callback_data="menu:stats")
     builder.button(text="🧾 Платежи", callback_data="menu:payments")
+    builder.button(text="➕ Создать счёт", callback_data="menu:new_invoice")
     builder.button(text="👛 Кошельки", callback_data="menu:wallets")
     builder.button(text="🔑 API-ключи", callback_data="menu:keys")
     builder.button(text="🔔 Вебхук", callback_data="menu:webhook")
@@ -47,9 +48,27 @@ def main_menu(*, admin: bool = False) -> InlineKeyboardMarkup:
     builder.button(text="❓ Помощь", callback_data="menu:help")
     if admin:
         builder.button(text="🛠 Пульт", callback_data="admin:main")
-        builder.adjust(2, 2, 2, 1, 1, 1, 1)
+        builder.adjust(2, 2, 2, 2, 1, 1)
     else:
-        builder.adjust(2, 2, 2, 1, 1, 1)
+        builder.adjust(2, 2, 2, 2, 1)
+    return builder.as_markup()
+
+
+def invoice_wallets_menu(wallets) -> InlineKeyboardMarkup:  # noqa: ANN001
+    """Выбор кошелька для счёта, выставленного вручную.
+
+    Нужен, когда кошельков несколько: счёт выставляется на конкретный адрес,
+    и «взять первый» значит однажды выставить счёт не в той сети. Сеть и актив
+    стоят в подписи — выбор видно до нажатия, а не после.
+    """
+    builder = InlineKeyboardBuilder()
+    for wallet in wallets:
+        builder.button(
+            text=f"{wallet.network.upper()} · {wallet.asset}",
+            callback_data=f"inv:net:{wallet.id}",
+        )
+    builder.button(text="🏠 В меню", callback_data="menu:main")
+    builder.adjust(1)
     return builder.as_markup()
 
 
@@ -114,6 +133,22 @@ def tariff_menu(
             )
     builder.adjust(1)
     builder.button(text="🏠 В меню", callback_data="menu:main")
+    return builder.as_markup()
+
+
+def tariff_networks(*, package_id: str, networks: Sequence[str]) -> InlineKeyboardMarkup:
+    """Выбор сети для оплаты пакета криптой.
+
+    Кнопка на каждую сеть, где у владельца сервиса есть адрес приёма. Сеть
+    в подписи — чтобы выбор был виден до нажатия, а не после.
+    """
+    builder = InlineKeyboardBuilder()
+    for network in networks:
+        builder.button(
+            text=network.upper(), callback_data=f"tariff:net:{package_id}:{network}"
+        )
+    builder.button(text="🏠 В меню", callback_data="menu:main")
+    builder.adjust(1)
     return builder.as_markup()
 
 

@@ -45,8 +45,14 @@ def _stars_available(settings: Settings) -> bool:
     return bool(settings.telegram_bot_token)
 
 
-def _crypto_available(settings: Settings) -> bool:
-    return bool(settings.company_wallet_map)
+def _crypto_networks(wallets) -> list[str]:  # noqa: ANN001 — кошельки приёма
+    """В каких сетях можно принять оплату пакета.
+
+    Источник — наши адреса приёма из пульта («Наши адреса»), а не переменная
+    окружения: два списка расходятся, и счёт выставлялся бы на адрес, которого
+    владелец не ждёт.
+    """
+    return [wallet.network for wallet in wallets]
 
 
 @router.callback_query(F.data == "menu:tariff")
@@ -61,13 +67,14 @@ async def show_tariff(
     # Каталог считается от настроенной цены за счёт, поэтому берётся один раз
     # на экран: показанные цены и цены в кнопках обязаны совпадать.
     catalog = packages()
+    networks = _crypto_networks(await billing.service_wallets(session))
     if callback.message is not None:
         await ui.safe_edit(
             callback.message,
             texts.tariff_text(state, movements, packages=catalog),
             keyboards.tariff_menu(
                 packages=catalog,
-                can_pay_crypto=_crypto_available(settings),
+                can_pay_crypto=bool(networks),
                 can_pay_stars=_stars_available(settings),
             ),
         )
@@ -81,15 +88,72 @@ async def pay_crypto(
     merchant: Merchant,
     settings: Settings,
 ) -> None:
-    """Выставить счёт на оплату пакета криптой."""
+    """Выставить счёт на оплату пакета криптой.
+
+    Если наши адреса есть в нескольких сетях, сначала спрашиваем сеть: счёт
+    выставляется в одной, и выбирать её за покупателя — значит однажды
+    выставить счёт в сети, которой у него нет.
+    """
     package = find_package(callback.data.rsplit(":", 1)[1])
     if package is None:
         await callback.answer("Такого пакета больше нет", show_alert=True)
         return
-    network = next(iter(settings.company_wallet_map), "tron")
+    networks = _crypto_networks(await billing.service_wallets(session))
+    if not networks:
+        await callback.answer(
+            "Оплата криптой не настроена: добавьте наш адрес приёма в пульте",
+            show_alert=True,
+        )
+        return
+    if len(networks) > 1:
+        if callback.message is not None:
+            await ui.safe_edit(
+                callback.message,
+                texts.topup_network_ask_text(package),
+                keyboards.tariff_networks(package_id=package.id, networks=networks),
+            )
+        await callback.answer()
+        return
+    await _issue_topup(callback, session, merchant, package, network=networks[0])
+
+
+@router.callback_query(F.data.startswith("tariff:net:"))
+async def pay_crypto_in_network(
+    callback: CallbackQuery,
+    session: AsyncSession,
+    merchant: Merchant,
+    settings: Settings,
+) -> None:
+    """Сеть выбрана: выставляем счёт в ней."""
+    parts = callback.data.split(":")
+    if len(parts) != 4:
+        await callback.answer("Некорректное действие")
+        return
+    package = find_package(parts[2])
+    network = parts[3].strip().lower()
+    if package is None:
+        await callback.answer("Такого пакета больше нет", show_alert=True)
+        return
+    if network not in _crypto_networks(await billing.service_wallets(session)):
+        # Проверка не формальность: данные кнопки приходят извне, и счёт
+        # в сети без нашего адреса выставить нечем.
+        await callback.answer("В этой сети приём не настроен", show_alert=True)
+        return
+    await _issue_topup(callback, session, merchant, package, network=network)
+
+
+async def _issue_topup(
+    callback: CallbackQuery,
+    session: AsyncSession,
+    merchant: Merchant,
+    package,  # noqa: ANN001 — Package из core.tariffs
+    *,
+    network: str,
+) -> None:
+    """Выставить счёт и показать его. Общий путь для одной и нескольких сетей."""
     try:
         invoice, _created = await billing.create_topup_invoice(
-            session, settings, merchant, package, network=network
+            session, merchant, package, network=network
         )
     except BillingError as exc:
         await callback.answer(str(exc)[: ui.ALERT_LIMIT], show_alert=True)

@@ -145,6 +145,93 @@ class TestList:
             await service.forget_address(session, address_id=404, admin_id=ADMIN_ID)
 
 
+class TestAddressesForPackages:
+    """Наш адрес — это и есть адрес приёма оплаты за пакеты.
+
+    Раньше адреса приёма задавались ещё и переменной окружения, и это было
+    дублирование: два списка расходятся, а расхождение здесь означает счёт
+    за пакет, выставленный на адрес, которого владелец не ждёт. Проверки
+    ниже держат один список: пульт.
+    """
+
+    async def test_our_address_becomes_a_wallet(self, session) -> None:
+        from invora.db.models import Wallet
+        from invora.services import billing
+
+        entry = await service.remember_address(
+            session,
+            network="tron",
+            address=TRON,
+            label="Приём оплат",
+            kind=WatchedKind.OURS,
+            admin_id=ADMIN_ID,
+        )
+        await session.flush()
+
+        # Неважно, кем именно нормализован адрес: важно, что кошелёк приёма
+        # появился сам, а сети для оплаты пакетов берутся из него.
+        assert entry.address_norm == TRON
+        wallets = await billing.service_wallets(session)
+        assert [wallet.address_norm for wallet in wallets] == [TRON]
+        assert wallets[0].network == "tron"
+        stored = list((await session.execute(select(Wallet))).scalars())
+        assert len(stored) == 1
+
+    async def test_repeated_adding_does_not_create_a_second_wallet(self, session) -> None:
+        from invora.db.models import Wallet
+        from invora.services import billing
+
+        for _ in range(2):
+            await service.remember_address(
+                session,
+                network="tron",
+                address=TRON,
+                label="Приём",
+                kind=WatchedKind.OURS,
+                admin_id=ADMIN_ID,
+            )
+            await session.flush()
+
+        assert len(list((await session.execute(select(Wallet))).scalars())) == 1
+        assert len(await billing.service_wallets(session)) == 1
+
+    async def test_other_address_does_not_touch_our_wallets(self, session) -> None:
+        """Чужой адрес — не наш: кошелька приёма он не создаёт (нужен для разбора)."""
+        from invora.services import billing
+
+        await service.remember_address(
+            session,
+            network="tron",
+            address=TRON_OTHER,
+            label="Клиент",
+            kind=WatchedKind.OTHER,
+            admin_id=ADMIN_ID,
+        )
+        await session.flush()
+
+        assert await billing.service_wallets(session) == []
+
+    async def test_forgetting_our_address_stops_offering_it(self, session) -> None:
+        """Убрал адрес — значит и оплату на него больше не принимаем."""
+        from invora.services import billing
+
+        entry = await service.remember_address(
+            session,
+            network="tron",
+            address=TRON,
+            label="Приём",
+            kind=WatchedKind.OURS,
+            admin_id=ADMIN_ID,
+        )
+        await session.flush()
+        await service.forget_address(session, address_id=entry.id, admin_id=ADMIN_ID)
+        await session.flush()
+
+        assert await billing.service_wallets(session) == [], (
+            "счёт за пакет выставлялся бы на удалённый адрес"
+        )
+
+
 class TestBalances:
     async def test_disabled_network_is_reported_not_hidden(self, session) -> None:
         """Сеть не включена — это видно на экране, а не выглядит как пустой счёт."""

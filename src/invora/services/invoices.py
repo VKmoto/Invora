@@ -16,7 +16,7 @@ import logging
 import secrets
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -37,6 +37,14 @@ from invora.services.billing import SERVICE_TELEGRAM_ID
 
 logger = logging.getLogger(__name__)
 
+#: Откуда пришёл счёт. Значения короткие: строковая колонка в базе, а не
+#: отдельный тип, и это осознанно — новый источник не должен требовать
+#: миграции ради одного значения.
+INVOICE_SOURCE_API = "api"
+INVOICE_SOURCE_BOT = "bot"
+INVOICE_SOURCE_BOT_TEST = "bot_test"
+INVOICE_SOURCE_TOPUP = "topup"
+
 #: Сколько раз переподбирать сумму при конфликте уникального индекса.
 MAX_ALLOCATION_ATTEMPTS = 8
 
@@ -50,6 +58,33 @@ CANCELLABLE_STATUSES = (InvoiceStatus.PENDING,)
 
 class InvoiceError(Exception):
     """Переход невозможен, причина понятна пользователю."""
+
+
+TRON_DEFAULT_CONFIRMATIONS = 19
+
+
+def confirmations_for(settings, asset) -> int:  # noqa: ANN001 — Asset из core.money
+    """Сколько подтверждений требовать для этой сети.
+
+    Единицы у сетей РАЗНЫЕ, и брать число из чужой сети нельзя: у Tron и BSC
+    это блоки (примерно по 3 секунды), у TON — секунды времени мастерчейн-блока,
+    у Solana — слоты (около 400 мс). Одно и то же «19» означает здесь минуту,
+    там девятнадцать секунд, а в Solana — восемь.
+
+    Живёт в сервисном слое, а не в API: счета выставляются и через API,
+    и из бота (кнопкой «создать счёт»), и глубина подтверждений у них обязана
+    быть одной и той же. Раньше функция была только в API, и второй вход
+    пришлось бы писать её заново.
+    """
+    if asset.network == "tron":
+        return settings.tron_confirmations
+    if asset.network == "bsc":
+        return settings.bsc_confirmations
+    if asset.network == "ton":
+        return settings.ton_confirmations_seconds
+    if asset.network == "solana":
+        return settings.solana_confirmations
+    return TRON_DEFAULT_CONFIRMATIONS
 
 
 
@@ -131,12 +166,16 @@ async def create_invoice(
     currency_fiat: str | None = None,
     amount_fiat: int | None = None,
     idempotency_key: str | None = None,
+    source: str = INVOICE_SOURCE_API,
     now: datetime | None = None,
 ) -> tuple[Invoice, Allocation, bool]:
     """Создать инвойс.
 
     Возвращает (инвойс, выделение, created). `created=False` означает, что
     сработала идемпотентность и вернулся ранее созданный инвойс.
+
+    `source` — откуда счёт пришёл. По умолчанию API: это основной путь,
+    и остальные входы называют себя явно.
     """
     if idempotency_key:
         existing = await find_by_idempotency_key(session, merchant.id, idempotency_key)
@@ -195,6 +234,7 @@ async def create_invoice(
             received_raw=0,
             overpaid_raw=0,
             idempotency_key=idempotency_key,
+            source=source,
             expires_at=current + timedelta(seconds=ttl_seconds),
         )
         try:
@@ -249,6 +289,25 @@ async def create_invoice(
         f"{MAX_ALLOCATION_ATTEMPTS} попыток: слишком много одновременных инвойсов "
         "на одном кошельке"
     ) from last_error
+
+
+async def manual_invoices_count(session: AsyncSession, merchant_id: int) -> int:
+    """Сколько счетов мерчант выставил вручную из меню бота.
+
+    Считаются именно ручные счета (`source = bot`), а не всё подряд: тестовый
+    платёж на минимальную сумму и счета из API в этот счётчик не входят —
+    иначе ограничение наказывало бы за проверку и за реальную работу.
+
+    Без отдельной таблицы счётчиков: источник счёта и так лежит в строке,
+    и второе место для того же числа рано или поздно разошлось бы с первым.
+    """
+    total = await session.scalar(
+        select(func.count(Invoice.id)).where(
+            Invoice.merchant_id == merchant_id,
+            Invoice.source == INVOICE_SOURCE_BOT,
+        )
+    )
+    return int(total or 0)
 
 
 async def cancel_invoice(

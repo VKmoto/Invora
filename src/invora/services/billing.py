@@ -381,7 +381,7 @@ async def grant_by_stars(
 # --- Пополнение криптой ------------------------------------------------------
 
 
-async def service_merchant(session: AsyncSession, settings) -> Merchant:  # noqa: ANN001
+async def service_merchant(session: AsyncSession, settings=None) -> Merchant:  # noqa: ANN001
     """Служебный мерчант, на чьи кошельки приходят деньги за пакеты."""
     merchant = await session.scalar(
         select(Merchant).where(Merchant.telegram_id == SERVICE_TELEGRAM_ID)
@@ -399,21 +399,30 @@ async def service_merchant(session: AsyncSession, settings) -> Merchant:  # noqa
     return merchant
 
 
-async def service_wallet(
-    session: AsyncSession, settings, network: str  # noqa: ANN001
-) -> Wallet | None:
-    """Кошелёк служебного мерчанта в сети. None — сеть не настроена."""
+async def ensure_service_wallet(
+    session: AsyncSession, *, network: str, address: str
+) -> Wallet:
+    """Завести (или вернуть) наш кошелёк приёма в сети.
+
+    НАШИ АДРЕСА ЖИВУТ В ПАНЕЛИ, А НЕ В ПЕРЕМЕННОЙ ОКРУЖЕНИЯ. Раньше адреса
+    приёма оплаты задавались настройкой `INVORA_COMPANY_WALLETS`, и это было
+    ДУБЛИРОВАНИЕМ: в пульте есть раздел «Наши адреса», где владелец и так
+    перечисляет свои кошельки — с проверкой формата, подписью и балансами.
+    Два списка неизбежно расходятся, а расхождение здесь означает, что счёт
+    за пакет выставлен на адрес, которого владелец не ждёт.
+
+    Теперь источник один: адрес, помеченный в пульте как «наш», сразу
+    становится кошельком приёма, и оплата пакета криптой предлагается ровно
+    в тех сетях, где такой адрес есть.
+
+    Повторное добавление того же адреса — не ошибка: возвращается прежний
+    кошелёк, а отключённый снова включается.
+    """
     from invora.chains import normalize_address
 
-    address = settings.company_wallet_map.get(network)
-    if not address:
-        return None
-    merchant = await service_merchant(session, settings)
-    try:
-        normalized = normalize_address(network, address)
-    except Exception as exc:  # noqa: BLE001 — адрес задан неверно, это настройка
-        logger.error("наш адрес в сети %s не разобран: %s", network, exc)
-        return None
+    normalized = normalize_address(network, address)
+    merchant = await service_merchant(session)
+    asset = get_asset(network, "USDT")
     wallet = await session.scalar(
         select(Wallet).where(
             Wallet.merchant_id == merchant.id,
@@ -422,8 +431,9 @@ async def service_wallet(
         )
     )
     if wallet is not None:
+        wallet.is_active = True
+        await session.flush()
         return wallet
-    asset = get_asset(network, "USDT")
     wallet = Wallet(
         merchant_id=merchant.id,
         network=network,
@@ -432,6 +442,42 @@ async def service_wallet(
         address_norm=normalized,
     )
     session.add(wallet)
+    await session.flush()
+    logger.info("наш кошелёк приёма в сети %s добавлен", network)
+    return wallet
+
+
+async def service_wallets(session: AsyncSession) -> list[Wallet]:
+    """Наши кошельки приёма: из них выбирается сеть для счёта за пакет.
+
+    Список читается из базы, а не из настроек: единственный источник правды —
+    раздел «Наши адреса» в пульте. Пустой список означает, что оплату криптой
+    предлагать нельзя, и это честное состояние: счёт было бы не на что выставить.
+    """
+    merchant = await service_merchant(session)
+    return list(
+        (
+            await session.execute(
+                select(Wallet)
+                .where(Wallet.merchant_id == merchant.id, Wallet.is_active.is_(True))
+                .order_by(Wallet.id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+
+
+async def service_wallet(session: AsyncSession, network: str) -> Wallet | None:
+    """Наш кошелёк приёма в сети. None — адреса в этой сети нет."""
+    merchant = await service_merchant(session)
+    return await session.scalar(
+        select(Wallet).where(
+            Wallet.merchant_id == merchant.id,
+            Wallet.network == network,
+            Wallet.is_active.is_(True),
+        )
+    )
     await session.flush()
     return wallet
 
@@ -472,7 +518,6 @@ def price_raw_for(package: Package, asset) -> int:  # noqa: ANN001 — Asset и�
 
 async def create_topup_invoice(
     session: AsyncSession,
-    settings,  # noqa: ANN001
     merchant: Merchant,
     package: Package,
     *,
@@ -486,13 +531,16 @@ async def create_topup_invoice(
     что и платёж клиента: сопоставление, подтверждения, вебхук. Отдельного
     механизма для «наших» денег не появляется.
     """
-    from invora.services.invoices import create_invoice
+    # Импорт внутри функции, а не на уровне модуля: `services.invoices` сам
+    # импортирует биллинг (списание идёт при создании счёта), и модульный
+    # импорт в обратную сторону замкнул бы круг.
+    from invora.services.invoices import INVOICE_SOURCE_TOPUP, create_invoice
 
-    wallet = await service_wallet(session, settings, network)
+    wallet = await service_wallet(session, network)
     if wallet is None:
         raise BillingError(
-            f"оплата криптой в сети {network} не настроена: "
-            "владельцу сервиса нужно задать наши адреса приёма"
+            f"оплата криптой в сети {network} не настроена: владельцу сервиса "
+            "нужно добавить наш адрес приёма в пульте (раздел «Наши адреса»)"
         )
     asset = get_asset(network, "USDT")
     # Цена пакета задана в USDT с шестью знаками, а платёж может идти
@@ -503,7 +551,7 @@ async def create_topup_invoice(
     amount_raw = price_raw_for(package, asset)
     invoice, _allocation, created = await create_invoice(
         session,
-        merchant=await service_merchant(session, settings),
+        merchant=await service_merchant(session),
         wallet=wallet,
         asset=asset,
         amount_base_raw=amount_raw,
@@ -511,6 +559,7 @@ async def create_topup_invoice(
         ttl_seconds=ttl_seconds,
         tolerance_bps=100,
         idempotency_key=topup_key(merchant.id, package.id),
+        source=INVOICE_SOURCE_TOPUP,
     )
     if invoice.status not in _ACTIVE_TOPUP_STATUSES:
         # Счёт, по которому уже нельзя заплатить (истёк или отменён),
@@ -519,7 +568,7 @@ async def create_topup_invoice(
         # сопоставится, и пакет начислить будет не по чему.
         invoice, _allocation, created = await create_invoice(
             session,
-            merchant=await service_merchant(session, settings),
+            merchant=await service_merchant(session),
             wallet=wallet,
             asset=asset,
             amount_base_raw=amount_raw,
@@ -529,6 +578,7 @@ async def create_topup_invoice(
             idempotency_key=topup_key(
                 merchant.id, package.id, nonce=secrets.token_hex(4)
             ),
+            source=INVOICE_SOURCE_TOPUP,
         )
     return invoice, created
 

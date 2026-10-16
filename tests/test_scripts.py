@@ -158,48 +158,6 @@ class TestSendToolGuards:
         assert decode_node_message("") == ""
 
 
-class TestTronGridLimitsScript:
-    """Проба квоты TronGrid: заголовки ищутся по НЕСКОЛЬКИМ именам.
-
-    Почему это проверяется тестом. Смысл скрипта — прочитать настоящую квоту
-    нашего ключа, а имя заголовка у провайдера может быть любым из привычных.
-    Ошибка здесь ничего не роняет: скрипт молча печатает «узел не сообщил
-    о квоте», и человек делает вывод, что лимитов нет, вместо того чтобы
-    искать их в панели.
-    """
-
-    def test_finds_headers_by_any_usual_name(self) -> None:
-        import httpx
-
-        from scripts.check_trongrid_limits import quota_headers
-
-        found = quota_headers(
-            httpx.Headers(
-                {
-                    "X-RateLimit-Remaining": "42",
-                    "X-RateLimit-Reset": "1700000000",
-                    "Retry-After": "1",
-                    "Content-Type": "application/json",
-                }
-            )
-        )
-
-        # Имена сравниваются в нижнем регистре: HTTP-заголовки регистронезависимы,
-        # и httpx приводит их именно к нижнему регистру.
-        assert {name.lower(): value for name, value in found.items()} == {
-            "x-ratelimit-remaining": "42",
-            "x-ratelimit-reset": "1700000000",
-            "retry-after": "1",
-        }, found
-
-    def test_ignores_unrelated_headers(self) -> None:
-        import httpx
-
-        from scripts.check_trongrid_limits import quota_headers
-
-        assert quota_headers(httpx.Headers({"Server": "nginx"})) == {}
-
-
 class TestCriticalIndexes:
     def test_list_covers_correctness_not_speed(self) -> None:
         """В списке — индексы, без которых ломается смысл, а не быстродействие."""

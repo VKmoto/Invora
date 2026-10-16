@@ -195,7 +195,8 @@ def settings() -> Settings:
     """Настройки для одного теста.
 
     Отдельный экземпляр, а не общий кешированный: тесты меняют поля вроде
-    `company_wallets`, и общий объект протёк бы из теста в тест.
+    `manual_invoice_limit` и `tron_confirmations`, и общий объект протёк бы
+    из теста в тест.
     """
     return Settings(secret_key=SecretBox.generate_key())
 

@@ -44,6 +44,7 @@ from invora.db.models import (
     WatchedKind,
     utcnow,
 )
+from invora.services import billing
 from invora.services.admin import AdminError, record_action
 
 logger = logging.getLogger(__name__)
@@ -164,6 +165,16 @@ async def remember_address(
         target=f"watched:{entry.id}",
         details=f"{network} {normalized[:24]}… ({kind.value})",
     )
+    if kind is WatchedKind.OURS:
+        # НАШ АДРЕС — ЭТО И ЕСТЬ АДРЕС ПРИЁМА ОПЛАТЫ ЗА ПАКЕТЫ. Раньше адреса
+        # приёма задавались ещё и переменной окружения, и это было
+        # дублирование: два списка расходятся, а расхождение здесь означает
+        # счёт, выставленный на адрес, которого владелец не ждёт. Теперь
+        # «Наши адреса» в пульте — единственное место, где они перечислены,
+        # и добавление адреса сразу делает его кошельком приёма.
+        await billing.ensure_service_wallet(
+            session, network=entry.network, address=normalized
+        )
     logger.warning("владелец %s запомнил адрес %s в сети %s", admin_id, normalized, network)
     return entry
 
@@ -187,9 +198,35 @@ async def forget_address(
         target=f"watched:{entry.id}",
         details=f"{entry.network} {entry.address_norm[:24]}…",
     )
+    if entry.kind == WatchedKind.OURS.value:
+        # Симметрия к добавлению: «убрал наш адрес» означает и «больше не
+        # принимаем на него оплату пакетов». Иначе счёт за пакет выставлялся бы
+        # на адрес, который владелец только что удалил из памяти.
+        await _disable_service_wallet(
+            session, network=entry.network, address_norm=entry.address_norm
+        )
     await session.delete(entry)
     await session.flush()
     return entry
+
+
+async def _disable_service_wallet(
+    session: AsyncSession, *, network: str, address_norm: str
+) -> None:
+    """Выключить наш кошелёк приёма: адрес убрали из памяти."""
+    service = await billing.service_merchant(session)
+    wallet = await session.scalar(
+        select(Wallet).where(
+            Wallet.merchant_id == service.id,
+            Wallet.network == network,
+            Wallet.address_norm == address_norm,
+        )
+    )
+    if wallet is None:
+        return
+    wallet.is_active = False
+    await session.flush()
+    logger.info("наш кошелёк приёма в сети %s выключен", network)
 
 
 async def address_by_id(session: AsyncSession, address_id: int) -> WatchedRow | None:

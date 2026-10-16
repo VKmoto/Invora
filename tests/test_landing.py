@@ -146,7 +146,7 @@ class TestContentComesFromCode:
         rows = render_package_rows(Decimal("0.02"))
 
         assert "5 USDT" in rows
-        assert "250 ⭐" in rows
+        assert "450 ⭐" in rows
         assert "0.0075 USDT" in rows
 
     def test_network_state_reflects_settings(self) -> None:
