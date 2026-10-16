@@ -177,12 +177,14 @@ class WebhookDeliveryWorker:
 
         await alert_owners_from_env(
             session,
-            text=(
-                f"вебхук не доставлен: событие {delivery.event_type} для "
-                f"«{merchant.title}» (id {merchant.id}) отклонён {delivery.attempt} раз. "
-                f"Последняя ошибка: {result.error}. Продавец уведомлён, но причина "
-                "системная — стоит посмотреть адрес и подпись"
-            ),
+            key="alert.owner.webhook_failed",
+            values={
+                "event": delivery.event_type,
+                "merchant": merchant.title,
+                "identifier": merchant.id,
+                "attempts": delivery.attempt,
+                "error": result.error,
+            },
             dedup_key=f"delivery-failed:{delivery.id}",
         )
         return "failed"

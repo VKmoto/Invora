@@ -321,6 +321,7 @@ USER_FACING_ERRORS = frozenset(
         "BillingError",
         "WebhookError",
         "AdminError",
+        "InvoiceError",
         "AlreadyGrantedError",
         "UnsupportedAddress",
         "UnknownAsset",

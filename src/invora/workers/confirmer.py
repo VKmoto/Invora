@@ -239,12 +239,13 @@ class Confirmer:
 
         await alert_owners_from_env(
             session,
-            text=(
-                f"{self._network}: откат блока на высоте {height}. "
-                f"Инвойс #{invoice.id} («{merchant.title}») откатан, "
-                "мерчанту отправлено событие payment.reverted. Товар "
-                "мог быть уже выдан — стоит связаться с мерчантом"
-            ),
+            key="alert.owner.reorg",
+            values={
+                "network": self._network,
+                "height": height,
+                "invoice": invoice.id,
+                "merchant": merchant.title,
+            },
             dedup_key=f"reorg:{self._network}:{height}",
         )
 

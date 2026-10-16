@@ -577,6 +577,14 @@ MESSAGES: dict[str, str] = {
         "{transfer} versus {invoice}"
     ),
     "err.invoice.not_found": "invoice not found",
+    "err.invoice.not_cancellable": (
+        "an invoice in the state {status} cannot be cancelled: "
+        "it already has a payment or it is closed"
+    ),
+    "err.invoice.partial_cancel": (
+        "part of the amount has already been received on the invoice: "
+        "cancelling would lose the link to the payment, look into it by hand"
+    ),
     "err.invoice.not_found_by_number": "no invoice with that number was found",
     "err.invoice.not_found_for_merchant": (
         "invoice {number} was not found for this merchant"
@@ -673,6 +681,30 @@ MESSAGES: dict[str, str] = {
         "are always available through the API."
     ),
     "notify.error_unknown": "unknown",
+    # --- Тревоги владельцу сервиса ---------------------------------------
+    "alert.owner.cursor_jump": (
+        "{network}: reading the chain fell behind, the cursor was pulled up to "
+        "the head. {skipped} units were skipped (cursor {from_block} → "
+        "{to_block}). Check the incoming payments on unpaid invoices by hand — "
+        "a payment could have landed in the skipped window"
+    ),
+    "alert.owner.lag": (
+        "{network}: reading the chain does not catch up with the head. "
+        "The lag is {lag} units (cursor {cursor}, head {head}). Payments are "
+        "found with a delay"
+    ),
+    "alert.owner.reorg": (
+        "{network}: block reorg at height {height}. Invoice #{invoice} "
+        "(“{merchant}”) was reverted, the merchant received the "
+        "payment.reverted event. The goods may already have been shipped — "
+        "it is worth contacting the merchant"
+    ),
+    "alert.owner.webhook_failed": (
+        "the webhook was not delivered: event {event} for “{merchant}” "
+        "(id {identifier}) was rejected {attempts} times. The last error: "
+        "{error}. The seller has been notified, but the cause is systemic — "
+        "the address and the signature are worth a look"
+    ),
     # --- Админ-пульт: кнопки -------------------------------------------
     "adm.merchants": "👥 Merchants",
     "adm.invoices": "🧾 Payments",

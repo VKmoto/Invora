@@ -242,13 +242,13 @@ class ChainMatcher:
                 # повторные проходы не повторяют тревогу.
                 await alert_owners_from_env(
                     session,
-                    text=(
-                        f"{self._network}: чтение цепи отстало, курсор подтянут "
-                        f"к вершине. Пропущено {skipped} единиц (курсор "
-                        f"{cursor_block} → {new_block}). Проверьте поступления "
-                        "по неоплаченным счетам вручную — платёж мог попасть "
-                        "в пропущенное окно"
-                    ),
+                    key="alert.owner.cursor_jump",
+                    values={
+                        "network": self._network,
+                        "skipped": skipped,
+                        "from_block": cursor_block,
+                        "to_block": new_block,
+                    },
                     dedup_key=f"cursor-jump:{self._network}:{new_block}",
                 )
             # Догон: пока разрыв больше порога предупреждения, читаем
@@ -260,11 +260,13 @@ class ChainMatcher:
             if lag_now > self._lag_warn_blocks * 10:
                 await alert_owners_from_env(
                     session,
-                    text=(
-                        f"{self._network}: чтение цепи не догоняет вершину. "
-                        f"Отставание {lag_now} единиц (курсор {cursor_block}, "
-                        f"вершина {latest}). Платежи находятся с задержкой"
-                    ),
+                    key="alert.owner.lag",
+                    values={
+                        "network": self._network,
+                        "lag": lag_now,
+                        "cursor": cursor_block,
+                        "head": latest,
+                    },
                     dedup_key=f"lag:{self._network}:{cursor_block // 100_000}",
                 )
             batch = self._catch_up_blocks if catch_up else self._max_blocks_per_pass

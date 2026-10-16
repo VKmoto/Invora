@@ -32,6 +32,7 @@ from invora.db.models import (
     Wallet,
     WalletMode,
 )
+from invora.i18n import t
 from invora.services import billing
 from invora.services.billing import SERVICE_TELEGRAM_ID
 
@@ -339,16 +340,12 @@ async def cancel_invoice(
         return invoice
     if invoice.status not in CANCELLABLE_STATUSES:
         raise InvoiceError(
-            f"счёт в состоянии {invoice.status.value} отменить нельзя: "
-            "по нему уже есть платёж или он закрыт"
+            t("err.invoice.not_cancellable", status=invoice.status.value)
         )
     if invoice.received_raw:
         # Страховка на случай расхождения статуса и суммы: статус мог не
         # успеть смениться, а деньги в нём уже учтены.
-        raise InvoiceError(
-            "по счёту уже получена часть суммы: отмена потеряла бы связь "
-            "с платежом, разберите его вручную"
-        )
+        raise InvoiceError(t("err.invoice.partial_cancel"))
     await transition(session, invoice, InvoiceStatus.CANCELLED, reason=reason)
     logger.info("счёт %s отменён: %s", invoice.public_id, reason)
     return invoice

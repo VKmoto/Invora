@@ -26,12 +26,14 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from invora.core.config import Settings
 from invora.db.models import Merchant
+from invora.i18n import DEFAULT_LANGUAGE, language, t
 from invora.services.notifications import notify
 
 logger = logging.getLogger(__name__)
@@ -45,7 +47,8 @@ async def alert_owners(
     session: AsyncSession,
     *,
     settings: Settings,
-    text: str,
+    key: str,
+    values: Mapping[str, object] | None = None,
     dedup_key: str,
 ) -> int:
     """Поставить тревогу всем владельцам сервиса.
@@ -57,6 +60,15 @@ async def alert_owners(
     Мерчанты НЕ создаются: заводить запись человеку, который боту не писал,
     значит придумывать ему чат, в который мы не сможем доставить. Тревога
     без получателя бессмысленна, а её появление в базе — враньё.
+
+    ТЕКСТ СОБИРАЕТСЯ НА КАЖДОГО ПОЛУЧАТЕЛЯ, а не один на всех. Владельцев
+    может быть несколько, и язык у них разный: готовая строка, собранная
+    один раз, была бы на языке того, кто её собрал. Поэтому сюда приходит
+    КЛЮЧ каталога и подстановки, а не готовый текст.
+
+    Язык берётся из того, что запомнено у владельца, а при неизвестном —
+    русский: тревога адресована оператору сервиса, а журналы сервиса
+    по-русски, то есть это его рабочий язык.
     """
     owners = list(settings.admin_telegram_ids or [])
     if not owners:
@@ -68,6 +80,8 @@ async def alert_owners(
     )
     placed = 0
     for merchant in result.scalars():
+        with language(merchant.language or DEFAULT_LANGUAGE):
+            text = t(key, **(values or {}))
         notification = await notify(
             session,
             merchant=merchant,
@@ -79,12 +93,19 @@ async def alert_owners(
             placed += 1
 
     if placed:
-        logger.warning("тревога владельцу: %s", text)
+        # В журнал — по-русски: журнал читает владелец, и он на русском
+        # независимо от того, на каком языке ушла тревога.
+        with language(DEFAULT_LANGUAGE):
+            logger.warning("тревога владельцу: %s", t(key, **(values or {})))
     return placed
 
 
 async def alert_owners_from_env(
-    session: AsyncSession, *, text: str, dedup_key: str
+    session: AsyncSession,
+    *,
+    key: str,
+    values: Mapping[str, object] | None = None,
+    dedup_key: str,
 ) -> int:
     """Тревога владельцам с настройками из окружения.
 
@@ -96,5 +117,9 @@ async def alert_owners_from_env(
     from invora.core.config import get_settings
 
     return await alert_owners(
-        session, settings=get_settings(), text=text, dedup_key=dedup_key
+        session,
+        settings=get_settings(),
+        key=key,
+        values=values,
+        dedup_key=dedup_key,
     )
