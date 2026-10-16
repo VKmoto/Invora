@@ -17,10 +17,13 @@ import string
 
 import pytest
 
-from invora.bot import locales
+from invora import i18n as locales
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-BOT_ROOT = ROOT / "src" / "invora" / "bot"
+#: Весь пакет: каталоги нужны не только боту — сообщения об ошибках в сервисах
+#: тоже видит человек, поэтому ключи ищутся по всему исходному коду.
+SRC_ROOT = ROOT / "src" / "invora"
+BOT_ROOT = SRC_ROOT / "bot"
 CYRILLIC = re.compile("[А-Яа-яЁё]")
 
 
@@ -65,8 +68,8 @@ def module_level_calls(path: pathlib.Path) -> list[str]:
 def test_no_text_is_frozen_at_import_time() -> None:
     problems = [
         item
-        for path in BOT_ROOT.rglob("*.py")
-        if "__pycache__" not in path.parts and "locales" not in path.parts
+        for path in SRC_ROOT.rglob("*.py")
+        if "__pycache__" not in path.parts and "i18n" not in path.parts
         for item in module_level_calls(path)
     ]
 
@@ -311,17 +314,34 @@ def test_checker_ignores_logs_and_docstrings() -> None:
 
 
 def keys_used_in_code() -> set[str]:
-    """Ключи, которые код спрашивает у каталога, — по литералам в вызове `t`."""
+    """Ключи, которые код спрашивает у каталога, — по литералам в вызове `t`.
+
+    Ищется по всему пакету, а не только по боту: сообщения об ошибках в
+    сервисах и в цепочках тоже берутся из каталога, и опечатка в ключе там
+    дошла бы до человека так же, как в кнопке.
+    """
     used: set[str] = set()
-    for path in BOT_ROOT.rglob("*.py"):
-        if "__pycache__" in path.parts or "locales" in path.parts:
+    for path in SRC_ROOT.rglob("*.py"):
+        if "__pycache__" in path.parts or "i18n" in path.parts:
             continue
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call):
                 continue
-            name = getattr(node.func, "id", None) or getattr(node.func, "attr", None)
-            if name not in {"t", "package_title", "text"} or not node.args:
+            # Берутся только вызовы каталога: `t(...)`, `package_title(...)`
+            # и то же самое через модуль (`texts.t(...)`). Голое имя `text`
+            # сюда НЕ входит: так называется помощник SQLAlchemy, и его
+            # `text("SELECT 1")` проверка однажды приняла за ключ каталога —
+            # ошибка вылезла, как только поиск расширился на весь пакет.
+            name = getattr(node.func, "id", None)
+            if name is None:
+                owner = getattr(getattr(node.func, "value", None), "id", None)
+                name = (
+                    getattr(node.func, "attr", None)
+                    if owner in {"texts", "i18n", "locales"}
+                    else None
+                )
+            if name not in {"t", "package_title"} or not node.args:
                 continue
             first = node.args[0]
             if isinstance(first, ast.Constant) and isinstance(first.value, str):

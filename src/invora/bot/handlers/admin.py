@@ -27,7 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from invora.bot import admin_keyboards as keyboards
 from invora.bot import admin_texts as texts
 from invora.bot import ui
-from invora.bot.locales import package_title, t
+from invora.i18n import package_title, t
 from invora.bot.states import AdminForm
 from invora.core.config import Settings
 from invora.core.money import format_raw

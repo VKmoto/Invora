@@ -8,7 +8,7 @@
 Правила те же, что и в мерчантском боте: экранирование приходит из `esc`,
 суммы — через `money`, секреты здесь не показываются никогда.
 
-САМ ТЕКСТ ЖИВЁТ В КАТАЛОГАХ (`bot/locales/ru.py`, `en.py`), как и у мерчанта,
+САМ ТЕКСТ ЖИВЁТ В КАТАЛОГАХ (`i18n/ru.py`, `en.py`), как и у мерчанта,
 и по той же причине: пульт — тоже интерфейс, и язык у него тот же. Здесь
 остаётся то, что зависит от данных: порядок строк, значки состояния, выбор
 ветки и форматирование сумм; строка берётся по ключу через `locales.t`.
@@ -16,7 +16,7 @@
 
 from __future__ import annotations
 
-from invora.bot.locales import t
+from invora.i18n import t
 from invora.bot.texts import esc, short_hash
 from invora.core.money import format_raw
 from invora.core.tariffs import CURRENCY, DECIMALS

@@ -21,7 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from invora.attribution.base import AttributionError
 from invora.bot import keyboards, texts, ui
-from invora.bot.locales import t
+from invora.i18n import t
 from invora.bot.states import InvoiceForm
 from invora.core.assets import UnknownAsset, get_asset
 from invora.core.config import Settings

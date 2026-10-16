@@ -7,7 +7,7 @@
 `callback_data` держится коротким: Telegram ограничивает его 64 байтами,
 и «admin:merchant:status:12:suspended» уже впритык.
 
-Подписи кнопок берутся из каталога (`bot/locales`), как и в меню мерчанта:
+Подписи кнопок берутся из каталога (`i18n`), как и в меню мерчанта:
 пульт тоже интерфейс, и язык у него тот же — язык владельца сервиса.
 """
 
@@ -16,7 +16,7 @@ from __future__ import annotations
 from aiogram.types import InlineKeyboardMarkup
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
-from invora.bot.locales import package_title, t
+from invora.i18n import package_title, t
 from invora.services.admin import MerchantRow
 
 #: Сколько кнопок-строк с мерчантами помещается на странице.

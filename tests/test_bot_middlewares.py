@@ -65,7 +65,7 @@ class TestLanguageMiddleware:
         return {"event_from_user": SimpleNamespace(id=1, language_code=code)}
 
     async def test_russian_client_gets_russian(self) -> None:
-        from invora.bot import locales
+        from invora import i18n as locales
         from invora.bot.middlewares import LanguageMiddleware
 
         seen: list[str] = []
@@ -79,7 +79,7 @@ class TestLanguageMiddleware:
         assert seen == ["ru"]
 
     async def test_any_other_client_gets_english(self) -> None:
-        from invora.bot import locales
+        from invora import i18n as locales
         from invora.bot.middlewares import LanguageMiddleware
 
         seen: list[str] = []
@@ -94,7 +94,7 @@ class TestLanguageMiddleware:
 
     async def test_language_does_not_leak_to_the_next_update(self) -> None:
         """Апдейты идут последовательно: незакрытый язык достался бы другому."""
-        from invora.bot import locales
+        from invora import i18n as locales
         from invora.bot.middlewares import LanguageMiddleware
 
         async def english(event, data):  # noqa: ANN001, ANN202, ARG001
@@ -106,7 +106,7 @@ class TestLanguageMiddleware:
         assert locales.t("btn.stats") == "📊 Статистика"
 
     async def test_unknown_code_gets_english(self) -> None:
-        from invora.bot import locales
+        from invora import i18n as locales
         from invora.bot.middlewares import LanguageMiddleware
 
         async def handler(event, data):  # noqa: ANN001, ANN202, ARG001
@@ -121,7 +121,7 @@ class TestLanguageIsRemembered:
     async def test_language_is_stored_on_the_merchant(self, session) -> None:
         from types import SimpleNamespace
 
-        from invora.bot import locales
+        from invora import i18n as locales
         from invora.bot.middlewares import LanguageMiddleware, MerchantMiddleware
         from invora.services.merchants import get_or_create_merchant
 

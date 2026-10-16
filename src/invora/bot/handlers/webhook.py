@@ -9,7 +9,7 @@ from aiogram.types import CallbackQuery, Message
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from invora.bot import keyboards, texts, ui
-from invora.bot.locales import t
+from invora.i18n import t
 from invora.bot.states import WebhookForm
 from invora.core.security import SecretBox
 from invora.db.models import DeliveryStatus, Merchant

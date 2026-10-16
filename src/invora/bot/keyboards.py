@@ -3,7 +3,7 @@
 Схема callback-данных: `<раздел>:<действие>[:<аргумент>]`. Плоские строки
 вместо вложенных структур — их видно в логах и легко фильтровать.
 
-ПОДПИСИ КНОПОК ЖИВУТ В КАТАЛОГАХ (`bot/locales`). Здесь только состав
+ПОДПИСИ КНОПОК ЖИВУТ В КАТАЛОГАХ (`i18n`). Здесь только состав
 клавиатуры и порядок кнопок: язык меняется подписью, а не устройством меню.
 Названия пакетов тоже берутся из каталога — «Старт» и «Start» это текст
 интерфейса, а не расчёт.
@@ -16,7 +16,7 @@ from collections.abc import Sequence
 from aiogram.types import InlineKeyboardMarkup
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
-from invora.bot.locales import package_title, t
+from invora.i18n import package_title, t
 from invora.core.assets import assets_for_network
 from invora.db.models import (
     ApiKey,

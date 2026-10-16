@@ -24,6 +24,7 @@ from invora.db.models import (
     WebhookDelivery,
     utcnow,
 )
+from invora.i18n import language, t
 
 logger = logging.getLogger(__name__)
 
@@ -81,8 +82,6 @@ async def notify_webhook_failed(
     означает «неизвестен», и тогда используется английский — показывать
     русский по догадке нельзя.
     """
-    from invora.bot.locales import language, t
-
     with language(merchant.language or "en"):
         text = t(
             "notify.webhook_failed",

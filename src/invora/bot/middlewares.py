@@ -19,7 +19,7 @@ from aiogram import BaseMiddleware
 from aiogram.types import CallbackQuery, Message, TelegramObject
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from invora.bot.locales import (
+from invora.i18n import (
     current_language,
     language_of,
     reset_language,

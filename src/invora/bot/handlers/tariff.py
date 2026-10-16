@@ -26,11 +26,10 @@ from aiogram.types import CallbackQuery, LabeledPrice, Message, PreCheckoutQuery
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from invora.bot import keyboards, texts, ui
-from invora.bot.locales import t
-from invora.bot.locales import package_title, t
 from invora.core.config import Settings
 from invora.core.tariffs import CURRENCY, find_package, format_price, packages
 from invora.db.models import Merchant
+from invora.i18n import package_title, t
 from invora.services import billing
 from invora.services.billing import AlreadyGrantedError, BillingError
 from invora.services.vault import sync_service_wallets

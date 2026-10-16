@@ -23,7 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from invora.bot import keyboards, ui
 from invora.bot.handlers import build_router
-from invora.bot.locales import t as tr
+from invora.i18n import t as tr
 from invora.bot.middlewares import (
     DbSessionMiddleware,
     LanguageMiddleware,

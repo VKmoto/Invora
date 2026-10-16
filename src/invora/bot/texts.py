@@ -3,7 +3,7 @@
 Функции чистые: на вход данные, на выход строка. Это позволяет проверять
 форматирование тестами, не поднимая Telegram.
 
-САМ ТЕКСТ ЖИВЁТ В КАТАЛОГАХ (`bot/locales/ru.py`, `en.py`), а не здесь.
+САМ ТЕКСТ ЖИВЁТ В КАТАЛОГАХ (`i18n/ru.py`, `en.py`), а не здесь.
 Здесь остаётся то, что зависит от данных: порядок строк, склонения, числа,
 форматирование сумм и выбор ветки. Строка берётся по ключу через `locales.t`,
 поэтому язык меняется без правки этой логики.
@@ -18,7 +18,7 @@ from __future__ import annotations
 from datetime import datetime
 from html import escape
 
-from invora.bot.locales import package_title, t
+from invora.i18n import package_title, t
 from invora.chains.base import NATIVE_CONTRACT
 from invora.core.assets import NATIVE_DECIMALS, NATIVE_SYMBOLS
 from invora.core.money import format_raw
