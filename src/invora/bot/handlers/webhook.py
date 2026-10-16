@@ -9,6 +9,7 @@ from aiogram.types import CallbackQuery, Message
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from invora.bot import keyboards, texts, ui
+from invora.bot.locales import t
 from invora.bot.states import WebhookForm
 from invora.core.security import SecretBox
 from invora.db.models import DeliveryStatus, Merchant
@@ -29,14 +30,6 @@ router = Router(name="webhook")
 
 #: Сколько проваленных доставок показывать. Больше — уже не кнопки, а список.
 FAILED_PREVIEW = 5
-
-URL_PROMPT = (
-    "Пришлите <b>HTTPS</b>-адрес, на который отправлять события.\n\n"
-    "Пример: <code>https://bot.example.com/invora/webhook</code>\n\n"
-    "Адрес проверяется сразу: только HTTPS, без редиректов, не во внутреннюю "
-    "сеть. Так лучше — иначе вы бы узнали о проблеме только по отсутствию "
-    "уведомлений о платежах."
-)
 
 
 async def _failed_deliveries(session: AsyncSession, merchant: Merchant):
@@ -94,7 +87,7 @@ async def show_webhook(
 async def ask_url(callback: CallbackQuery, state: FSMContext) -> None:
     await state.set_state(WebhookForm.url)
     if callback.message is not None:
-        await ui.safe_edit(callback.message, URL_PROMPT, keyboards.cancel_only())
+        await ui.safe_edit(callback.message, t("hook.prompt"), keyboards.cancel_only())
     await callback.answer()
 
 
@@ -115,7 +108,7 @@ async def receive_url(
     except MerchantError as exc:
         await ui.say(
             message,
-            f"{texts.error_text(str(exc))}\n\nПришлите другой URL или нажмите «Отмена».",
+            texts.error_text(str(exc)) + t("hook.retry"),
             reply_markup=keyboards.cancel_only(),
         )
         return
@@ -139,7 +132,7 @@ async def rotate(
 ) -> None:
     secret = await rotate_webhook_secret(session, merchant, secret_box=secret_box)
     await _render(callback, session, merchant, secret=secret)
-    await callback.answer("Секрет сменён — обновите его в своём боте")
+    await callback.answer(t("hook.rotated"))
 
 
 @router.callback_query(F.data == "hook:show")
@@ -156,7 +149,7 @@ async def show_secret(
     """
     secret = await get_webhook_secret(merchant, secret_box=secret_box)
     if secret is None:
-        await ui.alert(callback, "Секрет ещё не создан — укажите URL вебхука")
+        await ui.alert(callback, t("hook.secret_missing_alert"))
         return
     await _render(callback, session, merchant, secret=secret)
     await callback.answer()
@@ -171,7 +164,7 @@ async def clear(
 ) -> None:
     await set_webhook(session, merchant, url=None, secret_box=secret_box)
     await _render(callback, session, merchant)
-    await callback.answer("Доставка уведомлений отключена")
+    await callback.answer(t("hook.disabled"))
 
 
 @router.callback_query(F.data.startswith("hook:resend:"))
@@ -186,7 +179,7 @@ async def resend(
     try:
         delivery_id = int(callback.data.rsplit(":", 1)[1])
     except (ValueError, IndexError):
-        await ui.alert(callback, "Некорректный номер доставки")
+        await ui.alert(callback, t("alert.bad_delivery"))
         return
 
     try:
@@ -196,4 +189,4 @@ async def resend(
         return
 
     await _render(callback, session, merchant)
-    await callback.answer("Доставка поставлена в очередь заново")
+    await callback.answer(t("hook.requeued"))

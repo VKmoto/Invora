@@ -83,6 +83,21 @@ class BillingError(Exception):
     """Действие невозможно, причина понятна пользователю."""
 
 
+class AlreadyGrantedError(BillingError):
+    """Пакет по этому платежу уже начислен.
+
+    ОТДЕЛЬНЫЙ ТИП, А НЕ ТЕКСТ. Повторная доставка платежа от Telegram — обычное
+    дело, и обработчик отличает её от настоящего отказа. Раньше он искал
+    подстроку «уже начислен» в сообщении об ошибке, и это ломалось бы от любой
+    правки текста: сообщение поменяли — и повтор стал бы выглядеть как отказ
+    с предупреждением мерчанту, который ничего не терял. Тип исключения
+    от текста не зависит.
+    """
+
+    def __init__(self, message: str = "этот платёж уже начислен") -> None:
+        super().__init__(message)
+
+
 @dataclass(frozen=True, slots=True)
 class QuotaState:
     """Состояние тарифа и баланса мерчанта."""
@@ -375,7 +390,7 @@ async def grant_by_stars(
                 external_ref=reference,
             )
     except IntegrityError as exc:
-        raise BillingError("этот платёж уже начислен") from exc
+        raise AlreadyGrantedError() from exc
 
 
 # --- Пополнение криптой ------------------------------------------------------
@@ -730,7 +745,7 @@ async def confirm_topup(
         )
     )
     if already is not None:
-        raise BillingError("пакет по этому платежу уже начислен")
+        raise AlreadyGrantedError("пакет по этому платежу уже начислен")
 
     return await grant_package(
         session,

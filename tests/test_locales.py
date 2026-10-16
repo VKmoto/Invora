@@ -41,6 +41,40 @@ def test_languages_are_declared() -> None:
     assert set(catalog_names()) >= {"ru", "en"}, "русский и английский обязательны"
 
 
+def module_level_calls(path: pathlib.Path) -> list[str]:
+    """Вызовы `t(...)` на уровне модуля — их быть не должно.
+
+    ЗАЧЕМ ОТДЕЛЬНАЯ ПРОВЕРКА. Модульные константы вычисляются один раз, при
+    импорте, когда язык ещё не выбран. `BAD_AMOUNT_HINT = t("amount.hint")`
+    выглядит безобидно, но застывает на языке запуска процесса: английский
+    мерчант получил бы русскую подсказку, и это не всплыло бы ни в одной
+    проверке каталогов — они смотрят данные, а не порядок вычисления.
+    Найдено на себе: два таких места пришлось переделать в функции.
+    """
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    problems: list[str] = []
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        for inner in ast.walk(node):
+            if isinstance(inner, ast.Call) and getattr(inner.func, "id", None) == "t":
+                problems.append(f"{path.name}:{inner.lineno}")
+    return problems
+
+
+def test_no_text_is_frozen_at_import_time() -> None:
+    problems = [
+        item
+        for path in BOT_ROOT.rglob("*.py")
+        if "__pycache__" not in path.parts and "locales" not in path.parts
+        for item in module_level_calls(path)
+    ]
+
+    assert problems == [], (
+        "текст вычисляется при импорте и застынет на одном языке: " + ", ".join(problems)
+    )
+
+
 @pytest.mark.parametrize("name", catalog_names())
 def test_catalog_is_not_empty(name: str) -> None:
     assert len(locales.catalog_of(name)) > 50, f"каталог {name} подозрительно мал"
@@ -167,6 +201,110 @@ class TestLookup:
 
     def test_unknown_package_uses_fallback(self) -> None:
         assert locales.package_title("нет", fallback="Пакет") == "Пакет"
+
+
+#: Обработчики, которые видит МЕРЧАНТ. Админ-пульт сюда не входит: он
+#: инструмент владельца сервиса, и его перевод идёт отдельным этапом.
+MERCHANT_HANDLERS = (
+    "menu.py",
+    "wallets.py",
+    "keys.py",
+    "webhook.py",
+    "payments.py",
+    "tariff.py",
+    "unmatched.py",
+    "stats.py",
+)
+
+
+def russian_text_in_code(path: pathlib.Path) -> list[str]:
+    """Русские строки, которые может увидеть мерчант.
+
+    Не считаются нарушением: строки документации (они для разработчика),
+    сообщения в журнал (их читает владелец сервиса, и они по-русски
+    осознанно) и ключи каталога (латиница).
+    """
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    problems: list[str] = []
+
+    def collect(node: ast.AST, *, in_log: bool = False) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, ast.Call):
+                name = getattr(child.func, "attr", None)
+                tag = getattr(child.func, "value", None)
+                is_log = name in {"info", "warning", "error", "debug"} and getattr(
+                    tag, "id", None
+                ) == "logger"
+                collect(child, in_log=in_log or is_log)
+                continue
+            if isinstance(child, ast.Constant) and isinstance(child.value, str):
+                if not in_log and CYRILLIC.search(child.value):
+                    problems.append(f"{path.name}:{child.lineno}")
+                continue
+            collect(child, in_log=in_log)
+
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            # Первая строка функции — документация, её не считаем.
+            body = node.body
+            skip = 1 if body and isinstance(body[0], ast.Expr) else 0
+            for statement in body[skip:]:
+                collect(statement)
+        elif isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant):
+            continue
+        else:
+            collect(node)
+    return problems
+
+
+def test_merchant_handlers_have_no_russian_text() -> None:
+    """Русский текст в обработчике мерчанта — это непереведённая строка.
+
+    Проверка появилась после того, как перевод делался по частям: экраны уже
+    были двуязычными, а короткие ответы на нажатия («Недоступно», «Кошелёк
+    не найден») оставались русскими, и заметить это можно было только
+    глазами — то есть никак.
+    """
+    problems = [
+        item
+        for name in MERCHANT_HANDLERS
+        for item in russian_text_in_code(BOT_ROOT / "handlers" / name)
+    ]
+
+    assert problems == [], (
+        "русский текст остался в обработчиках мерчанта: " + ", ".join(problems)
+    )
+
+
+def test_checker_catches_a_stray_russian_string() -> None:
+    """Проверка обязана находить именно то, ради чего написана."""
+    source = (
+        "async def handler(callback):\n"
+        '    """Документация — не нарушение."""\n'
+        '    await callback.answer("Недоступно")\n'
+    )
+    path = BOT_ROOT / "handlers" / "проверка.py"
+    path.write_text(source, encoding="utf-8")
+    try:
+        assert russian_text_in_code(path), "русский ответ не найден"
+    finally:
+        path.unlink()
+
+
+def test_checker_ignores_logs_and_docstrings() -> None:
+    source = (
+        '"""Модуль: русский текст здесь законен."""\n'
+        "async def handler(callback):\n"
+        '    """И здесь."""\n'
+        '    logger.warning("русское сообщение в журнал")\n'
+        '    return t("alert.unavailable")\n'
+    )
+    path = BOT_ROOT / "handlers" / "проверка.py"
+    path.write_text(source, encoding="utf-8")
+    try:
+        assert russian_text_in_code(path) == []
+    finally:
+        path.unlink()
 
 
 def keys_used_in_code() -> set[str]:

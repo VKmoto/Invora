@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from invora.attribution.base import AttributionError
 from invora.bot import keyboards, texts, ui
+from invora.bot.locales import t
 from invora.bot.states import InvoiceForm
 from invora.core.assets import UnknownAsset, get_asset
 from invora.core.config import Settings
@@ -61,12 +62,12 @@ DEMO_TTL_SECONDS = 1800
 #: Что сказать, если сумму не удалось разобрать. Отдельным текстом, потому
 #: что это самая частая ошибка ввода, и в ней нужно назвать и формат, и предел
 #: знаков после запятой — иначе человек будет перебирать варианты.
-BAD_AMOUNT_HINT = (
-    "Сумму нужно прислать числом: например <code>1.5</code> или "
-    "<code>0,5</code>.\n\n"
-    "Ограничение одно: знаков после запятой не больше, чем у актива "
-    "(у USDT — шесть)."
-)
+#:
+#: Отдельной функцией, а не константой: текст зависит от языка, а язык
+#: выбирается на каждый апдейт. Константа застыла бы на том языке, который
+#: был при запуске процесса.
+def bad_amount_hint() -> str:
+    return t("amount.hint")
 
 
 @router.callback_query(F.data == "menu:payments")
@@ -119,7 +120,7 @@ async def ask_cancel(
         # Состояние изменилось между показом карточки и нажатием: у счёта
         # с пришедшими деньгами отмена разорвала бы связь с платежом.
         await callback.answer(
-            "Отменить можно только счёт, который ждёт оплату: обновите карточку",
+            t("pay.cancel_too_late"),
             show_alert=True,
         )
         return
@@ -156,7 +157,7 @@ async def cancel_card(
             texts.invoice_card_text(card),
             _card_markup(card),
         )
-    await callback.answer("Счёт отменён")
+    await callback.answer(t("pay.cancelled"))
 
 
 @router.callback_query(F.data == "menu:new_invoice")
@@ -182,7 +183,7 @@ async def new_invoice(
     его поднять, не трогая код.
     """
     if callback.message is None:
-        await callback.answer("Недоступно", show_alert=True)
+        await callback.answer(t("alert.unavailable"), show_alert=True)
         return
     limit = settings.manual_invoice_limit
     left = await _manual_invoices_left(session, merchant, settings)
@@ -198,9 +199,7 @@ async def new_invoice(
     if not wallets:
         await ui.safe_edit(
             callback.message,
-            "➕ <b>Новый счёт</b>\n\n"
-            "Счёт выставляется на ваш кошелёк — адрес, куда принимать оплату. "
-            "Добавьте кошелёк и вернитесь сюда.",
+            t("new_invoice.no_wallets"),
             keyboards.wallets_menu([]),
         )
         await callback.answer()
@@ -208,7 +207,7 @@ async def new_invoice(
     if len(wallets) > 1:
         await ui.safe_edit(
             callback.message,
-            "➕ <b>Новый счёт</b>\n\nВ какой сети выставить счёт?",
+            t("new_invoice.choose_network"),
             keyboards.invoice_wallets_menu(wallets),
         )
         await callback.answer()
@@ -230,18 +229,18 @@ async def choose_invoice_wallet(
     идентификатора выставила бы счёт на чужой адрес.
     """
     if callback.data is None:
-        await callback.answer("Недоступно", show_alert=True)
+        await callback.answer(t("alert.unavailable"), show_alert=True)
         return
     wallet = await _own_wallet(session, merchant, callback.data.rsplit(":", 1)[1])
     if wallet is None:
-        await callback.answer("Кошелёк не найден", show_alert=True)
+        await callback.answer(t("alert.wallet_not_found"), show_alert=True)
         return
     # Предел проверяется и здесь: между открытием экрана и нажатием кнопки
     # мерчант мог израсходовать остаток в другом окне.
     left = await _manual_invoices_left(session, merchant, settings)
     if left <= 0 and settings.manual_invoice_limit > 0:
         await callback.answer(
-            "Ручные счета из меню израсходованы", show_alert=True
+            t("manual.exhausted_short"), show_alert=True
         )
         return
     await _ask_amount(callback, state, wallet, left=left)
@@ -297,7 +296,7 @@ async def create_manual_invoice(
         await state.clear()
         await ui.finish_scenario(
             message,
-            "Кошелёк больше не доступен — начните заново.",
+            t("alert.wallet_gone"),
             reply_markup=keyboards.back_to_menu(),
         )
         return
@@ -316,7 +315,7 @@ async def create_manual_invoice(
     if amount_raw is None:
         # Состояние НЕ сбрасываем: сумму легко перепутать или прислать
         # с лишними знаками, и начинать из-за опечатки заново незачем.
-        await ui.say(message, BAD_AMOUNT_HINT, reply_markup=keyboards.cancel_only())
+        await ui.say(message, bad_amount_hint(), reply_markup=keyboards.cancel_only())
         return
 
     # Предел проверяется ЕЩЁ РАЗ, прямо перед созданием: между вопросом о сумме
@@ -390,8 +389,7 @@ async def ask_number(
     if callback.message is not None:
         await ui.safe_edit(
             callback.message,
-            "🔍 <b>Поиск счёта</b>\n\n"
-            "Пришлите номер счёта — тот, что видит покупатель.",
+            t("pay.find_prompt"),
             keyboards.cancel_only(),
         )
     await callback.answer()
@@ -415,7 +413,7 @@ async def receive_number(
     except MerchantError as exc:
         await ui.say(
             message,
-            f"⚠️ {texts.esc(str(exc))}\n\nПришлите другой номер или нажмите «Отмена».",
+            texts.error_text(str(exc)) + t("pay.find_retry"),
             reply_markup=keyboards.cancel_only(),
         )
         return
@@ -445,16 +443,14 @@ async def start_demo(
     минимальную сумму, и платит он сам себе — на свой же адрес.
     """
     if callback.message is None:
-        await callback.answer("Недоступно", show_alert=True)
+        await callback.answer(t("alert.unavailable"), show_alert=True)
         return
     wallets = await list_wallets(session, merchant)
     if not wallets:
-        await callback.answer("Сначала добавьте кошелёк", show_alert=True)
+        await callback.answer(t("alert.wallet_needed"), show_alert=True)
         await ui.safe_edit(
             callback.message,
-            "🧪 <b>Тестовый платёж</b>\n\n"
-            "Для проверки нужен кошелёк: платить вы будете сами себе, на свой "
-            "адрес. Добавьте кошелёк и вернитесь сюда.",
+            t("demo.need_wallet"),
             keyboards.back_to_menu(),
         )
         return
@@ -466,9 +462,7 @@ async def start_demo(
     if len(wallets) > 1:
         await ui.safe_edit(
             callback.message,
-            "🧪 <b>Тестовый платёж</b>\n\n"
-            "В какой сети проверить? Платёж вы отправите сами себе, на свой "
-            "адрес в выбранной сети.",
+            t("demo.choose_network"),
             keyboards.demo_wallets_menu(wallets),
         )
         await callback.answer()
@@ -485,7 +479,7 @@ async def _issue_demo(
 ) -> None:
     """Выставить тестовый счёт на этом кошельке и показать его."""
     if callback.message is None:
-        await callback.answer("Недоступно", show_alert=True)
+        await callback.answer(t("alert.unavailable"), show_alert=True)
         return
     try:
         asset = get_asset(wallet.network, wallet.asset)
@@ -529,17 +523,17 @@ async def choose_demo_wallet(
     а не косметическая ошибка.
     """
     if callback.message is None or callback.data is None:
-        await callback.answer("Недоступно", show_alert=True)
+        await callback.answer(t("alert.unavailable"), show_alert=True)
         return
     raw = callback.data.rsplit(":", 1)[1]
     if not raw.isdigit():
-        await callback.answer("Недоступно", show_alert=True)
+        await callback.answer(t("alert.unavailable"), show_alert=True)
         return
 
     wallets = await list_wallets(session, merchant)
     wallet = next((item for item in wallets if item.id == int(raw)), None)
     if wallet is None:
-        await callback.answer("Кошелёк не найден", show_alert=True)
+        await callback.answer(t("alert.wallet_not_found"), show_alert=True)
         return
 
     await _issue_demo(session, merchant, callback, wallet)
@@ -567,14 +561,14 @@ async def check_demo(
             texts.demo_success_text(card.invoice),
             keyboards.back_to_menu(),
         )
-        await callback.answer("Оплачено")
+        await callback.answer(t("demo.paid"))
         return
     await ui.safe_edit(
         callback.message,
         texts.invoice_card_text(card),
         keyboards.demo_menu(invoice_id=invoice_id),
     )
-    await callback.answer("Пока не оплачен")
+    await callback.answer(t("demo.not_paid"))
 
 
 @router.callback_query(F.data == "help:code")

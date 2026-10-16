@@ -9,6 +9,7 @@ from aiogram.types import CallbackQuery, Message
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from invora.bot import keyboards, texts, ui
+from invora.bot.locales import t
 from invora.bot.states import WalletForm
 from invora.chains import supported_networks
 from invora.db.models import Merchant
@@ -20,13 +21,6 @@ from invora.services.merchants import (
 )
 
 router = Router(name="wallets")
-
-ADDRESS_PROMPT = (
-    "Пришлите адрес кошелька, на который принимать оплату.\n\n"
-    "Для Tron подойдёт любой из двух форматов — <code>T…</code> (base58) "
-    "или <code>41…</code> (hex). Адрес будет сохранён в канонической форме, "
-    "чтобы платежи не терялись."
-)
 
 
 async def _render(callback: CallbackQuery, session: AsyncSession, merchant: Merchant) -> None:
@@ -50,7 +44,9 @@ async def show_wallets(
 async def start_add(callback: CallbackQuery, state: FSMContext) -> None:
     await state.set_state(WalletForm.network)
     if callback.message is not None:
-        await ui.safe_edit(callback.message, "Выберите сеть:", keyboards.network_choices())
+        await ui.safe_edit(
+            callback.message, t("wallet.choose_network"), keyboards.network_choices()
+        )
     await callback.answer()
 
 
@@ -60,7 +56,7 @@ async def cancel(
 ) -> None:
     await state.clear()
     await _render(callback, session, merchant)
-    await callback.answer("Отменено")
+    await callback.answer(t("alert.cancelled"))
 
 
 @router.callback_query(StateFilter(WalletForm.network), F.data.startswith("wallet:net:"))
@@ -68,14 +64,16 @@ async def choose_network(callback: CallbackQuery, state: FSMContext) -> None:
     network = callback.data.rsplit(":", 1)[1]
     # Реестр — единственный источник правды: если сети там нет, дальше идти нельзя.
     if network not in supported_networks():
-        await ui.alert(callback, f"Сеть {network} пока не поддерживается")
+        await ui.alert(
+            callback, t("wallet.network_unsupported", network=network)
+        )
         return
     await state.update_data(network=network)
     await state.set_state(WalletForm.asset)
     if callback.message is not None:
         await ui.safe_edit(
             callback.message,
-            f"Сеть <b>{texts.esc(network.upper())}</b>. Выберите актив:",
+            t("wallet.choose_asset", network=texts.esc(network.upper())),
             keyboards.asset_choices(network),
         )
     await callback.answer()
@@ -85,7 +83,7 @@ async def choose_network(callback: CallbackQuery, state: FSMContext) -> None:
 async def choose_asset(callback: CallbackQuery, state: FSMContext) -> None:
     parts = callback.data.split(":", 3)
     if len(parts) != 4:
-        await ui.alert(callback, "Некорректный выбор")
+        await ui.alert(callback, t("alert.bad_choice"))
         return
     _, _, network, symbol = parts
     await state.update_data(network=network, asset=symbol)
@@ -96,30 +94,12 @@ async def choose_asset(callback: CallbackQuery, state: FSMContext) -> None:
         # читал инструкцию про форматы Tron — а потом присылал адрес, гадая,
         # подойдёт ли он. Проверено на живом использовании: подсказка была
         # про Tron при выбранной сети TON.
-        hints = {
-            "tron": (
-                "Для Tron подойдёт любой из двух форматов — <code>T…</code> "
-                "(base58) или <code>41…</code> (hex). Адрес будет сохранён "
-                "в канонической форме, чтобы платежи не терялись."
-            ),
-            "bsc": (
-                "Для BSC пришлите адрес вида <code>0x…</code> — 40 "
-                "hex-символов. Регистр не важен: адрес будет сохранён "
-                "в нижнем регистре, чтобы платежи не терялись."
-            ),
-            "ton": (
-                "Для TON подойдёт адрес в любой из двух форм — raw "
-                "(<code>0:…</code>) или friendly (<code>EQ…</code>, "
-                "<code>UQ…</code>). Адрес будет приведён к канонической форме, "
-                "чтобы платежи не терялись."
-            ),
-            "solana": (
-                "Для Solana пришлите адрес в base58 — 32–44 символа. "
-                "Адрес проверяется до сохранения, чтобы платежи не терялись."
-            ),
-        }
-        hint = hints.get(network, "")
-        prompt = "Пришлите адрес кошелька, на который принимать оплату."
+        # Подсказка про формат адреса зависит от СЕТИ и берётся из каталога:
+        # ключ собирается из имени сети (`wallet.hint_tron`), а список сетей
+        # здесь нужен только для проверки, что такая подсказка есть.
+        hints = {"tron", "bsc", "ton", "solana"}
+        hint = t(f"wallet.hint_{network}") if network in hints else ""
+        prompt = t("wallet.ask_address")
         if hint:
             prompt = f"{prompt}\n\n{hint}"
         await ui.safe_edit(callback.message, prompt, keyboards.cancel_only())
@@ -143,7 +123,7 @@ async def receive_address(
         await state.clear()
         await ui.say(
             message,
-            "Сессия устарела, начните заново.",
+            t("alert.session_expired_start"),
             reply_markup=keyboards.back_to_menu(),
         )
         return
@@ -160,8 +140,7 @@ async def receive_address(
         # Состояние не сбрасываем: пользователь может просто прислать другой адрес.
         await ui.say(
             message,
-            f"{texts.error_text(str(exc))}\n\n"
-            "Пришлите другой адрес или нажмите «Отмена».",
+            texts.error_text(str(exc)) + t("wallet.retry_address"),
             reply_markup=keyboards.cancel_only(),
         )
         return
@@ -187,4 +166,4 @@ async def disable_wallet(
         await ui.alert(callback, str(exc))
         return
     await _render(callback, session, merchant)
-    await callback.answer("Кошелёк отключён")
+    await callback.answer(t("wallet.disabled"))

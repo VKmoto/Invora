@@ -26,11 +26,13 @@ from aiogram.types import CallbackQuery, LabeledPrice, Message, PreCheckoutQuery
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from invora.bot import keyboards, texts, ui
+from invora.bot.locales import t
+from invora.bot.locales import package_title, t
 from invora.core.config import Settings
 from invora.core.tariffs import CURRENCY, find_package, format_price, packages
 from invora.db.models import Merchant
 from invora.services import billing
-from invora.services.billing import BillingError
+from invora.services.billing import AlreadyGrantedError, BillingError
 from invora.services.vault import sync_service_wallets
 
 logger = logging.getLogger(__name__)
@@ -75,16 +77,21 @@ def stars_invoice_problem(package, *, title: str, description: str, payload: str
     окажется поле, эта проверка скажет о нём прямо.
     """
     if not title or len(title) > STARS_TITLE_LIMIT:
-        return f"название счёта: {len(title)} знаков, допустимо до {STARS_TITLE_LIMIT}"
+        return t("stars.problem_title", length=len(title), limit=STARS_TITLE_LIMIT)
     if not description or len(description) > STARS_DESCRIPTION_LIMIT:
-        return (
-            f"описание счёта: {len(description)} знаков, "
-            f"допустимо до {STARS_DESCRIPTION_LIMIT}"
+        return t(
+            "stars.problem_description",
+            length=len(description),
+            limit=STARS_DESCRIPTION_LIMIT,
         )
     if not payload or len(payload.encode("utf-8")) > STARS_PAYLOAD_LIMIT:
-        return f"номер счёта: {len(payload.encode('utf-8'))} байт, допустимо до {STARS_PAYLOAD_LIMIT}"
+        return t(
+            "stars.problem_payload",
+            length=len(payload.encode("utf-8")),
+            limit=STARS_PAYLOAD_LIMIT,
+        )
     if not package.stars:
-        return "у пакета не задана цена в звёздах"
+        return t("stars.problem_no_stars")
     return None
 
 
@@ -145,12 +152,12 @@ async def pay_crypto(
     """
     package = find_package(callback.data.rsplit(":", 1)[1])
     if package is None:
-        await callback.answer("Такого пакета больше нет", show_alert=True)
+        await callback.answer(t("alert.package_gone"), show_alert=True)
         return
     networks = _crypto_networks(await billing.service_wallets(session))
     if not networks:
         await callback.answer(
-            "Оплата криптой не настроена: добавьте наш адрес приёма в пульте",
+            t("alert.crypto_not_configured"),
             show_alert=True,
         )
         return
@@ -176,17 +183,17 @@ async def pay_crypto_in_network(
     """Сеть выбрана: выставляем счёт в ней."""
     parts = callback.data.split(":")
     if len(parts) != 4:
-        await callback.answer("Некорректное действие")
+        await callback.answer(t("alert.bad_action"))
         return
     package = find_package(parts[2])
     network = parts[3].strip().lower()
     if package is None:
-        await callback.answer("Такого пакета больше нет", show_alert=True)
+        await callback.answer(t("alert.package_gone"), show_alert=True)
         return
     if network not in _crypto_networks(await billing.service_wallets(session)):
         # Проверка не формальность: данные кнопки приходят извне, и счёт
         # в сети без нашего адреса выставить нечем.
-        await callback.answer("В этой сети приём не настроен", show_alert=True)
+        await callback.answer(t("alert.network_not_configured"), show_alert=True)
         return
     await _issue_topup(callback, session, merchant, package, network=network)
 
@@ -230,7 +237,7 @@ async def check_crypto(
     """
     package = find_package(callback.data.rsplit(":", 1)[1])
     if package is None:
-        await callback.answer("Такого пакета больше нет", show_alert=True)
+        await callback.answer(t("alert.package_gone"), show_alert=True)
         return
     try:
         await billing.confirm_topup(session, merchant, package)
@@ -241,7 +248,7 @@ async def check_crypto(
         return
     balance = await billing.balance_minor(session, merchant.id)
     await session.commit()
-    await callback.answer("Начислено")
+    await callback.answer(t("tariff.credited"))
     if callback.message is not None:
         await ui.say(
             callback.message,
@@ -262,18 +269,20 @@ async def pay_stars(
     """
     package = find_package(callback.data.rsplit(":", 1)[1])
     if package is None or not package.stars:
-        await callback.answer("Этот пакет звёздами не продаётся", show_alert=True)
+        await callback.answer(t("alert.stars_package_absent"), show_alert=True)
         return
     if callback.message is None or callback.bot is None:
-        await callback.answer("Недоступно", show_alert=True)
+        await callback.answer(t("alert.unavailable"), show_alert=True)
         return
     if not _stars_available(settings):
-        await callback.answer("Оплата звёздами не настроена", show_alert=True)
+        await callback.answer(t("alert.stars_not_configured"), show_alert=True)
         return
-    title = f"Пакет «{package.title}»"
-    description = (
-        f"{package.invoices} инвойсов Invora за "
-        f"{format_price(package.price_minor)} {CURRENCY}"
+    title = t("stars.invoice_title", title=package_title(package.id, package.title))
+    description = t(
+        "stars.invoice_description",
+        invoices=package.invoices,
+        price=format_price(package.price_minor),
+        currency=CURRENCY,
     )
     payload = f"pkg:{package.id}:{merchant.id}"
     problem = stars_invoice_problem(
@@ -282,7 +291,8 @@ async def pay_stars(
     if problem is not None:
         logger.error("счёт на звёзды не выставлен: %s", problem)
         await callback.answer(
-            f"Счёт не выставлен: {problem}"[: ui.ALERT_LIMIT], show_alert=True
+            t("stars.invalid_alert", problem=problem)[: ui.ALERT_LIMIT],
+            show_alert=True,
         )
         return
     try:
@@ -308,7 +318,8 @@ async def pay_stars(
         reason = telegram_reason(exc)
         logger.error("Telegram отклонил счёт на звёзды: %s", reason)
         await callback.answer(
-            f"Telegram отклонил счёт: {reason}"[: ui.ALERT_LIMIT], show_alert=True
+            t("stars.rejected_alert", reason=reason)[: ui.ALERT_LIMIT],
+            show_alert=True,
         )
         if callback.message is not None:
             await ui.say(
@@ -331,7 +342,7 @@ async def pre_checkout(query: PreCheckoutQuery, settings: Settings) -> None:
     payload = query.invoice_payload or ""
     parts = payload.split(":")
     if len(parts) != 3 or parts[0] != "pkg" or find_package(parts[1]) is None:
-        await query.answer(ok=False, error_message="Этот пакет больше не продаётся")
+        await query.answer(ok=False, error_message=t("alert.unknown_package"))
         return
     await query.answer(ok=True)
 
@@ -378,30 +389,32 @@ async def stars_paid(
             paid_stars=payment.total_amount,
             currency=payment.currency,
         )
-    except BillingError as exc:
+    except AlreadyGrantedError as exc:
         # Повторная доставка того же платежа — обычное дело, и молчать о ней
-        # можно. Всё остальное молчать не должно: если платёж не совпал
-        # по сумме или уже зачтён другому мерчанту, человек обязан это узнать —
-        # иначе он заплатил и не получил ничего, а следов не осталось.
-        if "уже начислен" in str(exc):
-            logger.info(
-                "платёж звёздами %s: %s", payment.telegram_payment_charge_id, exc
-            )
-        else:
-            logger.warning(
-                "платёж звёздами %s не зачтён (мерчант %s): %s",
-                payment.telegram_payment_charge_id,
-                merchant.id,
-                exc,
-            )
-            await ui.say(
-                message,
-                "⚠️ <b>Платёж не зачтён</b>\n\n"
-                f"{texts.esc(str(exc))}\n\n"
-                "Напишите владельцу сервиса: платёж опознаётся по номеру "
-                f"<code>{texts.esc(payment.telegram_payment_charge_id)}</code>.",
-                reply_markup=keyboards.back_to_menu(),
-            )
+        # можно. Отличается по ТИПУ, а не по тексту сообщения: текст можно
+        # поменять, и тогда повтор выглядел бы как отказ.
+        logger.info(
+            "платёж звёздами %s: %s", payment.telegram_payment_charge_id, exc
+        )
+    except BillingError as exc:
+        # Всё остальное молчать не должно: если платёж не совпал по сумме или
+        # уже зачтён другому мерчанту, человек обязан это узнать — иначе он
+        # заплатил и не получил ничего, а следов не осталось.
+        logger.warning(
+            "платёж звёздами %s не зачтён (мерчант %s): %s",
+            payment.telegram_payment_charge_id,
+            merchant.id,
+            exc,
+        )
+        await ui.say(
+            message,
+            t(
+                "stars.not_credited",
+                reason=texts.esc(str(exc)),
+                charge=texts.esc(payment.telegram_payment_charge_id),
+            ),
+            reply_markup=keyboards.back_to_menu(),
+        )
         await session.commit()
         return
     balance = await billing.balance_minor(session, merchant.id)

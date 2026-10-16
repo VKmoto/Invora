@@ -9,6 +9,7 @@ from aiogram.types import CallbackQuery, Message
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from invora.bot import keyboards, texts, ui
+from invora.bot.locales import t
 from invora.db.models import Merchant
 from invora.services.merchants import merchant_stats
 
@@ -112,4 +113,4 @@ async def cancel(
     text, markup = await _render_main(session, merchant, is_admin=is_admin)
     if callback.message is not None:
         await ui.safe_edit(callback.message, text, markup)
-    await callback.answer("Отменено")
+    await callback.answer(t("alert.cancelled"))

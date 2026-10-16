@@ -160,6 +160,31 @@ MESSAGES: dict[str, str] = {
         "<code>{address}</code></i>"
     ),
     "wallet.next_step": "\nNow issue an API key so your bot can create invoices.",
+    "wallet.ask_address": "Send the wallet address you want to receive payments at.",
+    "wallet.hint_tron": (
+        "For Tron either of the two formats works — <code>T…</code> "
+        "(base58) or <code>41…</code> (hex). The address is stored in "
+        "canonical form so payments are never lost."
+    ),
+    "wallet.hint_bsc": (
+        "For BSC send an address like <code>0x…</code> — 40 hex characters. "
+        "Case does not matter: the address is stored in lower case so payments "
+        "are never lost."
+    ),
+    "wallet.hint_ton": (
+        "For TON either form works — raw (<code>0:…</code>) or friendly "
+        "(<code>EQ…</code>, <code>UQ…</code>). The address is brought to "
+        "canonical form so payments are never lost."
+    ),
+    "wallet.hint_solana": (
+        "For Solana send a base58 address — 32–44 characters. The address is "
+        "checked before saving so payments are never lost."
+    ),
+    "wallet.choose_network": "Choose a network:",
+    "wallet.choose_asset": "Network <b>{network}</b>. Choose an asset:",
+    "wallet.network_unsupported": "Network {network} is not supported yet",
+    "wallet.retry_address": "\n\nSend another address or press “Cancel”.",
+    "wallet.disabled": "Wallet disabled",
     # --- API-ключи -----------------------------------------------------
     "keys.empty": (
         "🔑 <b>API keys</b>\n\nNone yet. Your bot needs a key to create "
@@ -171,6 +196,9 @@ MESSAGES: dict[str, str] = {
         "   created: {created}, last used: {used}"
     ),
     "keys.state_revoked": "revoked",
+    "key.source_bot": "issued in the bot",
+    "key.issued_alert": "Key issued",
+    "key.revoked": "Key revoked",
     "keys.state_active": "active",
     "keys.used_never": "never used",
     "keys.label": "   label: {label}",
@@ -207,6 +235,19 @@ MESSAGES: dict[str, str] = {
         "<i>Press “Retry” to send the event again.</i>"
     ),
     "webhook.delivered": "\n✅ Events delivered: <b>{delivered}</b>",
+    "hook.prompt": (
+        "Send the <b>HTTPS</b> address events should be sent to.\n\n"
+        "Example: <code>https://bot.example.com/invora/webhook</code>\n\n"
+        "The address is checked before saving: HTTP will not do (events carry\n"
+        "amounts and invoice numbers), and neither will an address on a private\n"
+        "network."
+    ),
+    "hook.retry": "\n\nSend another URL or press “Cancel”.",
+    "hook.rotated": "The secret is rotated — update it in your bot",
+    "hook.secret_missing_alert": "No secret yet — set the webhook URL first",
+    "hook.disabled": "Notification delivery is disabled",
+    "hook.requeued": "The delivery is queued again",
+    "alert.bad_delivery": "Invalid delivery number",
     # --- Статистика ----------------------------------------------------
     "stats.title": "📊 <b>Statistics</b>\n",
     "stats.total": "Invoices in total: <b>{count}</b>",
@@ -446,6 +487,62 @@ MESSAGES: dict[str, str] = {
     "alert.unknown_package": "This package is no longer sold",
     "alert.cancelled": "Cancelled",
     "alert.session_expired": "The session expired, open the section again.",
+    "alert.session_expired_start": "The session expired, start again.",
+    "alert.bad_choice": "Invalid choice",
+    "alert.package_gone": "This package no longer exists",
+    "alert.crypto_not_configured": (
+        "Crypto payments are not configured: add our receiving address in the console"
+    ),
+    "alert.bad_action": "Invalid action",
+    "alert.network_not_configured": "No receiving address in this network",
+    "alert.bad_transfer": "Invalid transfer number",
+    "tariff.credited": "Credited",
+    "amount.hint": (
+        "Send the amount as a number, for example <code>1.5</code>.\n\n"
+        "The only limit is the number of decimals the asset has (USDT has six)."
+    ),
+    "pay.cancel_too_late": (
+        "Only an invoice that is still awaiting payment can be cancelled: "
+        "refresh the card"
+    ),
+    "pay.cancelled": "Invoice cancelled",
+    "pay.find_prompt": (
+        "🔍 <b>Find an invoice</b>\n\n"
+        "Send the invoice number — the one the buyer sees."
+    ),
+    "pay.find_retry": "\n\nSend another number or press “Cancel”.",
+    "demo.need_wallet": (
+        "🧪 <b>Test payment</b>\n\n"
+        "A wallet is needed for the check: you will pay yourself, to your own "
+        "address. Add a wallet and come back here."
+    ),
+    "demo.choose_network": (
+        "🧪 <b>Test payment</b>\n\n"
+        "Which network should be checked? You will send the payment to yourself, "
+        "to your address in the chosen network."
+    ),
+    "demo.paid": "Paid",
+    "demo.not_paid": "Not paid yet",
+    "stars.not_credited": (
+        "⚠️ <b>Payment not credited</b>\n\n{reason}\n\n"
+        "Write to the service owner: the payment is identified by number "
+        "<code>{charge}</code>"
+    ),
+    "stars.invoice_title": "“{title}” package",
+    "stars.invoice_description": "{invoices} Invora invoices for {price} {currency}",
+    "stars.problem_title": "invoice title: {length} characters, at most {limit}",
+    "stars.problem_description": "invoice description: {length} characters, at most {limit}",
+    "stars.problem_payload": "invoice payload: {length} bytes, at most {limit}",
+    "stars.problem_no_stars": "the package has no Stars price",
+    "stars.invalid_alert": "Invoice not created: {problem}",
+    "stars.rejected_alert": "Telegram rejected the invoice: {reason}",
+    "unm.prompt": (
+        "Send the <b>invoice ID</b> this transfer should be bound to.\n\n"
+        "The ID is the <code>public_id</code> value from the API response when "
+        "the invoice was created."
+    ),
+    "unm.card": "Transfer <b>#{number}</b>.\n\n{prompt}",
+    "unm.retry": "\n\nSend another invoice ID or press “Cancel”.",
     "alert.suspended": "⛔️ Access to the service is suspended.",
     "alert.suspended_short": "Access suspended",
     "alert.wallet_gone": "The wallet is no longer available — start again.",

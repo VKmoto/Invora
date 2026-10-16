@@ -14,6 +14,7 @@ from aiogram.types import CallbackQuery, Message
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from invora.bot import keyboards, texts, ui
+from invora.bot.locales import t
 from invora.bot.states import UnmatchedForm
 from invora.db.models import Merchant
 from invora.services.merchants import (
@@ -25,12 +26,10 @@ from invora.services.merchants import (
 
 router = Router(name="unmatched")
 
-INVOICE_PROMPT = (
-    "Пришлите <b>ID инвойса</b>, к которому отнести этот перевод.\n\n"
-    "ID — это значение <code>public_id</code> из ответа API при создании "
-    "инвойса. Посмотреть последние инвойсы можно через "
-    "<code>GET /v1/invoices</code>."
-)
+#: Приглашение прислать номер инвойса. Функцией, а не константой: текст
+#: зависит от языка, который выбирается на каждый апдейт.
+def invoice_prompt() -> str:
+    return t("unm.prompt")
 
 
 async def _render(
@@ -63,14 +62,14 @@ async def start_bind(callback: CallbackQuery, state: FSMContext) -> None:
     try:
         transfer_id = int(callback.data.rsplit(":", 1)[1])
     except ValueError:
-        await ui.alert(callback, "Некорректный номер перевода")
+        await ui.alert(callback, t("alert.bad_transfer"))
         return
     await state.set_state(UnmatchedForm.invoice)
     await state.update_data(unmatched_id=transfer_id)
     if callback.message is not None:
         await ui.safe_edit(
             callback.message,
-            f"Перевод <b>#{transfer_id}</b>.\n\n{INVOICE_PROMPT}",
+            t("unm.card", number=transfer_id, prompt=invoice_prompt()),
             keyboards.cancel_only(),
         )
     await callback.answer()
@@ -91,7 +90,7 @@ async def receive_invoice(
         await state.clear()
         await ui.finish_scenario(
             message,
-            "Сессия устарела, откройте раздел заново.",
+            t("alert.session_expired"),
             reply_markup=keyboards.back_to_menu(),
         )
         return
@@ -106,8 +105,7 @@ async def receive_invoice(
     except MerchantError as exc:
         await ui.say(
             message,
-            f"{texts.error_text(str(exc))}\n\n"
-            "Пришлите другой ID инвойса или нажмите «Отмена».",
+            texts.error_text(str(exc)) + t("unm.retry"),
             reply_markup=keyboards.cancel_only(),
         )
         return

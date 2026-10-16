@@ -12,6 +12,7 @@ from aiogram.types import CallbackQuery
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from invora.bot import keyboards, texts, ui
+from invora.bot.locales import t
 from invora.core.config import Settings
 from invora.db.models import Merchant
 from invora.services.merchants import (
@@ -54,7 +55,7 @@ async def issue(
             session,
             merchant,
             env="live" if settings.is_production else "test",
-            label="выдан в боте",
+            label=t("key.source_bot"),
         )
     except MerchantError as exc:
         await ui.alert(callback, str(exc))
@@ -67,7 +68,7 @@ async def issue(
         # скопировать. Хранить его больше негде — в базе лежит только хеш.
         await ui.drop_transient(callback.message.bot, callback.message.chat.id)
         await callback.message.answer(texts.key_issued_text(issued.full_key))
-    await callback.answer("Ключ выпущен")
+    await callback.answer(t("key.issued_alert"))
 
 
 @router.callback_query(F.data.startswith("key:revoke:"))
@@ -81,4 +82,4 @@ async def revoke(
         await ui.alert(callback, str(exc))
         return
     await _render(callback, session, merchant)
-    await callback.answer("Ключ отозван")
+    await callback.answer(t("key.revoked"))
