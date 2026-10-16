@@ -26,7 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from invora.bot import keyboards, texts, ui
 from invora.core.config import Settings
-from invora.core.tariffs import PACKAGES, CURRENCY, find_package, format_amount
+from invora.core.tariffs import CURRENCY, find_package, format_amount, packages
 from invora.db.models import Merchant
 from invora.services import billing
 from invora.services.billing import BillingError
@@ -58,12 +58,15 @@ async def show_tariff(
 ) -> None:
     state = await billing.quota_state(session, merchant)
     movements = await billing.ledger_movements(session, merchant.id)
+    # Каталог считается от настроенной цены за счёт, поэтому берётся один раз
+    # на экран: показанные цены и цены в кнопках обязаны совпадать.
+    catalog = packages()
     if callback.message is not None:
         await ui.safe_edit(
             callback.message,
-            texts.tariff_text(state, movements, packages=PACKAGES),
+            texts.tariff_text(state, movements, packages=catalog),
             keyboards.tariff_menu(
-                packages=PACKAGES,
+                packages=catalog,
                 can_pay_crypto=_crypto_available(settings),
                 can_pay_stars=_stars_available(settings),
             ),

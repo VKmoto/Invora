@@ -26,10 +26,12 @@ from invora.core.tariffs import (
     CURRENCY,
     FREE_INVOICES_PER_MONTH,
     GRACE_DAYS,
-    PACKAGES,
-    PRICE_PER_INVOICE_MINOR,
+    PACKAGE_SPECS,
     find_package,
     format_amount,
+    packages,
+    price_per_invoice_minor,
+    to_minor,
 )
 from invora.db.models import (
     Invoice,
@@ -123,7 +125,7 @@ class TestQuota:
 
         assert created
         assert await billing.balance_minor(session, merchant.id) == (
-            START.price_minor - PRICE_PER_INVOICE_MINOR
+            START.price_minor - price_per_invoice_minor()
         )
         charge = await session.scalar(
             LedgerEntry.__table__.select().where(LedgerEntry.ref_invoice_id == invoice.id)
@@ -159,7 +161,7 @@ class TestQuota:
         await billing.grant_package(session, merchant, START, description="было")
         await _spend_free_quota(session, merchant, wallet)
         # Тратим весь баланс: списаний ровно на сумму пакета.
-        spends = START.price_minor // PRICE_PER_INVOICE_MINOR
+        spends = START.price_minor // price_per_invoice_minor()
         for _ in range(spends):
             await create_invoice(
                 session,
@@ -185,7 +187,7 @@ class TestQuota:
         wallet = await _wallet(session, merchant)
         await billing.grant_package(session, merchant, START, description="было")
         await _spend_free_quota(session, merchant, wallet)
-        spends = START.price_minor // PRICE_PER_INVOICE_MINOR
+        spends = START.price_minor // price_per_invoice_minor()
         for _ in range(spends):
             await create_invoice(
                 session,
@@ -245,13 +247,121 @@ class TestPackages:
 
     def test_catalog_prices_per_invoice_drop(self) -> None:
         """Больший пакет обязан быть выгоднее — иначе его незачем покупать."""
-        per_invoice = [item.per_invoice_minor for item in PACKAGES]
+        catalog = packages()
+        per_invoice = [item.per_invoice_minor for item in catalog]
         assert per_invoice == sorted(per_invoice, reverse=True)
-        assert all(item.price_minor > 0 and item.stars > 0 for item in PACKAGES)
+        assert all(item.price_minor > 0 and item.stars > 0 for item in catalog)
 
     def test_unknown_package_is_none(self) -> None:
         assert find_package("нет-такого") is None
         assert find_package("") is None
+
+
+class TestPriceIsComputedFromOneNumber:
+    """Цена счёта — одна переменная, пакеты — формула со скидками.
+
+    ЗАЧЕМ ОТДЕЛЬНЫЙ НАБОР. Раньше цены пакетов были вписаны числами и ничего
+    не знали о цене за счёт: правка одной цифры оставляла вторую прежней, и обе
+    выглядели правильными. Здесь проверяется, что связь есть, что скидки —
+    именно те, о которых договорились, и что цена из настроек доходит
+    до биллинга, а не остаётся в документации.
+    """
+
+    def test_packages_are_the_agreed_discounts(self) -> None:
+        """Скидки 0.5 / 0.375 / 0.25 — коммерческое решение, а не деталь."""
+        assert [spec.discount for spec in PACKAGE_SPECS] == [
+            Decimal("0.5"),
+            Decimal("0.375"),
+            Decimal("0.25"),
+        ]
+
+    def test_default_price_gives_the_published_prices(self) -> None:
+        """0.02 USDT за счёт — это 5, 15 и 50 USDT за пакеты."""
+        catalog = packages(Decimal("0.02"))
+
+        assert [item.price_minor for item in catalog] == [
+            5_000_000,
+            15_000_000,
+            50_000_000,
+        ]
+        assert [format_amount(item.per_invoice_minor) for item in catalog] == [
+            "0.010000",
+            "0.007500",
+            "0.005000",
+        ]
+
+    def test_another_price_moves_every_package(self) -> None:
+        """Цена задаётся настройкой — пакеты обязаны ехать вместе с ней."""
+        catalog = packages(Decimal("0.03"))
+
+        assert [item.price_minor for item in catalog] == [
+            7_500_000,
+            22_500_000,
+            75_000_000,
+        ]
+
+    def test_tiny_price_does_not_make_a_free_package(self) -> None:
+        """Цена мельче младшего разряда не должна давать пакет за ноль."""
+        catalog = packages(Decimal("0.000001"))
+
+        assert all(item.price_minor >= 1 for item in catalog)
+
+    def test_price_comes_from_settings(self, monkeypatch) -> None:
+        """Настроенная цена — это то, что видит и списывает биллинг."""
+        from invora.core import tariffs
+
+        monkeypatch.setattr(
+            tariffs, "price_per_invoice", lambda: Decimal("0.03")
+        )
+
+        assert price_per_invoice_minor() == 30_000
+        assert packages()[0].price_minor == 7_500_000
+        assert find_package("start").price_minor == 7_500_000
+        assert find_package("start", price=Decimal("0.02")).price_minor == 5_000_000
+
+    async def test_quota_state_shows_the_configured_price(
+        self, session, merchant, monkeypatch
+    ) -> None:
+        """Цена на экране мерчанта не должна расходиться с ценой списания."""
+        from invora.core import tariffs
+
+        monkeypatch.setattr(
+            tariffs, "price_per_invoice", lambda: Decimal("0.03")
+        )
+
+        state = await billing.quota_state(session, merchant)
+
+        assert state.price_per_invoice_minor == 30_000
+
+    def test_setting_reads_the_price_from_the_environment(self) -> None:
+        """`INVORA_PRICE_PER_INVOICE=0.02` — то, чем цена задаётся на сервере."""
+        from invora.core.config import Settings
+
+        assert Settings(price_per_invoice="0.02").price_per_invoice == Decimal("0.02")
+        # Запятая — привычная запись числа; она не должна выглядеть опечаткой.
+        assert Settings(price_per_invoice="0,03").price_per_invoice == Decimal("0.03")
+        # Лишние нули — та же цена, а не повод не запуститься.
+        assert Settings(price_per_invoice="0.0200000000").price_per_invoice == Decimal(
+            "0.02"
+        )
+        # Пустая переменная означает «как в коде», а не отказ запуска.
+        assert Settings(price_per_invoice="").price_per_invoice == Decimal("0.02")
+
+    def test_impossible_price_refuses_to_start(self) -> None:
+        """Ноль или слишком мелкая цена — отказ на старте, а не тихая потеря."""
+        from pydantic import ValidationError
+
+        from invora.core.config import Settings
+
+        with pytest.raises(ValidationError):
+            Settings(price_per_invoice="0")
+        with pytest.raises(ValidationError):
+            Settings(price_per_invoice="0.0000001")
+
+    def test_price_and_packages_agree_with_billing(self) -> None:
+        """Цена за счёт в младших единицах — та же арифметика, что и в балансе."""
+        assert to_minor(Decimal("0.02")) == 20_000
+        assert price_per_invoice_minor(Decimal("0.02")) == 20_000
 
 
 class TestCryptoTopUp:
@@ -440,10 +550,10 @@ class TestTariffScreen:
         state = await billing.quota_state(session, merchant)
         movements = await billing.ledger_movements(session, merchant.id)
 
-        text = texts.tariff_text(state, movements, packages=PACKAGES)
+        text = texts.tariff_text(state, movements, packages=packages())
 
         assert f"из {FREE_INVOICES_PER_MONTH}" in text
-        assert format_amount(PACKAGES[0].price_minor) in text
+        assert format_amount(packages()[0].price_minor) in text
         assert "за инвойс" in text
 
     async def test_blocked_reason_is_shown(self, session, merchant) -> None:
@@ -451,7 +561,7 @@ class TestTariffScreen:
         await _spend_free_quota(session, merchant, wallet)
         state = await billing.quota_state(session, merchant)
 
-        text = texts.tariff_text(state, [], packages=PACKAGES)
+        text = texts.tariff_text(state, [], packages=packages())
 
         assert "нельзя" in text
         assert "исчерпаны" in text
@@ -462,7 +572,7 @@ class TestTariffScreen:
         state = await billing.quota_state(session, merchant)
         state = replace(state, grace_until=utcnow() + timedelta(days=2))
 
-        text = texts.tariff_text(state, [], packages=PACKAGES)
+        text = texts.tariff_text(state, [], packages=packages())
 
         assert "продолжает" in text
 

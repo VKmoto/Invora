@@ -6,6 +6,20 @@
 решения, а не техника, и менять их будет человек, который не обязан читать
 сервисный слой.
 
+ЦЕНА ПАКЕТА НЕ ЗАПИСАНА, А СЧИТАЕТСЯ. Так было не всегда: раньше здесь
+лежали готовые цены пакетов (5, 15 и 50 USDT), и они ничего не знали о цене
+за счёт. Стоило поменять цену за счёт — и в настройке стояло одно число,
+а в карточке пакета другое, причём расхождение не ловилось ничем: обе цифры
+выглядели правильными. Теперь цена за счёт задаётся одной переменной
+(`INVORA_PRICE_PER_INVOICE`), а цена пакета считается от неё по формуле:
+
+    цена пакета = счетов × цена за счёт × скидка
+
+Скидка — коммерческое решение, поэтому она записана здесь рядом с размерами
+пакетов: 0.5 — это половина цены за счёт, 0.375 и 0.25 — следующие ступени.
+Изменить цену за счёт можно, не трогая пакеты, и наоборот: скидки видны
+в одном месте.
+
 ЦЕНЫ В USDT, А НЕ В РУБЛЯХ. Первый вариант был в рублях, и он развалился
 о простой вопрос: сколько USDT просить за пакет? Ответ требует КУРСА, то есть
 внешнего источника, который может быть недоступен, устареть или соврать в
@@ -14,6 +28,8 @@
 
 ЗВЁЗДЫ — ФИКСИРОВАННАЯ ЦЕНА ЗА ПАКЕТ, а не пересчёт по курсу. Пересчёт
 в момент покупки означал бы, что цена меняется между показом и нажатием.
+Поэтому число звёзд задано у пакета отдельно и от цены за счёт не зависит:
+это цена в другой валюте, а не та же цена в других единицах.
 
 ВАЛЮТА БАЛАНСА — USDT: у мерчанта один баланс, и он в той монете, в которой
 мы продаём. Складывать рубли с криптой в одном числе нельзя.
@@ -22,12 +38,16 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from decimal import ROUND_HALF_UP, Decimal
 
 #: Валюта баланса и цен. У мерчанта один предоплаченный баланс.
 CURRENCY = "USDT"
 
 #: Знаков после запятой у валюты баланса.
 DECIMALS = 6
+
+#: Сколько младших единиц в одной единице валюты баланса.
+MINOR_PER_UNIT = 10**DECIMALS
 
 
 @dataclass(frozen=True, slots=True)
@@ -50,14 +70,36 @@ class Package:
         return self.price_minor // self.invoices
 
 
+@dataclass(frozen=True, slots=True)
+class PackageSpec:
+    """Пакет без цены: размер, скидка и цена в звёздах.
+
+    Отдельный тип нужен потому, что цена пакета теперь производная от цены
+    за счёт. Хранить в одном месте и «сколько счетов», и «сколько это стоит»,
+    и «откуда взялась цена» — значит однажды снова получить расхождение.
+    """
+
+    id: str
+    title: str
+    invoices: int
+    #: Скидка к цене за счёт: 0.5 — половина цены за счёт.
+    discount: Decimal
+    #: Цена в звёздах Telegram. Ноль означает «звёздами не продаётся».
+    stars: int = 0
+
+
 #: Сколько инвойсов в месяц бесплатно. Бесплатный тариф существует, чтобы
 #: человек мог довести интеграцию до конца и увидеть живой платёж, ничего
 #: не покупая: требовать деньги до первого платежа — верный способ не получить
 #: ни первого платежа, ни денег.
 FREE_INVOICES_PER_MONTH = 50
 
-#: Цена инвойса сверх бесплатного лимита: 0.02 USDT.
-PRICE_PER_INVOICE_MINOR = 20_000
+#: Цена счёта сверх бесплатного лимита по умолчанию: 0.02 USDT.
+#:
+#: Это значение по умолчанию, а не «настоящее»: рабочее число задаётся
+#: переменной окружения `INVORA_PRICE_PER_INVOICE` (core/config.py), и здесь
+#: оно лежит затем, чтобы у настройки и у документации был один источник.
+DEFAULT_PRICE_PER_INVOICE = Decimal("0.02")
 
 #: Сколько дней сервис продолжает работать при исчерпанном балансе.
 #:
@@ -66,23 +108,81 @@ PRICE_PER_INVOICE_MINOR = 20_000
 #: живых клиентов. Грейс-период даёт время пополнить.
 GRACE_DAYS = 3
 
-#: Пакеты. Цена за инвойс падает с размером пакета — это и есть причина
-#: покупать больший.
-PACKAGES: tuple[Package, ...] = (
-    Package(id="start", title="Старт", invoices=500, price_minor=5_000_000, stars=250),
-    Package(id="growth", title="Рост", invoices=2000, price_minor=15_000_000, stars=700),
-    Package(id="scale", title="Масштаб", invoices=10_000, price_minor=50_000_000, stars=2200),
+#: Пакеты: сколько счетов, какая скидка и сколько звёзд.
+#:
+#: Цены здесь нет намеренно — она считается в `packages()`. Цена за счёт
+#: падает с размером пакета, и это и есть причина покупать больший.
+PACKAGE_SPECS: tuple[PackageSpec, ...] = (
+    PackageSpec(id="start", title="Старт", invoices=500, discount=Decimal("0.5"), stars=250),
+    PackageSpec(id="growth", title="Рост", invoices=2000, discount=Decimal("0.375"), stars=700),
+    PackageSpec(
+        id="scale", title="Масштаб", invoices=10_000, discount=Decimal("0.25"), stars=2200
+    ),
 )
 
 
-def find_package(package_id: str) -> Package | None:
+def price_per_invoice() -> Decimal:
+    """Цена счёта из настроек: `INVORA_PRICE_PER_INVOICE`.
+
+    Импорт настроек внутри функции, а не на уровне модуля: `tariffs` читает
+    конфигурацию, а конфигурация знает про значение по умолчанию отсюда —
+    на уровне модуля это был бы замкнутый круг.
+    """
+    from invora.core.config import get_settings
+
+    return Decimal(get_settings().price_per_invoice)
+
+
+def to_minor(price: Decimal) -> int:
+    """Человеческая цена в младшие единицы: 0.02 → 20000.
+
+    Округление половина вверх: цена мельче младшего разряда всё равно
+    не выражается в балансе, и «почти ноль» здесь хуже понятной единицы.
+    """
+    exact = Decimal(price) * MINOR_PER_UNIT
+    return int(exact.to_integral_value(rounding=ROUND_HALF_UP))
+
+
+def price_per_invoice_minor(price: Decimal | None = None) -> int:
+    """Цена счёта в младших единицах. Без аргумента — из настроек."""
+    return to_minor(price if price is not None else price_per_invoice())
+
+
+def packages(price: Decimal | None = None) -> tuple[Package, ...]:
+    """Каталог пакетов: цена считается от цены за счёт.
+
+    Без аргумента берётся настроенная цена. Аргумент нужен тестам и витрине:
+    проверить формулу на другой цене иначе было бы нельзя.
+    """
+    base_minor = price_per_invoice_minor(price)
+    return tuple(_build_package(spec, base_minor) for spec in PACKAGE_SPECS)
+
+
+def _build_package(spec: PackageSpec, base_minor: int) -> Package:
+    """Собрать пакет: размер × цена за счёт × скидка."""
+    exact = Decimal(spec.invoices) * Decimal(base_minor) * spec.discount
+    price_minor = int(exact.to_integral_value(rounding=ROUND_HALF_UP))
+    # Ноль означал бы бесплатный пакет: цена за счёт настолько мала, что
+    # произведение не дотянуло до младшего разряда. Продавать «за ничего»
+    # нельзя, поэтому минимальная цена — один младший разряд.
+    price_minor = max(1, price_minor)
+    return Package(
+        id=spec.id,
+        title=spec.title,
+        invoices=spec.invoices,
+        price_minor=price_minor,
+        stars=spec.stars,
+    )
+
+
+def find_package(package_id: str, *, price: Decimal | None = None) -> Package | None:
     """Пакет по идентификатору. Неизвестный — None, а не исключение.
 
     Идентификатор приходит из callback-данных, то есть извне: нажатие старой
     кнопки после смены каталога не должно ронять обработчик.
     """
     key = (package_id or "").strip().lower()
-    return next((item for item in PACKAGES if item.id == key), None)
+    return next((item for item in packages(price) if item.id == key), None)
 
 
 def format_amount(amount_minor: int) -> str:

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import html
 import logging
+from decimal import Decimal
 from html import escape
 from pathlib import Path
 
@@ -40,6 +41,7 @@ PLACEHOLDERS = (
     "{{ free_invoices }}",
     "{{ price_per_invoice }}",
     "{{ packages }}",
+    "{{ package_rows }}",
     "{{ networks }}",
     "{{ api_base }}",
 )
@@ -50,17 +52,17 @@ def static_dir() -> Path:
     return Path(__file__).resolve().parent.parent / "static"
 
 
-def render_packages() -> str:
+def render_packages(price: Decimal | None = None) -> str:
     """Карточки пакетов из каталога тарифов.
 
     Цены берутся из того же места, откуда их берёт биллинг. Вписанные руками
     числа на витрине расходятся с реальностью молча — и человек узнаёт
     о расхождении уже при оплате.
     """
-    from invora.core.tariffs import PACKAGES, format_amount
+    from invora.core.tariffs import format_amount, packages
 
     cards = []
-    for package in PACKAGES:
+    for package in packages(price):
         stars = (
             f'<span class="package-alt">или {package.stars} ⭐</span>'
             if package.stars
@@ -77,6 +79,30 @@ def render_packages() -> str:
             "</li>"
         )
     return "\n".join(cards)
+
+
+def render_package_rows(price: Decimal | None = None) -> str:
+    """Строки таблицы пакетов для учебника.
+
+    Таблица в учебнике — то место, где расхождение цен заметнее всего: её
+    читают как справочник, а не как рекламу. Поэтому строки собираются из того
+    же каталога, что показывает бот, а не переписываются руками: скидки в нём
+    считаются от цены за счёт, и любая правка цены обязана дойти сюда сама.
+    """
+    from invora.core.tariffs import format_amount, packages
+
+    rows = []
+    for package in packages(price):
+        invoices = f"{package.invoices:,}".replace(",", " ")
+        stars = f"{package.stars} ⭐" if package.stars else "—"
+        rows.append(
+            f"<tr><th>{escape(package.title)}</th>"
+            f"<td>{invoices}</td>"
+            f"<td>{escape(format_amount(package.price_minor))} USDT</td>"
+            f"<td>{stars}</td>"
+            f"<td>{escape(format_amount(package.per_invoice_minor))} USDT</td></tr>"
+        )
+    return "\n      ".join(rows)
 
 
 def render_networks(settings: Settings) -> str:
@@ -151,8 +177,11 @@ def render_page(
     template: str, settings: Settings, request: Request | None = None
 ) -> str:
     """Подставить значения в страницу: лендинг или документацию API."""
-    from invora.core.tariffs import FREE_INVOICES_PER_MONTH, format_amount
-    from invora.core.tariffs import PRICE_PER_INVOICE_MINOR
+    from invora.core.tariffs import (
+        FREE_INVOICES_PER_MONTH,
+        format_amount,
+        price_per_invoice_minor,
+    )
 
     username = settings.telegram_bot_username.strip().lstrip("@")
     if username:
@@ -171,8 +200,11 @@ def render_page(
         ("{{ bot_attrs }}", bot_attrs),
         ("{{ beta_note }}", html.escape(note, quote=False)),
         ("{{ free_invoices }}", str(FREE_INVOICES_PER_MONTH)),
-        ("{{ price_per_invoice }}", html.escape(format_amount(PRICE_PER_INVOICE_MINOR))),
-        ("{{ packages }}", render_packages()),
+        ("{{ price_per_invoice }}", html.escape(
+            format_amount(price_per_invoice_minor(settings.price_per_invoice))
+        )),
+        ("{{ packages }}", render_packages(settings.price_per_invoice)),
+        ("{{ package_rows }}", render_package_rows(settings.price_per_invoice)),
         ("{{ networks }}", render_networks(settings)),
         ("{{ api_base }}", api_base_url(settings, request)),
     ):

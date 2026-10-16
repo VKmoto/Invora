@@ -32,9 +32,9 @@ from invora.core.tariffs import (
     DECIMALS,
     FREE_INVOICES_PER_MONTH,
     GRACE_DAYS,
-    PRICE_PER_INVOICE_MINOR,
     Package,
     find_package,
+    price_per_invoice_minor,
 )
 from invora.db.models import (
     Invoice,
@@ -187,13 +187,16 @@ async def quota_state(
     used = await invoices_this_month(session, merchant.id, now=current)
     balance = await balance_minor(session, merchant.id)
     plan = getattr(merchant.plan, "value", str(merchant.plan))
+    # Цена берётся из настроек один раз на вызов: показанная мерчанту цена
+    # и списанная сумма обязаны быть одним и тем же числом.
+    price_minor = price_per_invoice_minor()
 
     state = QuotaState(
         plan=plan,
         free_limit=FREE_INVOICES_PER_MONTH,
         used_this_month=used,
         balance_minor=balance,
-        price_per_invoice_minor=PRICE_PER_INVOICE_MINOR,
+        price_per_invoice_minor=price_minor,
     )
 
     # Приостановка проверяется ПЕРВОЙ: она останавливает работу независимо
@@ -205,7 +208,7 @@ async def quota_state(
     # Пока бесплатные не кончились, баланс не важен: блокировать нечего.
     if used < FREE_INVOICES_PER_MONTH:
         return state
-    if balance >= PRICE_PER_INVOICE_MINOR:
+    if balance >= price_minor:
         return state
 
     last_at = await _last_movement_at(session, merchant.id)
@@ -266,7 +269,7 @@ async def charge_for_invoice(
     entry = LedgerEntry(
         merchant_id=merchant.id,
         kind=LedgerKind.CHARGE,
-        amount_minor=-PRICE_PER_INVOICE_MINOR,
+        amount_minor=-price_per_invoice_minor(),
         currency=CURRENCY,
         # Знаковость обязана лежать рядом с суммой: без неё 5000000 читается
         # как пять миллионов, а не как 5 USDT.

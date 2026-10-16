@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import json
+from decimal import Decimal
 from functools import lru_cache
 from typing import Annotated, Literal
 
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+from invora.core.tariffs import CURRENCY, DECIMALS, DEFAULT_PRICE_PER_INVOICE
 
 
 def _list_from_env(raw: str) -> list[str]:
@@ -44,7 +47,8 @@ def _list_from_env(raw: str) -> list[str]:
 
 TronNetwork = Literal["mainnet", "nile"]
 
-# У Tron "solid" = 19 блоков (~57 секунд при 3 с на блок).
+# У Tron "solid" = 19 блоков. Блок с переводом считается первым подтверждением,
+# поэтому порог наступает через 18 блоков поверх — около 54 секунд при 3 с на блок.
 # 3-5 блоков из исходного плана недостаточно.
 TRON_CONFIRMATIONS_DEFAULT = 19
 
@@ -111,6 +115,16 @@ class Settings(BaseSettings):
 
     default_tolerance_bps: int = 100
     invoice_ttl_seconds: int = 1800
+
+    # --- Тариф ---
+    # Цена одного счёта сверх бесплатного лимита, в USDT: 0.02 по умолчанию.
+    #
+    # ЗАЧЕМ В НАСТРОЙКЕ, А НЕ В КОДЕ. Цена — коммерческое решение: её меняют,
+    # не выпуская новую версию, и на сервере она задаётся переменной
+    # `INVORA_PRICE_PER_INVOICE`. ОДНА цифра на весь сервис: пакеты считаются
+    # от неё формулой со скидками (core/tariffs.py), поэтому второй настройки
+    # «цена пакета» нет и разойтись им не с чем.
+    price_per_invoice: Decimal = DEFAULT_PRICE_PER_INVOICE
 
     # Сколько ждать после истечения инвойса с частичной оплатой, прежде чем
     # закрыть его. Деньги уже пришли, и мгновенно терять связь с ними нельзя.
@@ -322,6 +336,43 @@ class Settings(BaseSettings):
                 return value.replace("postgres://", "postgresql+asyncpg://", 1)
             if value.startswith("postgresql://"):
                 return value.replace("postgresql://", "postgresql+asyncpg://", 1)
+        return value
+
+    @field_validator("price_per_invoice", mode="before")
+    @classmethod
+    def _parse_price(cls, value: object) -> object:
+        """Принять и «0.02», и «0,02», и пустое значение.
+
+        Запятая — привычный разделитель в русской записи числа, и настройка
+        с ней не должна выглядеть как опечатка сервера. Пустое значение
+        означает «как в коде»: незаполненная переменная не повод не запуститься.
+        """
+        if isinstance(value, str):
+            text = value.strip().replace(",", ".")
+            return text or DEFAULT_PRICE_PER_INVOICE
+        return value
+
+    @field_validator("price_per_invoice")
+    @classmethod
+    def _price_must_be_usable(cls, value: Decimal) -> Decimal:
+        """Отказать в цене, которую нельзя выразить счётом.
+
+        Ноль или минус означали бы бесплатный сервис, а цена мельче младшего
+        разряда баланса — округление до нуля. И то и другое обнаружилось бы
+        по выручке, то есть поздно, поэтому отказ на старте — как у остальных
+        опасных настроек.
+        """
+        if value <= 0:
+            raise ValueError("цена счёта должна быть больше нуля")
+        # Проверяется ВЫРАЗИМОСТЬ цены в младших разрядах, а не число знаков
+        # в записи: «0.0200000000» — та же цена, что «0.02», и отказывать
+        # в ней незачем.
+        scaled = value.scaleb(DECIMALS)
+        if scaled != scaled.to_integral_value():
+            raise ValueError(
+                f"цена счёта мельче 0.000001 {CURRENCY}: "
+                f"в младших разрядах баланса она не выражается"
+            )
         return value
 
     @property

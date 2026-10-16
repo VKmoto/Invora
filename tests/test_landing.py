@@ -85,12 +85,14 @@ class TestContentComesFromCode:
     """
 
     def test_package_prices_come_from_the_catalog(self, monkeypatch) -> None:
+        from decimal import Decimal
+
         from invora.core import tariffs
 
         monkeypatch.setattr(
             tariffs,
-            "PACKAGES",
-            (
+            "packages",
+            lambda price=None: (
                 tariffs.Package(
                     id="probe", title="Проверка", invoices=7, price_minor=1_234_000
                 ),
@@ -102,17 +104,50 @@ class TestContentComesFromCode:
         assert "1.234000 USDT" in rendered
         assert "7 счетов" in rendered
 
-    def test_free_quota_comes_from_config(self) -> None:
+    def test_free_quota_and_price_come_from_config(self) -> None:
+        from decimal import Decimal
+
         from invora.core.tariffs import FREE_INVOICES_PER_MONTH, format_amount
-        from invora.core.tariffs import PRICE_PER_INVOICE_MINOR
+        from invora.core.tariffs import price_per_invoice_minor
 
         rendered = render_landing(
-            "{{ free_invoices }}|{{ price_per_invoice }}", Settings()
+            "{{ free_invoices }}|{{ price_per_invoice }}",
+            Settings(price_per_invoice=Decimal("0.02")),
         )
 
         assert rendered == (
-            f"{FREE_INVOICES_PER_MONTH}|{format_amount(PRICE_PER_INVOICE_MINOR)}"
+            f"{FREE_INVOICES_PER_MONTH}|"
+            f"{format_amount(price_per_invoice_minor(Decimal('0.02')))}"
         )
+
+    def test_configured_price_reaches_the_page_and_the_packages(self) -> None:
+        """Цена задаётся настройкой — витрина обязана показать именно её.
+
+        Здесь ловится расхождение, которое дороже всего: в настройке одна
+        цена, а в карточках пакетов другая. Витрина и биллинг должны читать
+        одно число, поэтому проверяются обе страницы сразу.
+        """
+        from decimal import Decimal
+
+        settings = Settings(price_per_invoice=Decimal("0.03"))
+
+        page = render_landing("{{ price_per_invoice }}|{{ packages }}", settings)
+
+        assert "0.030000" in page
+        assert "7.500000 USDT" in page, "пакеты не поехали за ценой"
+        assert "0.015000 USDT" in page
+
+    def test_manual_package_table_comes_from_the_catalog(self) -> None:
+        """Таблица пакетов в учебнике не должна быть переписана руками."""
+        from decimal import Decimal
+
+        from invora.api.landing import render_package_rows
+
+        rows = render_package_rows(Decimal("0.02"))
+
+        assert "5.000000 USDT" in rows
+        assert "250 ⭐" in rows
+        assert "0.007500 USDT" in rows
 
     def test_network_state_reflects_settings(self) -> None:
         off = render_landing("{{ networks }}", Settings(bsc_rpc_urls=[]))

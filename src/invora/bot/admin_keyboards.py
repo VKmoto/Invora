@@ -114,10 +114,10 @@ def package_choice(merchant_id: int) -> InlineKeyboardMarkup:
     совпадать. Импорт внутри функции — чтобы не заводить связь клавиатур
     с тарифами на уровне модуля ради одной кнопки.
     """
-    from invora.core.tariffs import PACKAGES, format_amount
+    from invora.core.tariffs import format_amount, packages
 
     builder = InlineKeyboardBuilder()
-    for package in PACKAGES:
+    for package in packages():
         builder.button(
             text=(
                 f"{package.title} · {package.invoices} инвойсов · "

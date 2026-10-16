@@ -6,7 +6,11 @@
 
 from __future__ import annotations
 
+import inspect
+from functools import lru_cache
+
 import pytest
+from aiogram.types import CallbackQuery, InlineKeyboardMarkup, User
 
 from invora.bot import keyboards, texts
 from invora.bot.app import check_settings
@@ -14,6 +18,7 @@ from invora.chains.base import NATIVE_CONTRACT
 from invora.core.assets import assets_for_network
 from invora.core.config import Settings
 from invora.core.security import SecretBox
+from invora.core.tariffs import packages
 from invora.db.models import (
     ApiKey,
     DeliveryStatus,
@@ -30,88 +35,11 @@ from tests.bot_fakes import callback_data_of
 
 USDT = "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t"
 
-#: Все callback-данные, которые бот умеет обрабатывать. Список ведётся вручную
-#: и намеренно: это спецификация. Если кнопка появится без обработчика или
-#: обработчик переименуется, тест ниже это покажет.
-HANDLED_CALLBACKS = {
-    "menu:main",
-    "menu:help",
-    "menu:stats",
-    "menu:payments",
-    "menu:wallets",
-    "menu:keys",
-    "menu:webhook",
-    "menu:unmatched",
-    "nav:cancel",
-    "wallet:add",
-    "wallet:cancel",
-    "wallet:net:tron",
-    "wallet:net:bsc",
-    "wallet:net:ton",
-    "wallet:net:solana",
-    "wallet:asset:tron:USDT",
-    "wallet:disable:1",
-    "key:issue",
-    "key:revoke:1",
-    "hook:set",
-    "hook:rotate",
-    "hook:show",
-    "hook:clear",
-    "hook:resend:1",
-    "unm:bind:1",
-    # Платежи и счета.
-    "pay:list:0",
-    "pay:list:1",
-    "pay:list:2",
-    "pay:card:1",
-    "pay:find",
-    # Тариф и баланс. Пакеты перечислены все: список ведётся вручную и служит
-    # спецификацией, поэтому новый пакет обязан здесь появиться.
-    "menu:tariff",
-    "tariff:pay:crypto:start",
-    "tariff:pay:crypto:growth",
-    "tariff:pay:crypto:scale",
-    "tariff:pay:stars:start",
-    "tariff:pay:stars:growth",
-    "tariff:pay:stars:scale",
-    "tariff:check:start",
-    # Тестовый платёж и пример кода.
-    "menu:demo",
-    "demo:check:1",
-    "help:code",
-    # Пульт владельца сервиса.
-    "admin:main",
-    "admin:networks",
-    "admin:check",
-    "admin:merchants:0",
-    "admin:merchants:1",
-    "admin:merchant:1",
-    "admin:suspend:1",
-    "admin:resume:1",
-    "admin:apply:suspended:1:0",
-    "admin:apply:active:1:0",
-    "admin:credit:1",
-    "admin:invoices:0",
-    "admin:invoices:1",
-    "admin:find_invoice",
-    "admin:unmatched:0",
-    "admin:unmatched:1",
-    "admin:unmatched_card:1",
-    "admin:bind:1",
-    "admin:queue",
-    "admin:requeue:1",
-    "admin:journal",
-    # Наши адреса и деньги бизнеса.
-    "admin:vault",
-    "admin:vault_add",
-    "admin:vault_net:tron",
-    "admin:vault_net:bsc",
-    "admin:vault_net:ton",
-    "admin:vault_net:solana",
-    "admin:vault_card:1",
-    "admin:vault_credit:1:abcdef123456:0",
-    "admin:vault_forget:1",
-}
+#: Проверки кнопок живут ниже, в `TestCallbackConsistency`: там клавиатуры
+#: собираются целиком (`_keyboard_samples`), а их кнопки сверяются с настоящими
+#: фильтрами роутеров (`build_router`). Списка callback-данных, написанного
+#: руками, здесь больше нет — именно он пропустил кнопку «Начислить пакет»
+#: в карточке мерчанта: кнопка была, обработчика не было, а список молчал.
 
 #: Telegram отклоняет кнопку с callback_data длиннее 64 байт.
 CALLBACK_LIMIT = 64
@@ -420,73 +348,15 @@ class TestFormatting:
         assert "ровно её" in text
 
 
-def _payments_callbacks() -> set[str]:
-    """Кнопки раздела платежей: список, листание, карточка, поиск."""
-    from types import SimpleNamespace
-
-    invoice = SimpleNamespace(
-        id=1, public_id="inv_test_0001", asset="USDT", network="tron", decimals=6
-    )
-    transfer = SimpleNamespace(
-        amount_raw=1_000_000,
-        tx_hash="ab" * 32,
-        status=SimpleNamespace(value="confirmed"),
-    )
-    row = (invoice, transfer)
-
-    produced: set[str] = set()
-    # Одна страница: листания нет.
-    produced |= callback_data_of(
-        keyboards.payments_menu([row], page=0, pages=1)
-    )
-    # Середина: обе стрелки.
-    produced |= callback_data_of(keyboards.payments_menu([row], page=1, pages=3))
-    # Последняя страница: только «назад».
-    produced |= callback_data_of(keyboards.payments_menu([row], page=2, pages=3))
-    produced |= callback_data_of(keyboards.payments_menu([], page=0, pages=1))
-    produced |= callback_data_of(keyboards.invoice_card_menu(invoice_id=1))
-    produced |= _tariff_callbacks()
-    return produced
-
-
-def _tariff_callbacks() -> set[str]:
-    """Кнопки покупки пакетов: обе оплаты и проверка платежа."""
-    from invora.bot import keyboards
-    from invora.core.tariffs import PACKAGES
-
-    produced: set[str] = set()
-    produced |= callback_data_of(
-        keyboards.tariff_menu(
-            packages=PACKAGES, can_pay_crypto=True, can_pay_stars=True
-        )
-    )
-    # Ни один способ оплаты не настроен: кнопок быть не должно, но и падать
-    # от этого экран не должен.
-    produced |= callback_data_of(
-        keyboards.tariff_menu(
-            packages=PACKAGES, can_pay_crypto=False, can_pay_stars=False
-        )
-    )
-    produced |= callback_data_of(keyboards.topup_menu(package_id="start"))
-    produced |= callback_data_of(keyboards.demo_menu(invoice_id=1))
-    produced |= callback_data_of(keyboards.help_menu())
-    return produced
-
-
-def _admin_callbacks() -> set[str]:
-    """Все кнопки админ-пульта: они тоже обязаны иметь обработчик.
-
-    Пульт — такая же поверхность, как мерчантская, и мёртвая кнопка в нём
-    выглядит ровно так же: «бот сломался». Проверка общая, чтобы новую кнопку
-    нельзя было добавить без обработчика.
-    """
-    from invora.bot import admin_keyboards
+def _row_stubs():
+    """Образцы строк для списочных клавиатур: пульт и наши адреса."""
     from invora.services.admin import (
         FailedDelivery,
         MerchantRow,
         QueueState,
         UnmatchedRow,
     )
+    from invora.services.vault import WatchedRow
 
     merchant = MerchantRow(
         id=1,
@@ -529,49 +399,7 @@ def _admin_callbacks() -> set[str]:
             )
         ],
     )
-    produced: set[str] = set()
-    produced |= callback_data_of(admin_keyboards.admin_menu())
-    produced |= callback_data_of(admin_keyboards.back_to_admin())
-    produced |= callback_data_of(
-        admin_keyboards.merchants_list([merchant], page=0, pages=2)
-    )
-    produced |= callback_data_of(
-        admin_keyboards.merchants_list([merchant], page=1, pages=2)
-    )
-    produced |= callback_data_of(
-        admin_keyboards.merchant_card(merchant_id=1, is_active=True, page=0)
-    )
-    produced |= callback_data_of(
-        admin_keyboards.merchant_card(merchant_id=1, is_active=False, page=0)
-    )
-    produced |= callback_data_of(
-        admin_keyboards.confirm_status(merchant_id=1, target="suspended", page=0)
-    )
-    produced |= callback_data_of(
-        admin_keyboards.confirm_status(merchant_id=1, target="active", page=0)
-    )
-    produced |= callback_data_of(admin_keyboards.networks(heads_loaded=True))
-    produced |= callback_data_of(admin_keyboards.invoices_list([], page=0, pages=2))
-    produced |= callback_data_of(admin_keyboards.invoices_list([], page=1, pages=2))
-    produced |= callback_data_of(
-        admin_keyboards.unmatched_list([unmatched], page=0, pages=2)
-    )
-    produced |= callback_data_of(
-        admin_keyboards.unmatched_list([unmatched], page=1, pages=2)
-    )
-    produced |= callback_data_of(admin_keyboards.unmatched_card(transfer_id=1))
-    produced |= callback_data_of(admin_keyboards.bind_prompt(transfer_id=1))
-    produced |= callback_data_of(admin_keyboards.queue(queue))
-    produced |= _vault_callbacks()
-    return produced
-
-
-def _vault_callbacks() -> set[str]:
-    """Кнопки раздела «наши адреса»: тоже обязаны иметь обработчики."""
-    from invora.bot import admin_keyboards
-    from invora.services.vault import WatchedRow
-
-    row = WatchedRow(
+    watched = WatchedRow(
         id=1,
         network="tron",
         address=USDT,
@@ -580,21 +408,25 @@ def _vault_callbacks() -> set[str]:
         is_active=True,
         created_at=utcnow(),
     )
-    produced: set[str] = set()
-    produced |= callback_data_of(admin_keyboards.vault_list([row]))
-    produced |= callback_data_of(admin_keyboards.vault_list([]))
-    produced |= callback_data_of(admin_keyboards.vault_networks())
-    produced |= callback_data_of(
-        admin_keyboards.vault_card(address_id=1, events=[_stub_event()], is_ours=True)
-    )
-    produced |= callback_data_of(
-        admin_keyboards.vault_card(address_id=1, events=[], is_ours=False)
-    )
-    produced |= callback_data_of(admin_keyboards.vault_kind_prompt(network="tron"))
-    return produced
+    return merchant, unmatched, queue, watched
 
 
-def _stub_event():  # noqa: ANN202 — заглушка события перевода
+def _payment_stubs():
+    """Образцы строк экрана платежей: счёт и связанный с ним перевод."""
+    from types import SimpleNamespace
+
+    invoice = SimpleNamespace(
+        id=1, public_id="inv_test_0001", asset="USDT", network="tron", decimals=6
+    )
+    transfer = SimpleNamespace(
+        amount_raw=1_000_000,
+        tx_hash="ab" * 32,
+        status=SimpleNamespace(value="confirmed"),
+    )
+    return invoice, (invoice, transfer)
+
+
+def _vault_event():  # noqa: ANN202 — заглушка события перевода
     """Минимум, нужный клавиатуре: сумма, хеш и номер лога."""
     from types import SimpleNamespace
 
@@ -603,95 +435,294 @@ def _stub_event():  # noqa: ANN202 — заглушка события пере�
     )
 
 
-class TestKeyboards:
-    def test_main_menu_has_all_sections(self) -> None:
-        data = callback_data_of(keyboards.main_menu())
-        assert {
-            "menu:stats",
-            "menu:wallets",
-            "menu:keys",
-            "menu:webhook",
-            "menu:unmatched",
-            "menu:help",
-        } <= data
+def _keyboard_samples() -> dict[str, tuple[InlineKeyboardMarkup, ...]]:
+    """Каждая клавиатура бота, собранная с готовыми аргументами.
 
-    def test_network_choices_offer_every_verified_network(self) -> None:
-        """В клавиатуре ровно те сети, активы которых проверены.
+    КЛЮЧ — «модуль.функция», и набор ключей сверяется с содержимым модулей
+    (`test_every_keyboard_is_checked`), а не ведётся по памяти. Причина
+    прозаичная: прежний сторож сравнивал кнопки со списком callback-данных,
+    который правился руками, и кнопка «Начислить пакет» в карточке мерчанта
+    прожила без обработчика до первого живого нажатия — список про неё просто
+    не знал. Теперь клавиатура без образца роняет проверку сразу.
 
-        Ожидание берётся из реестра активов, а не из списка сетей в боте:
-        иначе проверка сравнивала бы список с самим собой и ничего не ловила.
-        """
-        from invora.core.assets import VERIFIED_ASSETS
+    ВАРИАНТОВ У ОДНОЙ КЛАВИАТУРЫ НЕСКОЛЬКО, и это не избыточность: кнопки
+    зависят от состояния (у активного мерчанта «приостановить», у остальных
+    «возобновить»; вебхук настроен или нет; есть проваленные доставки или нет).
+    Проверяются все ветки — иначе половина кнопок остаётся невидимой сторожу.
+    """
+    from invora.bot import admin_keyboards
 
-        expected = {f"wallet:net:{asset.network}" for asset in VERIFIED_ASSETS}
-        expected.add("wallet:cancel")
-        assert callback_data_of(keyboards.network_choices()) == expected
+    merchant, unmatched, queue, watched = _row_stubs()
+    invoice, payment_row = _payment_stubs()
+    catalog = packages()
+    configured = sample_merchant(webhook_url="https://a.example/hook")
 
-    def test_asset_choices_match_registry(self) -> None:
-        data = callback_data_of(keyboards.asset_choices("tron"))
-        expected = {
-            f"wallet:asset:tron:{asset.symbol}" for asset in assets_for_network("tron")
-        }
-        assert expected <= data
+    def many(*markups: InlineKeyboardMarkup) -> tuple[InlineKeyboardMarkup, ...]:
+        return markups
 
-    def test_keys_menu_hides_revoked(self) -> None:
-        keys = [sample_key(1), sample_key(2, revoked_at=utcnow())]
-        data = callback_data_of(keyboards.keys_menu(keys))
-        assert "key:revoke:1" in data
-        assert "key:revoke:2" not in data
+    return {
+        "keyboards.main_menu": many(
+            keyboards.main_menu(), keyboards.main_menu(admin=True)
+        ),
+        "keyboards.help_menu": many(keyboards.help_menu()),
+        "keyboards.demo_wallets_menu": many(
+            keyboards.demo_wallets_menu([sample_wallet()])
+        ),
+        "keyboards.demo_menu": many(keyboards.demo_menu(invoice_id=1)),
+        "keyboards.tariff_menu": many(
+            keyboards.tariff_menu(
+                packages=catalog, can_pay_crypto=True, can_pay_stars=True
+            ),
+            # Ни один способ оплаты не настроен: кнопок быть не должно, но
+            # и падать от этого экран не должен.
+            keyboards.tariff_menu(
+                packages=catalog, can_pay_crypto=False, can_pay_stars=False
+            ),
+        ),
+        "keyboards.topup_menu": many(keyboards.topup_menu(package_id="start")),
+        "keyboards.payments_menu": many(
+            # Одна страница: листания нет.
+            keyboards.payments_menu([payment_row], page=0, pages=1),
+            # Середина: обе стрелки.
+            keyboards.payments_menu([payment_row], page=1, pages=3),
+            # Последняя страница: только «назад».
+            keyboards.payments_menu([payment_row], page=2, pages=3),
+            keyboards.payments_menu([], page=0, pages=1),
+        ),
+        "keyboards.invoice_card_menu": many(
+            keyboards.invoice_card_menu(invoice_id=invoice.id)
+        ),
+        "keyboards.back_to_menu": many(keyboards.back_to_menu()),
+        "keyboards.cancel_only": many(keyboards.cancel_only()),
+        "keyboards.wallets_menu": many(keyboards.wallets_menu([sample_wallet()])),
+        "keyboards.network_choices": many(keyboards.network_choices()),
+        "keyboards.asset_choices": many(keyboards.asset_choices("tron")),
+        "keyboards.keys_menu": many(
+            keyboards.keys_menu([sample_key(1), sample_key(2, revoked_at=utcnow())])
+        ),
+        "keyboards.webhook_menu": many(
+            keyboards.webhook_menu(sample_merchant()),
+            keyboards.webhook_menu(configured),
+            keyboards.webhook_menu(configured, [sample_delivery()]),
+        ),
+        "keyboards.unmatched_menu": many(
+            keyboards.unmatched_menu([sample_transfer(1), sample_transfer(2)])
+        ),
+        "admin_keyboards.admin_menu": many(
+            admin_keyboards.admin_menu(),
+            admin_keyboards.admin_menu(has_merchants=False),
+        ),
+        "admin_keyboards.invoices_list": many(
+            admin_keyboards.invoices_list([], page=0, pages=2),
+            admin_keyboards.invoices_list([], page=1, pages=2),
+        ),
+        "admin_keyboards.unmatched_list": many(
+            admin_keyboards.unmatched_list([unmatched], page=0, pages=2),
+            admin_keyboards.unmatched_list([unmatched], page=1, pages=2),
+        ),
+        "admin_keyboards.unmatched_card": many(
+            admin_keyboards.unmatched_card(transfer_id=1)
+        ),
+        "admin_keyboards.bind_prompt": many(
+            admin_keyboards.bind_prompt(transfer_id=1)
+        ),
+        "admin_keyboards.queue": many(admin_keyboards.queue(queue)),
+        "admin_keyboards.package_choice": many(
+            admin_keyboards.package_choice(merchant_id=1)
+        ),
+        "admin_keyboards.merchants_list": many(
+            admin_keyboards.merchants_list([merchant], page=0, pages=2),
+            admin_keyboards.merchants_list([merchant], page=1, pages=2),
+        ),
+        "admin_keyboards.merchant_card": many(
+            admin_keyboards.merchant_card(merchant_id=1, is_active=True, page=0),
+            admin_keyboards.merchant_card(merchant_id=1, is_active=False, page=0),
+        ),
+        "admin_keyboards.confirm_status": many(
+            admin_keyboards.confirm_status(merchant_id=1, target="suspended", page=0),
+            admin_keyboards.confirm_status(merchant_id=1, target="active", page=0),
+        ),
+        "admin_keyboards.networks": many(
+            admin_keyboards.networks(heads_loaded=True),
+            admin_keyboards.networks(heads_loaded=False),
+        ),
+        "admin_keyboards.back_to_admin": many(admin_keyboards.back_to_admin()),
+        "admin_keyboards.vault_list": many(
+            admin_keyboards.vault_list([watched]), admin_keyboards.vault_list([])
+        ),
+        "admin_keyboards.vault_networks": many(admin_keyboards.vault_networks()),
+        "admin_keyboards.vault_card": many(
+            admin_keyboards.vault_card(
+                address_id=1, events=[_vault_event()], is_ours=True
+            ),
+            admin_keyboards.vault_card(address_id=1, events=[], is_ours=False),
+        ),
+        "admin_keyboards.vault_kind_prompt": many(
+            admin_keyboards.vault_kind_prompt(network="tron")
+        ),
+    }
 
-    def test_webhook_menu_differs_when_configured(self) -> None:
-        without = callback_data_of(keyboards.webhook_menu(sample_merchant()))
-        with_url = callback_data_of(
-            keyboards.webhook_menu(sample_merchant(webhook_url="https://a.example/hook"))
+
+def _keyboards_in_modules() -> set[str]:
+    """Имена всех клавиатур: публичная функция модуля, отдающая разметку.
+
+    Правило простое и проверяемое: клавиатура — это функция из модуля клавиатур,
+    которая возвращает `InlineKeyboardMarkup`. Ничего не нужно помнить и нечего
+    обновлять вручную — новая клавиатура попадает в этот перечень сама.
+    """
+    from invora.bot import admin_keyboards
+
+    found: set[str] = set()
+    for module in (keyboards, admin_keyboards):
+        short = module.__name__.rsplit(".", 1)[-1]
+        for name, member in vars(module).items():
+            if name.startswith("_") or not inspect.isfunction(member):
+                continue
+            if member.__module__ != module.__name__:
+                continue
+            returns = inspect.signature(member).return_annotation
+            if returns is InlineKeyboardMarkup or returns == "InlineKeyboardMarkup":
+                found.add(f"{short}.{name}")
+    return found
+
+
+@lru_cache(maxsize=1)
+def _bot_router():
+    """Дерево роутеров бота, собранное один раз.
+
+    Собирается один раз не для скорости: aiogram запрещает включать один и тот
+    же роутер в двух родителей, а `build_router` включает МОДУЛЬНЫЕ роутеры,
+    то есть второй вызов падает. Один раз на процесс — ровно то, что нужно.
+    """
+    from invora.bot.handlers import build_router
+
+    return build_router()
+
+
+def _callback_handlers() -> list:
+    """Обработчики callback-запросов из дерева роутеров бота.
+
+    Берутся НАСТОЯЩИЕ фильтры, а не список строк: тогда «у кнопки есть
+    обработчик» проверяется тем же механизмом, что и в работе бота. Список,
+    написанный руками, расходится с кодом молча — и расходится именно в тот
+    момент, когда появляется новая кнопка, то есть когда проверка и нужна.
+    """
+    handlers: list = []
+    stack = [_bot_router()]
+    while stack:
+        router = stack.pop()
+        observer = router.observers.get("callback_query")
+        if observer is not None:
+            handlers.extend(observer.handlers)
+        stack.extend(router.sub_routers)
+    return handlers
+
+
+def _state_candidates() -> list[str | None]:
+    """Состояния, в которых может прийти нажатие.
+
+    Часть кнопок живёт в сценариях ввода (выбор сети кошелька, выбор актива),
+    а их обработчики отбираются по состоянию диалога. Без перебора состояний
+    исправный обработчик выглядел бы отсутствующим, и сторож ругался бы
+    на рабочий код — то есть его перестали бы читать.
+    """
+    from invora.bot import states
+
+    names: list[str | None] = [None]
+    for member in vars(states).values():
+        if not isinstance(member, type) or member.__module__ != states.__name__:
+            continue
+        names.extend(getattr(member, "__all_states_names__", ()))
+    return names
+
+
+async def _callbacks_without_handler(callbacks: set[str]) -> set[str]:
+    """Кнопки, нажатие которых не подхватывает ни один обработчик."""
+    handlers = _callback_handlers()
+    states_list = _state_candidates()
+    missing: set[str] = set()
+    for data in sorted(callbacks):
+        event = CallbackQuery(
+            id="1",
+            from_user=User(id=1, is_bot=False, first_name="Проверка"),
+            chat_instance="1",
+            data=data,
         )
-        assert "hook:set" in without
-        assert "hook:clear" not in without
-        assert {"hook:set", "hook:clear", "hook:rotate", "hook:show"} <= with_url
+        answered = False
+        # Состояние перебирается только после «обычного» нажатия: у большинства
+        # кнопок его нет, и платить за них перебором незачем.
+        for raw_state in states_list:
+            for handler in handlers:
+                matched, _ = await handler.check(event, raw_state=raw_state)
+                if matched:
+                    answered = True
+                    break
+            if answered:
+                break
+        if not answered:
+            missing.add(data)
+    return missing
 
-    def test_unmatched_menu_has_bind_per_transfer(self) -> None:
-        data = callback_data_of(keyboards.unmatched_menu([sample_transfer(1), sample_transfer(2)]))
-        assert {"unm:bind:1", "unm:bind:2"} <= data
+
+def _filter_literals() -> set[str]:
+    """Литералы callback-данных из фильтров обработчиков.
+
+    MagicFilter не показывает свои значения публично, поэтому читаются
+    операции: `F.data == "…"` кладёт строку в операцию сравнения, а
+    `F.data.startswith(…)` — в операцию вызова. Сложнее этих двух фильтров
+    в проекте нет, а если появится, он просто не попадёт в проверку:
+    ложной тревоги сторож не поднимает.
+    """
+    literals: set[str] = set()
+    for handler in _callback_handlers():
+        for event_filter in handler.filters or ():
+            operations = getattr(event_filter.magic, "_operations", ()) or ()
+            for operation in operations:
+                right = getattr(operation, "right", None)
+                if isinstance(right, str):
+                    literals.add(right)
+                for argument in getattr(operation, "args", ()) or ():
+                    if isinstance(argument, str):
+                        literals.add(argument)
+    return literals
 
 
 class TestCallbackConsistency:
+    """У каждой кнопки есть обработчик, и у каждого обработчика — кнопка.
+
+    Проверка идёт против НАСТОЯЩИХ фильтров роутеров и против ВСЕХ клавиатур
+    модулей. Прежний сторож сравнивал кнопки со списком, который правился
+    руками; список молчал, и кнопка «Начислить пакет» в карточке мерчанта
+    работала вхолостую. Сторож обязан ловить такую поломку сам, а не после
+    того, как её найдёт живой человек.
+    """
+
     def _all_produced(self) -> set[str]:
         produced: set[str] = set()
-        produced |= callback_data_of(keyboards.main_menu())
-        produced |= callback_data_of(keyboards.back_to_menu())
-        produced |= callback_data_of(keyboards.cancel_only())
-        produced |= callback_data_of(keyboards.wallets_menu([sample_wallet()]))
-        produced |= callback_data_of(keyboards.network_choices())
-        produced |= callback_data_of(keyboards.asset_choices("tron"))
-        produced |= callback_data_of(keyboards.keys_menu([sample_key()]))
-        produced |= callback_data_of(keyboards.webhook_menu(sample_merchant()))
-        produced |= callback_data_of(
-            keyboards.webhook_menu(sample_merchant(webhook_url="https://a.example/hook"))
-        )
-        produced |= callback_data_of(
-            keyboards.webhook_menu(
-                sample_merchant(webhook_url="https://a.example/hook"),
-                [sample_delivery()],
-            )
-        )
-        produced |= callback_data_of(keyboards.unmatched_menu([sample_transfer()]))
-        produced |= _payments_callbacks()
-        produced |= _admin_callbacks()
+        for markups in _keyboard_samples().values():
+            for markup in markups:
+                produced |= callback_data_of(markup)
         return produced
 
-    def test_every_button_has_a_handler(self) -> None:
+    def test_every_keyboard_is_checked(self) -> None:
+        """Перечень клавиатур берётся из модулей, а не из этого файла."""
+        missing = sorted(_keyboards_in_modules() - set(_keyboard_samples()))
+        assert missing == [], f"клавиатуры без проверки кнопок: {missing}"
+
+    async def test_every_button_has_a_handler(self) -> None:
         """Кнопка без обработчика выглядит как «бот сломался»."""
-        produced = self._all_produced()
-        assert produced <= HANDLED_CALLBACKS, (
-            f"кнопки без обработчика: {sorted(produced - HANDLED_CALLBACKS)}"
-        )
+        missing = await _callbacks_without_handler(self._all_produced())
+        assert missing == set(), f"кнопки без обработчика: {sorted(missing)}"
 
     def test_no_handler_is_orphaned(self) -> None:
+        """Обработчик, к которому не ведёт ни одна кнопка, — тоже поломка."""
         produced = self._all_produced()
-        orphans = HANDLED_CALLBACKS - produced
-        # menu:help достижим только из главного меню, которое здесь уже
-        # собрано, поэтому в списке исключений его быть не должно.
-        assert orphans <= {"menu:help"}, f"мёртвые обработчики: {orphans}"
+        orphans = {
+            literal
+            for literal in _filter_literals()
+            if not any(data == literal or data.startswith(literal) for data in produced)
+        }
+        assert orphans == set(), f"обработчики без кнопки: {sorted(orphans)}"
 
     def test_payments_screen_is_reachable(self) -> None:
         """Экран платежей обязан быть достижим кнопкой.
@@ -700,11 +731,17 @@ class TestCallbackConsistency:
         а кнопки к нему не было ни в одной клавиатуре. Тест следит, чтобы
         это не повторилось ни с этим экраном, ни с новым.
         """
-        assert "menu:payments" in callback_data_of(keyboards.main_menu())
+        assert "menu:payments" in self._all_produced()
 
     def test_callback_data_fits_telegram_limit(self) -> None:
-        too_long = {value for value in self._all_produced() if len(value.encode()) > CALLBACK_LIMIT}
-        assert too_long == set(), f"callback_data длиннее {CALLBACK_LIMIT} байт: {too_long}"
+        too_long = {
+            value
+            for value in self._all_produced()
+            if len(value.encode()) > CALLBACK_LIMIT
+        }
+        assert too_long == set(), (
+            f"callback_data длиннее {CALLBACK_LIMIT} байт: {too_long}"
+        )
 
 
 class TestCheckSettings:

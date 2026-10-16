@@ -898,7 +898,16 @@ async def credit_package(
         f"✅ Начислено: <b>{texts.esc(package.title)}</b> — "
         f"{format_amount(package.price_minor)} USDT\n"
         f"Мерчант: <b>{texts.esc(merchant.title)}</b>",
-        keyboards.merchant_card_actions(merchant) if hasattr(keyboards, "merchant_card_actions") else keyboards.back_to_menu(),
+        # Возврат — в карточку мерчанта, а не «куда-нибудь»: начисление может
+        # понадобиться повторить другим пакетом, и это ровно тот экран, с
+        # которого пришло нажатие. Здесь стояло обращение к клавиатуре,
+        # которой в пульте нет вовсе: начисление проходило, а экран падал
+        # с AttributeError — то есть кнопка «не работала» уже после успеха.
+        keyboards.merchant_card(
+            merchant_id=merchant.id,
+            is_active=merchant.status is MerchantStatus.ACTIVE,
+            page=0,
+        ),
     )
     await callback.answer("Начислено")
 
