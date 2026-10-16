@@ -843,6 +843,66 @@ async def _render_menu(message: Message, session: AsyncSession) -> None:
     )
 
 
+@router.callback_query(F.data.startswith("admin:credit:"))
+async def credit_package(
+    callback: CallbackQuery, session: AsyncSession, is_admin: bool
+) -> None:
+    """Начислить пакет мерчанту: сначала выбор пакета, потом начисление.
+
+    Кнопка «Начислить пакет» существовала, а обработчика для её callback
+    не было: нажатие крутило индикатор и не делало ничего — ни начисления,
+    ни сообщения. Проверено на живом использовании.
+
+    Сумма берётся из тарифа: вводить её руками значило бы допускать
+    расхождение между тем, что показано в боте, и тем, что начислено.
+    """
+    if not is_admin or callback.message is None or callback.data is None:
+        await callback.answer("Недоступно", show_alert=True)
+        return
+
+    from invora.core.tariffs import find_package, format_amount
+
+    parts = callback.data.split(":")
+    merchant_id = _id_of(parts[2]) if len(parts) > 2 else 0
+    merchant = await session.get(Merchant, merchant_id)
+    if merchant is None:
+        await ui.alert(callback, "Мерчант не найден")
+        return
+
+    if len(parts) == 3:
+        # Первый шаг: какой пакет. Без него сумму пришлось бы угадывать.
+        await ui.safe_edit(
+            callback.message,
+            "<b>💳 Начислить пакет</b>\n\n"
+            f"Мерчант: <b>{texts.esc(merchant.title)}</b>\n"
+            "Выберите пакет — сумма возьмётся из тарифа:",
+            keyboards.package_choice(merchant.id),
+        )
+        await callback.answer()
+        return
+
+    package = find_package(parts[3])
+    if package is None:
+        await ui.alert(callback, "Пакет не найден")
+        return
+
+    await service.credit_package(
+        session,
+        merchant,
+        amount_minor=package.price_minor,
+        description=f"пакет «{package.title}» ({package.invoices} инвойсов), вручную",
+        admin_id=callback.from_user.id if callback.from_user else 0,
+    )
+    await ui.safe_edit(
+        callback.message,
+        f"✅ Начислено: <b>{texts.esc(package.title)}</b> — "
+        f"{format_amount(package.price_minor)} USDT\n"
+        f"Мерчант: <b>{texts.esc(merchant.title)}</b>",
+        keyboards.merchant_card_actions(merchant) if hasattr(keyboards, "merchant_card_actions") else keyboards.back_to_menu(),
+    )
+    await callback.answer("Начислено")
+
+
 async def _render_merchants(message: Message, session: AsyncSession, page: int) -> None:
     total = await service.merchant_count(session)
     per_page = service.MERCHANTS_PER_PAGE

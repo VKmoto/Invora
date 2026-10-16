@@ -106,6 +106,30 @@ def queue(state) -> InlineKeyboardMarkup:  # noqa: ANN001 — состояние
     return builder.as_markup()
 
 
+def package_choice(merchant_id: int) -> InlineKeyboardMarkup:
+    """Какой пакет начислить мерчанту.
+
+    Сумма берётся из тарифа, а не вводится руками: ошибка в цифре здесь
+    означала бы неверный баланс, а показанная и начисленная суммы обязаны
+    совпадать. Импорт внутри функции — чтобы не заводить связь клавиатур
+    с тарифами на уровне модуля ради одной кнопки.
+    """
+    from invora.core.tariffs import PACKAGES, format_amount
+
+    builder = InlineKeyboardBuilder()
+    for package in PACKAGES:
+        builder.button(
+            text=(
+                f"{package.title} · {package.invoices} инвойсов · "
+                f"{format_amount(package.price_minor)} USDT"
+            ),
+            callback_data=f"admin:credit:{merchant_id}:{package.id}",
+        )
+    builder.button(text="◀️ К мерчанту", callback_data=f"admin:merchant:{merchant_id}")
+    builder.adjust(1)
+    return builder.as_markup()
+
+
 def merchants_list(
     rows: list[MerchantRow], *, page: int, pages: int
 ) -> InlineKeyboardMarkup:
