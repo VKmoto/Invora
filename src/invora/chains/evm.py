@@ -20,6 +20,7 @@ from collections.abc import Sequence
 
 import httpx
 
+from invora.i18n import t
 from invora.chains.base import (
     NATIVE_CONTRACT,
     NATIVE_LOG_INDEX,
@@ -93,17 +94,20 @@ def normalize_address(address: str) -> str:
     платежей всё равно идёт без учёта регистра.
     """
     if not address or not isinstance(address, str):
-        raise UnsupportedAddress("пустой адрес")
+        raise UnsupportedAddress(t("err.address.empty"))
     candidate = _strip_hex(address.strip())
     if len(candidate) != ADDRESS_HEX_LENGTH:
         raise UnsupportedAddress(
-            f"адрес EVM должен содержать {ADDRESS_HEX_LENGTH} hex-символов, "
-            f"получено {len(candidate)}"
-        )
+                    t(
+                        "err.address.evm_length",
+                        expected=ADDRESS_HEX_LENGTH,
+                        length=len(candidate),
+                    )
+                )
     try:
         int(candidate, 16)
     except ValueError as exc:
-        raise UnsupportedAddress(f"не hex-адрес: {address!r}") from exc
+        raise UnsupportedAddress(t("err.address.not_hex", address=repr(address))) from exc
     return "0x" + candidate.lower()
 
 
@@ -115,11 +119,13 @@ def pad_topic(address: str) -> str:
 def address_from_topic(topic: str) -> str:
     raw = _strip_hex(topic)
     if len(raw) != TOPIC_HEX_LENGTH:
-        raise UnsupportedAddress(f"topic должен быть 32 байта, получено {len(raw) // 2}")
+        raise UnsupportedAddress(
+                    t("err.topic.length", length=len(raw) // 2)
+                )
     try:
         bytes.fromhex(raw)
     except ValueError as exc:
-        raise UnsupportedAddress(f"topic не hex: {topic!r}") from exc
+        raise UnsupportedAddress(t("err.topic.not_hex", topic=repr(topic))) from exc
     return "0x" + raw[-ADDRESS_HEX_LENGTH:].lower()
 
 

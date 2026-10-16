@@ -22,6 +22,7 @@ from dataclasses import dataclass, replace
 
 import httpx
 
+from invora.i18n import t
 from invora.chains.base import (
     NATIVE_CONTRACT,
     AddressBalance,
@@ -103,7 +104,7 @@ def b58decode(value: str) -> bytes:
     number = 0
     for char in value:
         if char not in _B58_INDEX:
-            raise UnsupportedAddress(f"недопустимый символ base58: {char!r}")
+            raise UnsupportedAddress(t("err.address.tron_char", char=repr(char)))
         number = number * 58 + _B58_INDEX[char]
     body = number.to_bytes((number.bit_length() + 7) // 8, "big")
     padding = 0
@@ -126,10 +127,10 @@ def b58check_encode(payload: bytes) -> str:
 def b58check_decode(value: str) -> bytes:
     raw = b58decode(value)
     if len(raw) < 5:
-        raise UnsupportedAddress(f"слишком короткий base58check: {value!r}")
+        raise UnsupportedAddress(t("err.address.tron_short", value=repr(value)))
     payload, checksum = raw[:-4], raw[-4:]
     if _checksum(payload) != checksum:
-        raise UnsupportedAddress(f"неверная контрольная сумма адреса: {value!r}")
+        raise UnsupportedAddress(t("err.address.tron_checksum", value=repr(value)))
     return payload
 
 
@@ -140,13 +141,13 @@ def normalize_address(address: str) -> str:
     Без этого половина платежей "не находится" — см. §3 архитектуры.
     """
     if not address or not isinstance(address, str):
-        raise UnsupportedAddress("пустой адрес")
+        raise UnsupportedAddress(t("err.address.empty"))
     candidate = address.strip()
 
     if candidate.startswith("T") and len(candidate) == 34:
         payload = b58check_decode(candidate)
         if len(payload) != TRON_ADDRESS_BYTES or payload[0] != TRON_ADDRESS_PREFIX:
-            raise UnsupportedAddress(f"не похоже на адрес Tron: {address!r}")
+            raise UnsupportedAddress(t("err.address.tron_format", address=repr(address)))
         return b58check_encode(payload)
 
     hexed = candidate[2:] if candidate.lower().startswith("0x") else candidate
@@ -159,21 +160,23 @@ def normalize_address(address: str) -> str:
         try:
             body = bytes.fromhex(hexed)
         except ValueError as exc:
-            raise UnsupportedAddress(f"не hex-адрес: {address!r}") from exc
+            raise UnsupportedAddress(t("err.address.not_hex", address=repr(address))) from exc
         return b58check_encode(bytes([TRON_ADDRESS_PREFIX]) + body)
 
     if len(hexed) == 42:
         try:
             payload = bytes.fromhex(hexed)
         except ValueError as exc:
-            raise UnsupportedAddress(f"не hex-адрес: {address!r}") from exc
+            raise UnsupportedAddress(t("err.address.not_hex", address=repr(address))) from exc
         if payload[0] != TRON_ADDRESS_PREFIX:
             raise UnsupportedAddress(
-                f"hex-адрес Tron должен начинаться с 41, получено {payload[0]:02x}"
-            )
+                            t("err.address.tron_prefix", prefix=f"{payload[0]:02x}")
+                        )
         return b58check_encode(payload)
 
-    raise UnsupportedAddress(f"нераспознанный формат адреса Tron: {address!r}")
+    raise UnsupportedAddress(
+                t("err.address.tron_unknown", address=repr(address))
+            )
 
 
 def address_from_topic(topic: str) -> str:
@@ -184,7 +187,7 @@ def address_from_topic(topic: str) -> str:
     """
     raw = bytes.fromhex(topic[2:] if topic.startswith("0x") else topic)
     if len(raw) != 32:
-        raise UnsupportedAddress(f"topic должен быть 32 байта, получено {len(raw)}")
+        raise UnsupportedAddress(t("err.topic.length", length=len(raw)))
     return b58check_encode(bytes([TRON_ADDRESS_PREFIX]) + raw[-20:])
 
 

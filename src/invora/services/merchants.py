@@ -14,6 +14,7 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from invora.i18n import t
 from invora.chains import UnsupportedAddress, normalize_address
 from invora.core.assets import UnknownAsset, get_asset, is_verified
 from invora.core.security import IssuedApiKey, SecretBox, generate_webhook_secret
@@ -108,20 +109,15 @@ async def add_wallet(
         raise MerchantError(str(exc)) from exc
 
     if not is_verified(asset):
-        raise MerchantError(
-            f"актив {asset.key} ещё не проверен и не может использоваться"
-        )
+        raise MerchantError(t("err.wallet.asset_unverified", asset=asset.key))
 
     if mode is WalletMode.HD:
-        raise MerchantError(
-            "HD-режим ещё не реализован: укажите обычный адрес, "
-            "атрибуция пойдёт по уникальной сумме"
-        )
+        raise MerchantError(t("err.wallet.hd_unsupported"))
 
     try:
         normalized = normalize_address(asset.network, address)
     except UnsupportedAddress as exc:
-        raise MerchantError(f"адрес не принят: {exc}") from exc
+        raise MerchantError(t("err.address.rejected", reason=exc)) from exc
 
     result = await session.execute(
         select(Wallet).where(
@@ -137,7 +133,7 @@ async def add_wallet(
             existing.is_active = True
             await session.flush()
             return existing
-        raise MerchantError("такой кошелёк уже добавлен")
+        raise MerchantError(t("err.wallet.exists"))
 
     active_count = await session.scalar(
         select(func.count(Wallet.id)).where(
@@ -149,9 +145,8 @@ async def add_wallet(
     )
     if (active_count or 0) >= MAX_WALLETS_PER_ASSET:
         raise MerchantError(
-            f"достигнут потолок активных кошельков для {asset.key}: "
-            f"{MAX_WALLETS_PER_ASSET}"
-        )
+                    t("err.wallet.limit", asset=asset.key, limit=MAX_WALLETS_PER_ASSET)
+                )
 
     wallet = Wallet(
         merchant_id=merchant.id,
@@ -182,7 +177,7 @@ async def get_wallet(
 ) -> Wallet:
     wallet = await session.get(Wallet, wallet_id)
     if wallet is None or wallet.merchant_id != merchant.id:
-        raise MerchantError("кошелёк не найден")
+        raise MerchantError(t("err.wallet.not_found"))
     return wallet
 
 
@@ -207,9 +202,8 @@ async def set_wallet_active(
         )
         if active_invoices:
             raise MerchantError(
-                f"на кошельке {active_invoices} активных инвойсов: "
-                "дождитесь их закрытия"
-            )
+                        t("err.wallet.invoices_open", count=active_invoices)
+                    )
     wallet.is_active = active
     await session.flush()
     return wallet
@@ -232,10 +226,7 @@ async def issue_api_key(
         )
     )
     if (active or 0) >= MAX_ACTIVE_API_KEYS:
-        raise MerchantError(
-            f"достигнут потолок активных ключей ({MAX_ACTIVE_API_KEYS}): "
-            "отзовите ненужные"
-        )
+        raise MerchantError(t("err.key.limit", limit=MAX_ACTIVE_API_KEYS))
 
     issued = IssuedApiKey.generate(env=env)
     session.add(
@@ -265,9 +256,9 @@ async def revoke_api_key(
 ) -> ApiKey:
     key = await session.get(ApiKey, key_id)
     if key is None or key.merchant_id != merchant.id:
-        raise MerchantError("ключ не найден")
+        raise MerchantError(t("err.key.not_found"))
     if key.revoked_at is not None:
-        raise MerchantError("ключ уже отозван")
+        raise MerchantError(t("err.key.revoked"))
     key.revoked_at = utcnow()
     await session.flush()
     logger.info("мерчант %s отозвал ключ %s", merchant.id, key.prefix)
@@ -320,7 +311,7 @@ async def set_webhook(
             candidate, resolver=resolver, allow_local=allow_local_targets()
         )
     except WebhookUrlRejected as exc:
-        raise MerchantError(f"URL вебхука отклонён: {exc}") from exc
+        raise MerchantError(t("err.hook.rejected", reason=exc)) from exc
 
     rotated = False
     secret: str | None = None
@@ -513,7 +504,7 @@ async def get_unmatched(
     )
     transfer = result.scalar_one_or_none()
     if transfer is None:
-        raise MerchantError("перевод не найден")
+        raise MerchantError(t("err.transfer.not_found"))
     return transfer
 
 
@@ -530,7 +521,7 @@ async def bind_unmatched(
     """
     transfer = await get_unmatched(session, merchant, unmatched_id)
     if transfer.resolved_at is not None:
-        raise MerchantError("этот перевод уже привязан")
+        raise MerchantError(t("err.transfer.bound"))
 
     invoice = await session.scalar(
         select(Invoice).where(
@@ -539,17 +530,22 @@ async def bind_unmatched(
         )
     )
     if invoice is None:
-        raise MerchantError(f"инвойс {invoice_public_id} не найден")
+        raise MerchantError(
+                    t("err.invoice.not_found_for_merchant", number=invoice_public_id)
+                )
 
     if invoice.network != transfer.network or invoice.contract != transfer.contract:
         raise MerchantError(
-            "перевод и инвойс относятся к разным сетям или активам: "
-            f"{transfer.network} против {invoice.network}"
-        )
+                    t(
+                        "err.transfer.network_mismatch",
+                        transfer=transfer.network,
+                        invoice=invoice.network,
+                    )
+                )
 
     wallet = await session.get(Wallet, transfer.wallet_id)
     if wallet is None or wallet.merchant_id != merchant.id:
-        raise MerchantError("кошелёк перевода не найден")
+        raise MerchantError(t("err.transfer.wallet_missing"))
 
     try:
         kind = await bind_unmatched_transfer(
@@ -644,7 +640,7 @@ async def invoice_card(
         )
     )
     if invoice is None:
-        raise MerchantError("инвойс не найден")
+        raise MerchantError(t("err.invoice.not_found"))
     return await _card_of(session, invoice)
 
 
@@ -659,7 +655,7 @@ async def invoice_card_by_public_id(
     """
     invoice = await find_invoice_by_public_id(session, merchant, public_id)
     if invoice is None:
-        raise MerchantError("инвойс с таким номером не найден")
+        raise MerchantError(t("err.invoice.not_found_by_number"))
     return await _card_of(session, invoice)
 
 

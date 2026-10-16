@@ -40,6 +40,7 @@ from dataclasses import dataclass
 
 import httpx
 
+from invora.i18n import t
 from invora.chains.base import (
     NATIVE_CONTRACT,
     NATIVE_LOG_INDEX,
@@ -80,7 +81,7 @@ def b58decode(value: str) -> bytes:
     for char in value:
         index = ALPHABET.find(char)
         if index < 0:
-            raise UnsupportedAddress(f"символ {char!r} не из base58")
+            raise UnsupportedAddress(t("err.address.solana_char", char=repr(char)))
         number = number * 58 + index
     raw = number.to_bytes((number.bit_length() + 7) // 8, "big") if number else b""
     # Ведущие единицы в base58 — это ведущие нулевые байты.
@@ -107,15 +108,19 @@ def normalize_address(address: str) -> str:
     """
     candidate = (address or "").strip()
     if not candidate:
-        raise UnsupportedAddress("пустой адрес Solana")
+        raise UnsupportedAddress(t("err.address.empty_solana"))
     try:
         raw = b58decode(candidate)
     except UnsupportedAddress:
         raise
     if len(raw) != 32:
         raise UnsupportedAddress(
-            f"адрес Solana должен быть 32 байта, получено {len(raw)}: {candidate!r}"
-        )
+                    t(
+                        "err.address.solana_length",
+                        length=len(raw),
+                        address=repr(candidate),
+                    )
+                )
     return candidate
 
 

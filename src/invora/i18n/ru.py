@@ -553,6 +553,124 @@ MESSAGES: dict[str, str] = {
     "alert.wallet_gone": "Кошелёк больше не доступен — начните заново.",
     "alert.internal_error": "Внутренняя ошибка, попробуйте ещё раз",
     "error.prefix": "⚠️ {message}",
+    # --- Отказы сервисов -----------------------------------------------
+    # Эти сообщения бот показывает в чате дословно (`texts.error_text`),
+    # поэтому они тоже интерфейс, а не служебная диагностика. Диагностики
+    # здесь нет намеренно: «нет ответа от узла» мерчанту говорит «сервис
+    # сломался» там, где сломалась наша сторона, и чинить ему нечего.
+    "err.wallet.not_found": "кошелёк не найден",
+    "err.wallet.exists": "такой кошелёк уже добавлен",
+    "err.wallet.limit": "достигнут потолок активных кошельков для {asset}: {limit}",
+    "err.wallet.invoices_open": (
+        "на кошельке {count} активных инвойсов: дождитесь их закрытия"
+    ),
+    "err.wallet.hd_unsupported": (
+        "HD-режим ещё не реализован: укажите обычный адрес, "
+        "атрибуция пойдёт по уникальной сумме"
+    ),
+    "err.wallet.asset_unverified": (
+        "актив {asset} ещё не проверен и не может использоваться"
+    ),
+    "err.address.rejected": "адрес не принят: {reason}",
+    "err.key.not_found": "ключ не найден",
+    "err.key.revoked": "ключ уже отозван",
+    "err.key.limit": "достигнут потолок активных ключей ({limit}): отзовите ненужные",
+    "err.hook.rejected": "URL вебхука отклонён: {reason}",
+    "err.transfer.not_found": "перевод не найден",
+    "err.transfer.bound": "этот перевод уже привязан",
+    "err.transfer.wallet_missing": "кошелёк перевода не найден",
+    "err.transfer.network_mismatch": (
+        "перевод и инвойс относятся к разным сетям или активам: "
+        "{transfer} против {invoice}"
+    ),
+    "err.invoice.not_found": "инвойс не найден",
+    "err.invoice.not_found_by_number": "инвойс с таким номером не найден",
+    "err.invoice.not_found_for_merchant": "инвойс {number} не найден у этого мерчанта",
+    "err.billing.blocked": (
+        "выставить счёт нельзя: {reason}. Пополните баланс — "
+        "раздел «Тариф и баланс»."
+    ),
+    "err.billing.not_stars": "платёж не в звёздах, а в {currency}: начислить нельзя",
+    "err.billing.amount_mismatch": (
+        "уплачено {paid} звёзд вместо {expected}: пакет не начислен, "
+        "разберитесь с платежом"
+    ),
+    "err.billing.crypto_not_configured": (
+        "оплата криптой в сети {network} не настроена: владельцу сервиса "
+        "нужно добавить наш адрес приёма в пульте (раздел «Наши адреса»)"
+    ),
+    "err.billing.not_confirmed": "оплата ещё не подтверждена",
+    "err.billing.received_mismatch": (
+        "получено {received} вместо {expected}: пакет не начислен, "
+        "нужно разобрать платёж"
+    ),
+    "err.billing.already_granted": "пакет по этому платежу уже начислен",
+    "err.delivery.not_found": "доставка не найдена",
+    "err.delivery.not_failed": (
+        "повторить можно только проваленную доставку, текущий статус — {status}"
+    ),
+    "err.delivery.merchant_missing": "мерчант доставки не найден",
+    "err.asset.unknown": (
+        "актив {network}:{symbol} не зарегистрирован. Известные: {known}"
+    ),
+    "err.network.unsupported": "сеть {network} не поддерживается. Доступные: {known}",
+    "err.network.unsupported_short": "сеть {network} не поддерживается",
+    "err.topic.length": "topic должен быть 32 байта, получено {length}",
+    "err.topic.not_hex": "topic не hex: {topic}",
+    "err.vault.address_not_found": "адрес не найден",
+    "err.vault.address_exists": "адрес уже добавлен",
+    "err.vault.address_unparsed": "адрес не разобран: {reason}",
+    "err.vault.transfer_credited": "этот перевод уже зачислен",
+    # --- Проверка URL вебхука ---------------------------------------------
+    # Мерчант вводит адрес и должен понять, что не так: эти сообщения
+    # показываются как «URL вебхука отклонён: …».
+    "err.url.length": "URL пустой или длиннее {limit} символов",
+    "err.url.scheme": "разрешён только {expected}, получено {actual}",
+    "err.url.no_scheme": "без схемы",
+    "err.url.no_host": "в URL нет имени хоста",
+    "err.url.credentials": "учётные данные в URL вебхука запрещены",
+    "err.url.service_host": "служебный хост запрещён: {host}",
+    "err.url.forbidden_target": "адрес назначения запрещён: {host}",
+    "err.url.resolve_failed": "не удалось разрешить имя {host}: {reason}",
+    "err.url.no_address": "имя {host} не разрешается ни в один адрес",
+    "err.url.forbidden_addresses": (
+        "хост {host} указывает на запрещённые адреса: {addresses}"
+    ),
+    # --- Проверка адреса -------------------------------------------------
+    # Мерчант присылает адрес и должен понять, что исправить: эти сообщения
+    # показываются в чате через «адрес не принят: …». Диагностика разбора
+    # (неожиданный ответ узла, «topic не hex») сюда не входит — она в журнале.
+    "err.address.empty": "пустой адрес",
+    "err.address.empty_solana": "пустой адрес Solana",
+    "err.address.evm_length": (
+        "адрес EVM должен содержать {expected} hex-символов, получено {length}"
+    ),
+    "err.address.not_hex": "не hex-адрес: {address}",
+    "err.address.solana_char": "символ {char} не из base58",
+    "err.address.solana_length": (
+        "адрес Solana должен быть 32 байта, получено {length}: {address}"
+    ),
+    "err.address.tron_char": "недопустимый символ base58: {char}",
+    "err.address.tron_short": "слишком короткий base58check: {value}",
+    "err.address.tron_checksum": "неверная контрольная сумма адреса: {value}",
+    "err.address.tron_format": "не похоже на адрес Tron: {address}",
+    "err.address.tron_prefix": (
+        "hex-адрес Tron должен начинаться с 41, получено {prefix}"
+    ),
+    "err.address.tron_unknown": "нераспознанный формат адреса Tron: {address}",
+    "err.address.ton_not_raw": "не raw-адрес TON: {address}",
+    "err.address.ton_workchain": "workchain вне диапазона: {workchain}",
+    "err.address.ton_friendly_length": (
+        "friendly-адрес TON длиной {expected} символов, получено {length}"
+    ),
+    "err.address.ton_not_base64": "адрес не base64url: {address}",
+    "err.address.ton_payload": (
+        "friendly-адрес должен быть 36 байт, получено {length}"
+    ),
+    "err.address.ton_checksum": (
+        "неверная контрольная сумма адреса (ожидалось {expected}, "
+        "получено {actual}): вероятна опечатка"
+    ),
     # --- Сообщения воркеров мерчанту -----------------------------------
     # Их отправляет не бот, а фоновый цикл: языка апдейта там нет, поэтому
     # берётся тот, что запомнен у мерчанта (см. `merchants.language`).

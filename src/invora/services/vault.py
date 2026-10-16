@@ -27,6 +27,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from invora.i18n import t
 from invora.chains.base import (
     NATIVE_CONTRACT,
     AddressBalance,
@@ -117,7 +118,9 @@ async def normalize_for(network: str, address: str) -> str:
         from invora.chains.solana import normalize_address as solana_normalize
 
         return solana_normalize(address)
-    raise AdminError(f"сеть {network!r} не поддерживается")
+    raise AdminError(
+                t("err.network.unsupported_short", network=repr(network))
+            )
 
 
 async def remember_address(
@@ -133,7 +136,9 @@ async def remember_address(
     try:
         normalized = await normalize_for(network, address)
     except UnsupportedAddress as exc:
-        raise AdminError(f"адрес не разобран: {exc}") from exc
+        raise AdminError(
+                    t("err.vault.address_unparsed", reason=exc)
+                ) from exc
 
     existing = await session.scalar(
         select(WatchedAddress).where(
@@ -166,7 +171,7 @@ async def remember_address(
             await session.flush()
     except IntegrityError as exc:
         # Гонка двух нажатий: строку успел вставить кто-то другой.
-        raise AdminError("адрес уже добавлен") from exc
+        raise AdminError(t("err.vault.address_exists")) from exc
     await record_action(
         session,
         admin_id=admin_id,
@@ -243,7 +248,7 @@ async def forget_address(
     """
     entry = await session.get(WatchedAddress, address_id)
     if entry is None:
-        raise AdminError("адрес не найден")
+        raise AdminError(t("err.vault.address_not_found"))
     await record_action(
         session,
         admin_id=admin_id,
@@ -487,7 +492,7 @@ async def credit_transfer(
         select(LedgerEntry.id).where(LedgerEntry.external_ref == reference)
     )
     if existing is not None:
-        raise AdminError("этот перевод уже зачислен")
+        raise AdminError(t("err.vault.transfer_credited"))
 
     entry = LedgerEntry(
         # Деньги бизнеса: мерчанта у них нет. Именно ради этого случая
@@ -509,7 +514,7 @@ async def credit_transfer(
             await session.flush()
     except IntegrityError as exc:
         # Гонка: строку успел вставить кто-то другой.
-        raise AdminError("этот перевод уже зачислен") from exc
+        raise AdminError(t("err.vault.transfer_credited")) from exc
     await record_action(
         session,
         admin_id=admin_id,

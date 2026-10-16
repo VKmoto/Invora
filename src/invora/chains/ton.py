@@ -46,6 +46,7 @@ from collections.abc import Sequence
 
 import httpx
 
+from invora.i18n import t
 from invora.chains.base import (
     NATIVE_CONTRACT,
     AddressBalance,
@@ -93,10 +94,10 @@ def parse_raw(address: str) -> str:
     """Разобрать raw-адрес `workchain:hex`."""
     matched = RAW_PATTERN.match(address.strip())
     if matched is None:
-        raise UnsupportedAddress(f"не raw-адрес TON: {address!r}")
+        raise UnsupportedAddress(t("err.address.ton_not_raw", address=repr(address)))
     workchain = int(matched.group(1))
     if not WORKCHAIN_MIN <= workchain <= WORKCHAIN_MAX:
-        raise UnsupportedAddress(f"workchain вне диапазона: {workchain}")
+        raise UnsupportedAddress(t("err.address.ton_workchain", workchain=workchain))
     return _canonical(workchain, matched.group(2))
 
 
@@ -109,22 +110,31 @@ def parse_friendly(address: str) -> str:
     candidate = address.strip()
     if len(candidate) != FRIENDLY_LENGTH:
         raise UnsupportedAddress(
-            f"friendly-адрес TON длиной {FRIENDLY_LENGTH} символов, получено {len(candidate)}"
-        )
+                    t(
+                        "err.address.ton_friendly_length",
+                        expected=FRIENDLY_LENGTH,
+                        length=len(candidate),
+                    )
+                )
     try:
         payload = base64.urlsafe_b64decode(candidate + "=" * (-len(candidate) % 4))
     except (binascii.Error, ValueError) as exc:
-        raise UnsupportedAddress(f"адрес не base64url: {address!r}") from exc
+        raise UnsupportedAddress(
+                    t("err.address.ton_not_base64", address=repr(address))
+                ) from exc
     if len(payload) != 36:
-        raise UnsupportedAddress(f"friendly-адрес должен быть 36 байт, получено {len(payload)}")
+        raise UnsupportedAddress(t("err.address.ton_payload", length=len(payload)))
 
     expected = int.from_bytes(payload[34:36], "big")
     actual = _crc16(payload[:34])
     if expected != actual:
         raise UnsupportedAddress(
-            f"неверная контрольная сумма адреса (ожидалось {expected:04x}, "
-            f"получено {actual:04x}): вероятна опечатка"
-        )
+                    t(
+                        "err.address.ton_checksum",
+                        expected=f"{expected:04x}",
+                        actual=f"{actual:04x}",
+                    )
+                )
 
     byte_workchain = payload[1]
     workchain = byte_workchain - 256 if byte_workchain >= 128 else byte_workchain
@@ -134,7 +144,7 @@ def parse_friendly(address: str) -> str:
 def normalize_address(address: str) -> str:
     """Привести адрес TON к канону: raw в нижнем регистре."""
     if not address or not isinstance(address, str):
-        raise UnsupportedAddress("пустой адрес")
+        raise UnsupportedAddress(t("err.address.empty"))
     candidate = address.strip()
     if ":" in candidate:
         return parse_raw(candidate)

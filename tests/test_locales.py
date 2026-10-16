@@ -313,6 +313,98 @@ def test_checker_ignores_logs_and_docstrings() -> None:
         path.unlink()
 
 
+#: Исключения, которые бот показывает человеку дословно
+#: (`texts.error_text(str(exc))` в обработчиках). Их текст — интерфейс.
+USER_FACING_ERRORS = frozenset(
+    {
+        "MerchantError",
+        "BillingError",
+        "WebhookError",
+        "AdminError",
+        "AlreadyGrantedError",
+        "UnsupportedAddress",
+        "UnknownAsset",
+        "WebhookUrlRejected",
+    }
+)
+
+#: Признаки служебного сообщения: имена переменных окружения и путь к
+#: документации. Такое сообщение адресовано тому, кто настраивает сервис,
+#: а не мерчанту, и переводить его не нужно.
+DIAGNOSTIC_MARKERS = ("INVORA_", "docs/")
+
+
+def russian_error_texts(path: pathlib.Path) -> list[str]:
+    """Русский текст в исключениях, которые видит человек."""
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    problems: list[str] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Raise) or not isinstance(node.exc, ast.Call):
+            continue
+        name = getattr(node.exc.func, "id", None) or getattr(
+            node.exc.func, "attr", None
+        )
+        if name not in USER_FACING_ERRORS:
+            continue
+        texts = " ".join(
+            part.value
+            for part in ast.walk(node.exc)
+            if isinstance(part, ast.Constant) and isinstance(part.value, str)
+        )
+        if CYRILLIC.search(texts) and not any(
+            marker in texts for marker in DIAGNOSTIC_MARKERS
+        ):
+            problems.append(f"{path.name}:{node.lineno}")
+    return problems
+
+
+def test_errors_shown_to_people_come_from_the_catalog() -> None:
+    """Отказ, который читает мерчант, обязан быть в каталоге.
+
+    ЗАЧЕМ. Бот показывает сообщения сервисов в чате дословно. Английский
+    мерчант, добавив неверный адрес, читал «адрес не принят: не похоже на
+    адрес Tron» — русский текст в английском интерфейсе. Проверка нашла 34
+    таких сообщения в сервисах и 24 в проверке адреса; при этом диагностика
+    (недоступный узел, неожиданный ответ) намеренно осталась русской: она
+    адресована нам, а не мерчанту, и в чате выглядит как отказ сервиса.
+    """
+    problems = [
+        item
+        for path in SRC_ROOT.rglob("*.py")
+        if "__pycache__" not in path.parts and "i18n" not in path.parts
+        for item in russian_error_texts(path)
+    ]
+
+    assert problems == [], (
+        "русский текст в отказах, которые видит человек: " + ", ".join(problems)
+    )
+
+
+def test_checker_catches_a_russian_error() -> None:
+    """Проверка обязана находить то, ради чего написана."""
+    source = 'async def add():\n    raise MerchantError("кошелёк не найден")\n'
+    path = SRC_ROOT / "services" / "проверка.py"
+    path.write_text(source, encoding="utf-8")
+    try:
+        assert russian_error_texts(path), "русский отказ не найден"
+    finally:
+        path.unlink()
+
+
+def test_checker_allows_operator_diagnostics() -> None:
+    """Сообщение про переменную окружения — не для мерчанта."""
+    source = (
+        "async def add():\n"
+        '    raise UnknownAsset("задайте INVORA_TRON_TEST_TOKEN_CONTRACT")\n'
+    )
+    path = SRC_ROOT / "services" / "проверка.py"
+    path.write_text(source, encoding="utf-8")
+    try:
+        assert russian_error_texts(path) == []
+    finally:
+        path.unlink()
+
+
 def keys_used_in_code() -> set[str]:
     """Ключи, которые код спрашивает у каталога, — по литералам в вызове `t`.
 

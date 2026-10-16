@@ -26,6 +26,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from invora.i18n import t
 from invora.core.assets import get_asset
 from invora.core.tariffs import (
     CURRENCY,
@@ -256,9 +257,8 @@ async def ensure_can_create(
     state = await quota_state(session, merchant, now=now)
     if state.blocked:
         raise BillingError(
-            f"выставить счёт нельзя: {state.reason}. "
-            f"Пополните баланс — раздел «Тариф и баланс»."
-        )
+                    t("err.billing.blocked", reason=state.reason)
+                )
     return state
 
 
@@ -364,12 +364,11 @@ async def grant_by_stars(
     можно было случайно воспроизвести в другом описании.
     """
     if currency != STARS_CURRENCY:
-        raise BillingError(f"платёж не в звёздах, а в {currency!r}: начислить нельзя")
+        raise BillingError(t("err.billing.not_stars", currency=currency))
     if paid_stars != package.stars:
         raise BillingError(
-            f"уплачено {paid_stars} звёзд вместо {package.stars}: "
-            "пакет не начислен, разберитесь с платежом"
-        )
+                    t("err.billing.amount_mismatch", paid=paid_stars, expected=package.stars)
+                )
 
     await session.execute(
         select(Merchant.id).where(Merchant.id == merchant.id).with_for_update()
@@ -559,9 +558,8 @@ async def create_topup_invoice(
     wallet = await service_wallet(session, network)
     if wallet is None:
         raise BillingError(
-            f"оплата криптой в сети {network} не настроена: владельцу сервиса "
-            "нужно добавить наш адрес приёма в пульте (раздел «Наши адреса»)"
-        )
+                    t("err.billing.crypto_not_configured", network=network)
+                )
     asset = get_asset(network, "USDT")
     # Цена пакета задана в USDT с шестью знаками, а платёж может идти
     # в активе с другой знаковостью: у USDT в BSC их восемнадцать. Прямая
@@ -728,14 +726,17 @@ async def confirm_topup(
         .with_for_update()
     )
     if invoice is None:
-        raise BillingError("оплата ещё не подтверждена")
+        raise BillingError(t("err.billing.not_confirmed"))
 
     expected = price_raw_for(package, _asset_of_invoice(invoice))
     if invoice.received_raw < expected:
         raise BillingError(
-            f"получено {invoice.received_raw} вместо {expected}: "
-            "пакет не начислен, нужно разобрать платёж"
-        )
+                    t(
+                        "err.billing.received_mismatch",
+                        received=invoice.received_raw,
+                        expected=expected,
+                    )
+                )
 
     already = await session.scalar(
         select(LedgerEntry.id).where(
@@ -745,7 +746,7 @@ async def confirm_topup(
         )
     )
     if already is not None:
-        raise AlreadyGrantedError("пакет по этому платежу уже начислен")
+        raise AlreadyGrantedError(t("err.billing.already_granted"))
 
     return await grant_package(
         session,

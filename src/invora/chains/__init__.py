@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+from invora.i18n import t
 from invora.chains.base import ChainError, TransferEvent, UnsupportedAddress
 from invora.chains.evm import normalize_address as normalize_evm_address
 from invora.chains.solana import normalize_address as normalize_solana_address
@@ -39,9 +40,12 @@ def normalize_address(network: str, address: str) -> str:
     normalizer = _NORMALIZERS.get(network.strip().lower())
     if normalizer is None:
         raise UnsupportedAddress(
-            f"сеть {network!r} не поддерживается. Доступные: "
-            f"{', '.join(supported_networks())}"
-        )
+                    t(
+                        "err.network.unsupported",
+                        network=repr(network),
+                        known=", ".join(supported_networks()),
+                    )
+                )
     return normalizer(address)
 
 

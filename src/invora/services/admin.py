@@ -25,6 +25,7 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from invora.i18n import t
 from invora.db.models import (
     AuditLog,
     ChainCursor,
@@ -770,13 +771,13 @@ async def bind_unmatched_as_admin(
     """
     transfer = await session.get(UnmatchedTransfer, unmatched_id)
     if transfer is None:
-        raise AdminError("перевод не найден")
+        raise AdminError(t("err.transfer.not_found"))
     if transfer.resolved_at is not None:
-        raise AdminError("этот перевод уже привязан")
+        raise AdminError(t("err.transfer.bound"))
 
     wallet = await session.get(Wallet, transfer.wallet_id)
     if wallet is None:
-        raise AdminError("кошелёк перевода не найден")
+        raise AdminError(t("err.transfer.wallet_missing"))
 
     invoice = await session.scalar(
         select(Invoice).where(
@@ -786,13 +787,16 @@ async def bind_unmatched_as_admin(
     )
     if invoice is None:
         raise AdminError(
-            f"инвойс {invoice_public_id} не найден у этого мерчанта"
-        )
+                    t("err.invoice.not_found_for_merchant", number=invoice_public_id)
+                )
     if invoice.network != transfer.network or invoice.contract != transfer.contract:
         raise AdminError(
-            f"перевод и инвойс из разных сетей или активов: "
-            f"{transfer.network} против {invoice.network}"
-        )
+                    t(
+                        "err.transfer.network_mismatch",
+                        transfer=transfer.network,
+                        invoice=invoice.network,
+                    )
+                )
 
     try:
         kind = await bind_unmatched_transfer(
@@ -878,10 +882,10 @@ async def requeue_delivery_as_admin(
     """
     delivery = await session.get(WebhookDelivery, delivery_id)
     if delivery is None:
-        raise AdminError("доставка не найдена")
+        raise AdminError(t("err.delivery.not_found"))
     merchant = await session.get(Merchant, delivery.merchant_id)
     if merchant is None:
-        raise AdminError("мерчант доставки не найден")
+        raise AdminError(t("err.delivery.merchant_missing"))
     try:
         result = await requeue_delivery(session, merchant, delivery_id)
     except Exception as exc:  # noqa: BLE001 — доменный отказ, показываем как есть

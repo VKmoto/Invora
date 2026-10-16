@@ -10,6 +10,7 @@ Tron 6 знаков, а у BSC-USD — 18, и перепутать их озна
 
 from __future__ import annotations
 
+from invora.i18n import t
 from invora.core.money import Asset
 
 # --- Проверенные ---
@@ -161,8 +162,8 @@ def get_asset(network: str, symbol: str) -> Asset:
     except KeyError as exc:
         known = ", ".join(f"{net}:{sym}" for net, sym in sorted(REGISTRY))
         raise UnknownAsset(
-            f"актив {network}:{symbol} не зарегистрирован. Известные: {known}"
-        ) from exc
+                    t("err.asset.unknown", network=network, symbol=symbol, known=known)
+                ) from exc
 
 
 def is_verified(asset: Asset) -> bool:

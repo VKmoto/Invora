@@ -32,6 +32,8 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
+from invora.i18n import t
+
 #: Резолвер инъектируется, чтобы проверки тестировались без сети.
 Resolver = Callable[[str], Awaitable[list[str]]]
 
@@ -100,7 +102,7 @@ async def validate_webhook_url(
     комментарий здесь.
     """
     if not url or len(url) > MAX_URL_LENGTH:
-        raise WebhookUrlRejected(f"URL пустой или длиннее {MAX_URL_LENGTH} символов")
+        raise WebhookUrlRejected(t("err.url.length", limit=MAX_URL_LENGTH))
 
     parts = urlsplit(url)
     scheme = parts.scheme.lower()
@@ -108,19 +110,23 @@ async def validate_webhook_url(
     if scheme not in allowed:
         expected = "http или https" if allow_local else "https"
         raise WebhookUrlRejected(
-            f"разрешён только {expected}, получено {parts.scheme or 'без схемы'!r}"
-        )
+                    t(
+                        "err.url.scheme",
+                        expected=expected,
+                        actual=repr(parts.scheme or t("err.url.no_scheme")),
+                    )
+                )
     host = (parts.hostname or "").lower()
     if not host:
-        raise WebhookUrlRejected("в URL нет имени хоста")
+        raise WebhookUrlRejected(t("err.url.no_host"))
     if parts.username or parts.password:
-        raise WebhookUrlRejected("учётные данные в URL вебхука запрещены")
+        raise WebhookUrlRejected(t("err.url.credentials"))
     if host in ALWAYS_FORBIDDEN_HOSTS or host.endswith(ALWAYS_FORBIDDEN_SUFFIXES):
-        raise WebhookUrlRejected(f"служебный хост запрещён: {host}")
+        raise WebhookUrlRejected(t("err.url.service_host", host=host))
     if not allow_local and (
         host in FORBIDDEN_HOSTS or host.endswith(FORBIDDEN_HOST_SUFFIXES)
     ):
-        raise WebhookUrlRejected(f"служебный хост запрещён: {host}")
+        raise WebhookUrlRejected(t("err.url.service_host", host=host))
 
     port = parts.port or (443 if scheme == "https" else 80)
 
@@ -146,21 +152,27 @@ async def validate_webhook_url(
 
     if literal is not None:
         if _is_forbidden_ip(str(literal)):
-            raise WebhookUrlRejected(f"адрес назначения запрещён: {host}")
+            raise WebhookUrlRejected(t("err.url.forbidden_target", host=host))
         return ValidatedTarget(url=url, host=host, port=port, resolved_ips=(str(literal),))
 
     try:
         addresses = await resolve(host)
     except OSError as exc:
-        raise WebhookUrlRejected(f"не удалось разрешить имя {host}: {exc}") from exc
+        raise WebhookUrlRejected(
+                    t("err.url.resolve_failed", host=host, reason=exc)
+                ) from exc
     if not addresses:
-        raise WebhookUrlRejected(f"имя {host} не разрешается ни в один адрес")
+        raise WebhookUrlRejected(t("err.url.no_address", host=host))
 
     forbidden = [ip for ip in addresses if _is_forbidden_ip(ip)]
     if forbidden:
         raise WebhookUrlRejected(
-            f"хост {host} указывает на запрещённые адреса: {', '.join(forbidden)}"
-        )
+                    t(
+                        "err.url.forbidden_addresses",
+                        host=host,
+                        addresses=", ".join(forbidden),
+                    )
+                )
     return ValidatedTarget(
         url=url, host=host, port=port, resolved_ips=tuple(addresses)
     )

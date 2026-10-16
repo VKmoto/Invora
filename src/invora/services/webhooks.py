@@ -17,6 +17,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from invora.i18n import t
 from invora.core.money import format_raw
 from invora.db.models import (
     DeliveryStatus,
@@ -256,7 +257,7 @@ async def get_delivery(
 ) -> WebhookDelivery:
     delivery = await session.get(WebhookDelivery, delivery_id)
     if delivery is None or delivery.merchant_id != merchant.id:
-        raise WebhookError("доставка не найдена")
+        raise WebhookError(t("err.delivery.not_found"))
     return delivery
 
 
@@ -279,9 +280,8 @@ async def requeue_delivery(
     delivery = await get_delivery(session, merchant, delivery_id)
     if delivery.status is not DeliveryStatus.FAILED:
         raise WebhookError(
-            f"повторить можно только проваленную доставку, "
-            f"текущий статус — {delivery.status.value}"
-        )
+                    t("err.delivery.not_failed", status=delivery.status.value)
+                )
     delivery.status = DeliveryStatus.PENDING
     delivery.attempt = 0
     delivery.next_attempt_at = now or utcnow()

@@ -548,6 +548,119 @@ MESSAGES: dict[str, str] = {
     "alert.wallet_gone": "The wallet is no longer available — start again.",
     "alert.internal_error": "Internal error, please try again",
     "error.prefix": "⚠️ {message}",
+    # --- Отказы сервисов -----------------------------------------------
+    "err.wallet.not_found": "wallet not found",
+    "err.wallet.exists": "this wallet is already added",
+    "err.wallet.limit": "the limit of active wallets for {asset} is reached: {limit}",
+    "err.wallet.invoices_open": (
+        "the wallet has {count} active invoices: wait for them to close"
+    ),
+    "err.wallet.hd_unsupported": (
+        "HD mode is not implemented yet: send a plain address, "
+        "attribution will use the unique amount"
+    ),
+    "err.wallet.asset_unverified": (
+        "the asset {asset} has not been verified yet and cannot be used"
+    ),
+    "err.address.rejected": "the address was rejected: {reason}",
+    "err.key.not_found": "key not found",
+    "err.key.revoked": "the key is already revoked",
+    "err.key.limit": (
+        "the limit of active keys ({limit}) is reached: revoke the ones you do not need"
+    ),
+    "err.hook.rejected": "the webhook URL was rejected: {reason}",
+    "err.transfer.not_found": "transfer not found",
+    "err.transfer.bound": "this transfer is already bound",
+    "err.transfer.wallet_missing": "the wallet of the transfer was not found",
+    "err.transfer.network_mismatch": (
+        "the transfer and the invoice belong to different networks or assets: "
+        "{transfer} versus {invoice}"
+    ),
+    "err.invoice.not_found": "invoice not found",
+    "err.invoice.not_found_by_number": "no invoice with that number was found",
+    "err.invoice.not_found_for_merchant": (
+        "invoice {number} was not found for this merchant"
+    ),
+    "err.billing.blocked": (
+        "an invoice cannot be created: {reason}. Top up the balance — "
+        "section “Plan and balance”."
+    ),
+    "err.billing.not_stars": "the payment is in {currency}, not in Stars: cannot credit",
+    "err.billing.amount_mismatch": (
+        "{paid} stars were paid instead of {expected}: the package is not "
+        "credited, look into the payment"
+    ),
+    "err.billing.crypto_not_configured": (
+        "crypto payment in {network} is not configured: the service owner must "
+        "add our receiving address in the console (section “Our addresses”)"
+    ),
+    "err.billing.not_confirmed": "the payment is not confirmed yet",
+    "err.billing.received_mismatch": (
+        "{received} was received instead of {expected}: the package is not "
+        "credited, the payment needs a review"
+    ),
+    "err.billing.already_granted": "the package for this payment is already credited",
+    "err.delivery.not_found": "delivery not found",
+    "err.delivery.not_failed": (
+        "only a failed delivery can be retried, the current status is {status}"
+    ),
+    "err.delivery.merchant_missing": "the merchant of the delivery was not found",
+    "err.asset.unknown": (
+        "the asset {network}:{symbol} is not registered. Known ones: {known}"
+    ),
+    "err.network.unsupported": "network {network} is not supported. Available: {known}",
+    "err.network.unsupported_short": "network {network} is not supported",
+    "err.topic.length": "topic must be 32 bytes, {length} received",
+    "err.topic.not_hex": "topic is not hex: {topic}",
+    "err.vault.address_not_found": "address not found",
+    "err.vault.address_exists": "the address is already added",
+    "err.vault.address_unparsed": "the address was not parsed: {reason}",
+    "err.vault.transfer_credited": "this transfer is already credited",
+    # --- Проверка URL вебхука ---------------------------------------------
+    "err.url.length": "the URL is empty or longer than {limit} characters",
+    "err.url.scheme": "only {expected} is allowed, {actual} received",
+    "err.url.no_scheme": "no scheme",
+    "err.url.no_host": "the URL has no host name",
+    "err.url.credentials": "credentials in a webhook URL are not allowed",
+    "err.url.service_host": "a service host is not allowed: {host}",
+    "err.url.forbidden_target": "the destination address is not allowed: {host}",
+    "err.url.resolve_failed": "could not resolve the name {host}: {reason}",
+    "err.url.no_address": "the name {host} does not resolve to any address",
+    "err.url.forbidden_addresses": (
+        "the host {host} points to forbidden addresses: {addresses}"
+    ),
+    # --- Проверка адреса -------------------------------------------------
+    "err.address.empty": "empty address",
+    "err.address.empty_solana": "empty Solana address",
+    "err.address.evm_length": (
+        "an EVM address must contain {expected} hex characters, {length} received"
+    ),
+    "err.address.not_hex": "not a hex address: {address}",
+    "err.address.solana_char": "the character {char} is not from base58",
+    "err.address.solana_length": (
+        "a Solana address must be 32 bytes, {length} received: {address}"
+    ),
+    "err.address.tron_char": "invalid base58 character: {char}",
+    "err.address.tron_short": "base58check is too short: {value}",
+    "err.address.tron_checksum": "the address checksum is invalid: {value}",
+    "err.address.tron_format": "this does not look like a Tron address: {address}",
+    "err.address.tron_prefix": (
+        "a Tron hex address must start with 41, {prefix} received"
+    ),
+    "err.address.tron_unknown": "unrecognised Tron address format: {address}",
+    "err.address.ton_not_raw": "not a raw TON address: {address}",
+    "err.address.ton_workchain": "workchain is out of range: {workchain}",
+    "err.address.ton_friendly_length": (
+        "a TON friendly address is {expected} characters long, {length} received"
+    ),
+    "err.address.ton_not_base64": "the address is not base64url: {address}",
+    "err.address.ton_payload": (
+        "a friendly address must be 36 bytes, {length} received"
+    ),
+    "err.address.ton_checksum": (
+        "the address checksum is invalid (expected {expected}, got {actual}): "
+        "a typo is likely"
+    ),
     # --- Сообщения воркеров мерчанту -----------------------------------
     "notify.webhook_failed": (
         "⚠️ <b>The payment notification was not delivered</b>\n\n"
