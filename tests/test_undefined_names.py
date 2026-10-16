@@ -7,15 +7,22 @@
 а точка входа исполняется только на сервере. Линтер в CI настроен, но
 не блокирует сборку, значит полагаться на него нельзя.
 
-Проверка намеренно простая и ищет ровно одно: имя, которое в коде читается,
-но нигде не определено — ни в своей области, ни во внешней, ни в модуле,
-ни среди встроенных. Области видимости учитываются по-настоящему: вложенная
-функция видит имена внешней, метод видит имена класса. Поэтому ложных
-срабатываний почти не бывает, а ошибка, которая доходит до боевого сервера,
-закрывается целиком.
+ВТОРОЙ СЛУЧАЙ, И ОН ЖЕ — ПРИЧИНА, ПОЧЕМУ ПЕРВАЯ ВЕРСИЯ ЭТОЙ ПРОВЕРКИ
+НЕ ГОДИЛАСЬ. В `billing.py` осталась строка `return wallet` там, где такой
+переменной нет: мёртвый код от прежней реализации. Проверка его пропустила,
+потому что считала имя определённым, если оно связано ГДЕ УГОДНО в модуле,
+в том числе в соседней функции. Такую проверку легко принять за рабочую,
+а она молчит именно на тех ошибках, ради которых написана.
+
+ПОЭТОМУ ОБЛАСТИ ВИДИМОСТИ СЧИТАЮТСЯ ТОЧНО: имена, связанные в ТЕЛЕ функции,
+не видны её соседям. Наружу видны только вложенные функции (замыкание),
+методы видят имена своего класса, а модуль — то, что связано на его уровне.
+Ложных срабатываний при таком правиле не бывает, и это проверено
+на собственном коде: он проходит насквозь.
 
 ЧЕГО ПРОВЕРКА НЕ ДЕЛАЕТ: не проверяет стиль, не ищет неиспользуемые импорты
-и не заменяет линтер. Её задача — одна авария, которая уже случилась.
+и не заменяет линтер. Её задача — один класс ошибок, который уже дважды
+дошёл до сервера.
 """
 
 from __future__ import annotations
@@ -39,87 +46,122 @@ BUILTIN_NAMES = set(dir(builtins)) | {
     "__builtins__",
 }
 
+SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
 
-def bound_names(node: ast.AST) -> set[str]:
-    """Имена, которые связывает эта область: аргументы, присваивания, импорты, def.
 
-    Собираются ВСЕ связывания внутри области, включая вложенные: для внешней
-    области это безопаснее (лишнее имя не даст ложного срабатывания), а для
-    искомой ошибки безразлично — забытый импорт не связывается нигде.
+def add_target(target: ast.AST, names: set[str]) -> None:
+    """Имя или распаковка в цели присваивания."""
+    if isinstance(target, ast.Name):
+        names.add(target.id)
+    elif isinstance(target, (ast.Tuple, ast.List)):
+        for item in target.elts:
+            add_target(item, names)
+    elif isinstance(target, ast.Starred):
+        add_target(target.value, names)
+
+
+def arguments_of(node: ast.AST) -> set[str]:
+    """Аргументы функции, включая позиционные-только и оба вида звёздочек."""
+    arguments = getattr(node, "args", None)
+    if not isinstance(arguments, ast.arguments):
+        return set()
+    names = {item.arg for item in arguments.posonlyargs + arguments.args + arguments.kwonlyargs}
+    if arguments.vararg is not None:
+        names.add(arguments.vararg.arg)
+    if arguments.kwarg is not None:
+        names.add(arguments.kwarg.arg)
+    return names
+
+
+def bindings_in(node: ast.AST, names: set[str]) -> None:
+    """Что связывает область САМА, не заходя в тела вложенных функций и классов.
+
+    Вложенная функция добавляет к внешней области только своё ИМЯ: её
+    внутренние переменные наружу не видны, и именно на этом различии
+    ловится «переменная из соседней функции».
     """
-    names: set[str] = set()
-
-    def add_target(target: ast.AST) -> None:
-        if isinstance(target, ast.Name):
-            names.add(target.id)
-        elif isinstance(target, (ast.Tuple, ast.List)):
-            for item in target.elts:
-                add_target(item)
-        elif isinstance(target, ast.Starred):
-            add_target(target.value)
-
-    for inner in ast.walk(node):
-        if isinstance(inner, ast.arg):
-            names.add(inner.arg)
-        elif isinstance(inner, ast.Name) and isinstance(inner.ctx, (ast.Store, ast.Del)):
-            names.add(inner.id)
-        elif isinstance(inner, (ast.Import, ast.ImportFrom)):
-            for alias in inner.names:
+    for child in ast.iter_child_nodes(node):
+        if isinstance(child, SCOPES):
+            names.add(child.name) if hasattr(child, "name") else None
+            continue
+        if isinstance(child, ast.arg):
+            names.add(child.arg)
+        elif isinstance(child, ast.Name) and isinstance(child.ctx, (ast.Store, ast.Del)):
+            names.add(child.id)
+        elif isinstance(child, (ast.Import, ast.ImportFrom)):
+            for alias in child.names:
                 names.add((alias.asname or alias.name).split(".")[0])
-        elif isinstance(inner, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            names.add(inner.name)
-        elif isinstance(inner, ast.ExceptHandler) and inner.name:
-            names.add(inner.name)
-        elif isinstance(inner, (ast.Global, ast.Nonlocal)):
-            names.update(inner.names)
-        elif isinstance(inner, ast.Assign):
-            for target in inner.targets:
-                add_target(target)
-        elif isinstance(inner, ast.AnnAssign):
-            add_target(inner.target)
-        elif isinstance(inner, (ast.For, ast.AsyncFor)):
-            add_target(inner.target)
-        elif isinstance(inner, (ast.With, ast.AsyncWith)):
-            for item in inner.items:
+        elif isinstance(child, ast.ExceptHandler):
+            if child.name:
+                names.add(child.name)
+        elif isinstance(child, (ast.Global, ast.Nonlocal)):
+            names.update(child.names)
+        elif isinstance(child, ast.Assign):
+            for target in child.targets:
+                add_target(target, names)
+        elif isinstance(child, ast.AnnAssign):
+            add_target(child.target, names)
+        elif isinstance(child, (ast.For, ast.AsyncFor)):
+            add_target(child.target, names)
+        elif isinstance(child, (ast.With, ast.AsyncWith)):
+            for item in child.items:
                 if item.optional_vars is not None:
-                    add_target(item.optional_vars)
+                    add_target(item.optional_vars, names)
+        elif isinstance(child, ast.NamedExpr):
+            add_target(child.target, names)
+        elif isinstance(child, ast.MatchAs) and child.name:
+            names.add(child.name)
+        elif isinstance(child, ast.MatchStar) and child.name:
+            names.add(child.name)
+        elif isinstance(child, ast.MatchMapping) and child.rest:
+            names.add(child.rest)
+        bindings_in(child, names)
+
+
+def scope_names(node: ast.AST) -> set[str]:
+    """Всё, что видно внутри области: её собственные имена плюс аргументы."""
+    names = arguments_of(node)
+    if isinstance(node, ast.Lambda):
+        return names | {
+            item.id
+            for item in ast.walk(node.body)
+            if isinstance(item, ast.Name) and isinstance(item.ctx, ast.Store)
+        }
+    bindings_in(node, names)
     return names
 
 
 def undefined_names(source: str, *, filename: str = "<проверка>") -> list[str]:
-    """Имена, которые читаются, но нигде не определены."""
+    """Имена, которые читаются, но в своей области не определены."""
     tree = ast.parse(source)
     problems: list[str] = []
 
-    def check(node: ast.AST, known: set[str], *, inside_scope: bool) -> None:
+    def check_reads(node: ast.AST, known: set[str]) -> None:
         for child in ast.iter_child_nodes(node):
-            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                # Внутри функции или класса видно всё, что связано в ней самой
-                # и во всех внешних областях: так работает замыкание, и так же
-                # метод видит константы своего класса.
-                check(child, known | bound_names(child), inside_scope=True)
+            if isinstance(child, SCOPES):
+                visit(child, known)
                 continue
-            if (
-                inside_scope
-                and isinstance(child, ast.Name)
-                and isinstance(child.ctx, ast.Load)
-                and child.id not in known
-            ):
-                problems.append(f"{filename}:{child.lineno}: {child.id}")
-            check(child, known, inside_scope=inside_scope)
+            if isinstance(child, ast.Name) and isinstance(child.ctx, ast.Load):
+                if child.id not in known:
+                    problems.append(f"{filename}:{child.lineno}: {child.id}")
+            check_reads(child, known)
 
-    check(tree, BUILTIN_NAMES | bound_names(tree), inside_scope=True)
+    def visit(node: ast.AST, outer: set[str]) -> None:
+        # Свои имена плюс всё, что видно снаружи: замыкание и имена модуля.
+        known = outer | scope_names(node)
+        check_reads(node, known)
+
+    visit(tree, set(BUILTIN_NAMES))
     return problems
 
 
 def duplicate_module_imports(source: str, *, filename: str = "<проверка>") -> list[str]:
     """Имена, которые один и тот же модуль связывает дважды импортом.
 
-    ЗАЧЕМ ОТДЕЛЬНО. `import urllib.error` и `import urllib.request` в одном
-    модуле связывают имя `urllib` ДВАЖДЫ — линтер считает это повторным
-    определением (F811) и справедливо: одно из имён перекрывает другое.
-    Найдено на живой сборке: из-за этого упал шаг линтера, который теперь
-    блокирует. Лечится явными именами: `from urllib import request as ...`.
+    `import urllib.error` и `import urllib.request` в одном модуле связывают
+    имя `urllib` ДВАЖДЫ — линтер считает это повторным определением (F811)
+    и справедливо: одно из имён перекрывает другое. Найдено на живой сборке:
+    из-за этого упал шаг линтера. Лечится явными именами подмодулей.
     """
     tree = ast.parse(source)
     seen: dict[str, tuple[str, int]] = {}
@@ -140,6 +182,38 @@ def duplicate_module_imports(source: str, *, filename: str = "<проверка>
     return problems
 
 
+def undefined_all_names(source: str, *, filename: str = "<проверка>") -> list[str]:
+    """Имена из `__all__`, которых в модуле нет.
+
+    Линтер называет это F822. Ошибка тихая: `from module import *` упадёт
+    не у нас, а у того, кто импортирует, — то есть у мерчанта в его боте.
+    """
+    tree = ast.parse(source)
+    declared: list[str] = []
+    for node in tree.body:
+        if not isinstance(node, ast.Assign):
+            continue
+        if not any(
+            isinstance(target, ast.Name) and target.id == "__all__"
+            for target in node.targets
+        ):
+            continue
+        if isinstance(node.value, (ast.List, ast.Tuple)):
+            declared += [
+                item.value
+                for item in node.value.elts
+                if isinstance(item, ast.Constant) and isinstance(item.value, str)
+            ]
+    if not declared:
+        return []
+    known = set(BUILTIN_NAMES) | scope_names(tree)
+    return [
+        f"{filename}: {name} объявлен в __all__, но в модуле не определён"
+        for name in declared
+        if name not in known
+    ]
+
+
 def source_files() -> list[pathlib.Path]:
     found: list[pathlib.Path] = []
     for root in ROOTS:
@@ -153,12 +227,8 @@ def test_source_files_found() -> None:
     assert source_files(), "исходники не найдены: проверка ничего не проверила бы"
 
 
-def test_checker_actually_catches_the_bug() -> None:
-    """Проверка, которая не умеет падать, ничего не проверяет.
-
-    Здесь ровно та ошибка, из-за которой всё это появилось: вызов функции,
-    которую забыли импортировать.
-    """
+def test_checker_catches_a_missing_import() -> None:
+    """Проверка обязана находить ту ошибку, из-за которой появилась."""
     broken = (
         "async def run() -> None:\n"
         "    task = asyncio.create_task(beat_forever())\n"
@@ -166,6 +236,28 @@ def test_checker_actually_catches_the_bug() -> None:
     )
 
     assert undefined_names(broken, filename="сломанный.py"), "ошибка не найдена"
+
+
+def test_checker_catches_a_name_from_a_neighbour_function() -> None:
+    """Второй настоящий случай: имя из СОСЕДНЕЙ функции не видно.
+
+    Именно эту ошибку первая версия проверки пропускала: она считала имя
+    определённым, если оно связано где угодно в модуле.
+    """
+    broken = (
+        "async def ensure(session):\n"
+        "    wallet = await session.scalar(None)\n"
+        "    return wallet\n"
+        "\n"
+        "async def pick(session):\n"
+        "    await session.flush()\n"
+        "    return wallet\n"
+    )
+
+    problems = undefined_names(broken, filename="billing.py")
+
+    assert problems, "имя из соседней функции принято за определённое"
+    assert any("wallet" in item for item in problems)
 
 
 def test_checker_understands_nested_scopes() -> None:
@@ -181,16 +273,11 @@ def test_checker_understands_nested_scopes() -> None:
         "        return value + CONST + len(path)\n"
         "    total, extra = 1, 2\n"
         "    print(inner(total), extra)\n"
+        "    items = [x for x in range(3)]\n"
+        "    print(items)\n"
     )
 
     assert undefined_names(source) == []
-
-
-@pytest.mark.parametrize("path", source_files(), ids=lambda item: item.name)
-def test_no_undefined_names(path: pathlib.Path) -> None:
-    problems = undefined_names(path.read_text(encoding="utf-8"), filename=path.name)
-
-    assert problems == [], "используются неопределённые имена: " + "; ".join(problems)
 
 
 def test_double_submodule_import_is_caught() -> None:
@@ -207,9 +294,31 @@ def test_same_import_twice_is_allowed() -> None:
 
 
 @pytest.mark.parametrize("path", source_files(), ids=lambda item: item.name)
+def test_no_undefined_names(path: pathlib.Path) -> None:
+    problems = undefined_names(path.read_text(encoding="utf-8"), filename=path.name)
+
+    assert problems == [], "используются неопределённые имена: " + "; ".join(problems)
+
+
+@pytest.mark.parametrize("path", source_files(), ids=lambda item: item.name)
 def test_no_double_module_imports(path: pathlib.Path) -> None:
     problems = duplicate_module_imports(
         path.read_text(encoding="utf-8"), filename=path.name
     )
 
     assert problems == [], "имя связывается дважды: " + "; ".join(problems)
+
+
+def test_broken_dunder_all_is_caught() -> None:
+    broken = '__all__ = ["есть", "нет_такого"]\nесть = 1\n'
+
+    problems = undefined_all_names(broken, filename="сломанный.py")
+
+    assert problems and "нет_такого" in problems[0]
+
+
+@pytest.mark.parametrize("path", source_files(), ids=lambda item: item.name)
+def test_dunder_all_declares_real_names(path: pathlib.Path) -> None:
+    problems = undefined_all_names(path.read_text(encoding="utf-8"), filename=path.name)
+
+    assert problems == [], "; ".join(problems)

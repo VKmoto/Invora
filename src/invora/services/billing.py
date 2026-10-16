@@ -479,8 +479,6 @@ async def service_wallet(session: AsyncSession, network: str) -> Wallet | None:
             Wallet.is_active.is_(True),
         )
     )
-    await session.flush()
-    return wallet
 
 
 def topup_key(merchant_id: int, package_id: str, *, nonce: str = "") -> str:
