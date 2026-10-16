@@ -32,6 +32,7 @@ from invora.db.models import (
     utcnow,
 )
 from invora.services import admin as service
+from invora.services.billing import SERVICE_TELEGRAM_ID
 from invora.services.invoices import create_invoice
 from tests.bot_fakes import FakeCallbackQuery, FakeMessage, FakeState
 
@@ -226,6 +227,33 @@ class TestSummary:
         summary = await service.service_summary(session)
         assert summary.merchants_total == 0
         assert "Пульт" in _admin_menu(summary)
+
+    async def test_service_merchant_is_not_counted_as_a_client(self, session) -> None:
+        """Служебная запись не мерчант, и сводка не должна её считать.
+
+        Проверка появилась после живого случая: сводка говорила «мерчантов 3»,
+        а список на соседнем экране показывал двух. Третьим был служебный
+        мерчант — запись, на чьи кошельки приходят наши деньги за пакеты.
+        Список его исключал, сводка нет, и экраны противоречили друг другу.
+        """
+        await seed(session, telegram_id=OTHER_ID)
+        session.add(
+            Merchant(
+                telegram_id=SERVICE_TELEGRAM_ID,
+                title="Invora (служебный)",
+                plan=Plan.FREE,
+            )
+        )
+        await session.flush()
+
+        summary = await service.service_summary(session)
+        listed = await service.merchant_count(session)
+        page = await service.merchant_page(session, page=0)
+
+        assert summary.merchants_total == 1, "сводка посчитала служебного мерчанта"
+        assert summary.merchants_active == 1
+        assert listed == 1, "список и сводка разошлись"
+        assert len(page) == 1
 
     async def test_volume_counts_only_paid_invoices(self, session) -> None:
         """Неоплаченный инвойс — это ещё не деньги.

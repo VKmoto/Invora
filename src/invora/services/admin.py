@@ -195,10 +195,21 @@ async def service_summary(session: AsyncSession) -> ServiceSummary:
     since_24h = utcnow() - timedelta(hours=24)
     since_7d = utcnow() - timedelta(days=7)
 
+    # Служебный мерчант исключается — тем же условием, что и в списке
+    # (`merchant_page`). Раньше он исключался только в списке, и экраны
+    # противоречили друг другу: сводка говорила «мерчантов 3», а список
+    # показывал двух. Замечено на живом пульте: владелец увидел два экрана
+    # рядом и справедливо спросил, сколько же мерчантов на самом деле.
+    #
+    # Считать его клиентом нельзя и по существу: это запись, на чьи кошельки
+    # приходят НАШИ деньги за пакеты. В статистике мерчантов она означала бы,
+    # что мы считаем собственные доходы оборотом клиента.
     by_status = dict(
         (
             await session.execute(
-                select(Merchant.status, _count(Merchant.id)).group_by(Merchant.status)
+                select(Merchant.status, _count(Merchant.id))
+                .where(Merchant.telegram_id != SERVICE_TELEGRAM_ID)
+                .group_by(Merchant.status)
             )
         ).all()
     )
