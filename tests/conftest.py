@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import secrets
-from collections.abc import AsyncIterator, Callable
+import shutil
+from collections.abc import AsyncIterator, Callable, Iterator
 from dataclasses import dataclass
+from pathlib import Path
 
 import httpx
 import pytest
@@ -39,6 +41,24 @@ from invora.db.session import (  # noqa: E402
 #: в репозитории не должно быть даже тестовых секретов, которые легко
 #: скопировать в прод по невнимательности.
 TEST_SECRET_KEY = SecretBox.generate_key()
+
+
+@pytest.fixture
+def scratch_dir() -> Iterator[Path]:
+    """Каталог для временных файлов теста внутри проекта.
+
+    Не `tmp_path`, и это осознанно. Базовый временный каталог pytest
+    (`.dev/tmp/pytest-of-<пользователь>`) в этом окружении может остаться
+    от прошлых прогонов с чужими правами: создание вложенного каталога тогда
+    падает с «отказано в доступе», и тест не доходит до того, что проверяет.
+    Своя папка создаётся заново и убирается за собой, поэтому проверка
+    зависит от кода, а не от прав на унаследованный каталог.
+    """
+    path = Path(__file__).resolve().parents[1] / ".dev" / "scratch"
+    shutil.rmtree(path, ignore_errors=True)
+    path.mkdir(parents=True, exist_ok=True)
+    yield path
+    shutil.rmtree(path, ignore_errors=True)
 
 
 @pytest.fixture(autouse=True)

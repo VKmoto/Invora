@@ -79,7 +79,7 @@ class TestMenu:
         state.data["network"] = "tron"
         callback = FakeCallbackQuery(data="nav:cancel")
 
-        await menu.cancel(callback, session, merchant, state)
+        await menu.cancel(callback, session, merchant, state, True)
 
         assert state.state is None
         assert state.data == {}

@@ -15,6 +15,7 @@ Amvera запускает на приложение один процесс, а 
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import signal
@@ -30,6 +31,17 @@ logger = logging.getLogger("invora.supervisor")
 RESTART_DELAY_SECONDS = 3.0
 #: Как часто проверять состояние процессов.
 POLL_INTERVAL_SECONDS = 0.5
+#: Сколько роль может молчать, прежде чем её признают зависшей.
+#:
+#: Роль обновляет свой файл раз в десять секунд. Девяносто — девять пропущенных
+#: обновлений: этого не хватит ни одному живому циклу, но хватит, чтобы
+#: отличить зависание от задумчивости. Раньше супервизор видел только
+#: ЗАВЕРШЕНИЕ процесса, поэтому зависшая роль оставалась жить: снаружи это
+#: «бот не отвечает», а в панели — работающее приложение (проверено на живом
+#: использовании).
+HANG_TIMEOUT_SECONDS = 90.0
+#: Откуда берутся файлы признаков жизни.
+HEARTBEAT_DIR_NAME = "heartbeat"
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -102,28 +114,94 @@ class Supervisor:
     spawn: object | None = None
     sleep: object = time.sleep
     restart_delay: float = RESTART_DELAY_SECONDS
+    hang_timeout: float = HANG_TIMEOUT_SECONDS
+    heartbeat_dir: Path | None = None
+    monotonic: object = time.monotonic
     children: dict[str, object] = field(default_factory=dict)
     stopping: bool = False
 
+    def heartbeat_file(self, name: str) -> Path:
+        """Файл признака жизни для роли.
+
+        Каталог создаётся заранее: путь уходит в окружение роли, и роль
+        не должна думать о том, существует ли он.
+        """
+        root = self.heartbeat_dir or (PROJECT_ROOT / ".dev" / HEARTBEAT_DIR_NAME)
+        root.mkdir(parents=True, exist_ok=True)
+        return root / f"{name}.beat"
+
     def _start(self, role: Role) -> None:
         spawn = self.spawn or subprocess.Popen  # noqa: S603
+        # Импорт внутри функции: `src` попадает в `sys.path` только в `main()`,
+        # а этот модуль Amvera запускает файлом. На уровне модуля импорт пакета
+        # упал бы с «no module named invora».
+        from invora.core.heartbeat import HEARTBEAT_ENV
+
         logger.info("запускаю %s", role.name)
-        self.children[role.name] = spawn(role.argv, env=self.env)  # type: ignore[operator]
+        # Файл признака жизни в окружении роли: супервизор по нему отличит
+        # зависание от работы. Старый файл удаляем — иначе роль, упавшая сразу
+        # после запуска, выглядела бы живой по вчерашней отметке.
+        path = self.heartbeat_file(role.name)
+        with contextlib.suppress(OSError):
+            path.unlink()
+        env = {**self.env, HEARTBEAT_ENV: str(path)}
+        self.children[role.name] = spawn(role.argv, env=env)  # type: ignore[operator]
 
     def start_all(self) -> None:
         for role in self.roles:
             self._start(role)
 
-    def wait_any_exit(self) -> str | None:
-        """Дождаться завершения любого процесса. Возвращает имя упавшего.
+    def heartbeat_age(self, name: str) -> float | None:
+        """Сколько секунд назад роль отмечалась. None — отметки нет вовсе."""
+        path = self.heartbeat_file(name)
+        try:
+            stamp = float(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        return max(0.0, self.monotonic() - stamp)  # type: ignore[operator]
 
-        Возвращает None, если все процессы живы, а супервизор останавливается.
+    def hung_role(self) -> str | None:
+        """Роль, которая молчит дольше порога.
+
+        Отсутствие файла молчанием НЕ считается: роль могла только что
+        запуститься, а файл пишется раз в десять секунд. Поэтому проверяем
+        именно возраст отметки, а не её наличие.
+        """
+        for name in list(self.children):
+            age = self.heartbeat_age(name)
+            if age is not None and age > self.hang_timeout:
+                return name
+        return None
+
+    def kill(self, name: str) -> None:
+        """Убить зависшую роль: сам он не выйдет, иначе не завис бы."""
+        process = self.children.pop(name, None)
+        if process is None:
+            return
+        logger.error(
+            "%s не отвечает дольше %.0f с — перезапускаю", name, self.hang_timeout
+        )
+        try:
+            process.kill()  # type: ignore[attr-defined]
+        except Exception:  # noqa: BLE001 — процесс мог умереть сам
+            logger.debug("не удалось убить %s", name)
+
+    def wait_any_exit(self) -> str | None:
+        """Дождаться завершения или зависания любого процесса.
+
+        Возвращает имя процесса; None означает, что все живы, а супервизор
+        останавливается. Зависшая роль убивается здесь же: для вызывающего
+        кода она ничем не отличается от упавшей — её нужно поднять снова.
         """
         while not self.stopping:
             for name, process in list(self.children.items()):
                 if process.poll() is not None:  # type: ignore[attr-defined]
                     self.children.pop(name, None)
                     return name
+            hung = self.hung_role()
+            if hung is not None:
+                self.kill(hung)
+                return hung
             self.sleep(POLL_INTERVAL_SECONDS)  # type: ignore[operator]
         return None
 

@@ -18,11 +18,14 @@ from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.client.telegram import TelegramAPIServer
 from aiogram.enums import ParseMode
 from aiogram.fsm.storage.memory import MemoryStorage
+from aiogram.types import ErrorEvent
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from invora.bot import keyboards, ui
 from invora.bot.handlers import build_router
 from invora.bot.middlewares import DbSessionMiddleware, MerchantMiddleware
 from invora.core.config import Settings, get_settings
+from invora.core.heartbeat import beat_forever
 from invora.core.preflight import Level, collect_issues, errors
 from invora.core.security import SecretBox
 from invora.db.session import build_engine, build_session_factory, init_models
@@ -49,7 +52,40 @@ def build_dispatcher(
     dispatcher.update.outer_middleware(DbSessionMiddleware(session_factory))
     dispatcher.update.outer_middleware(MerchantMiddleware())
     dispatcher.include_router(build_router())
+    # Падение обработчика не должно выглядеть как «бот завис».
+    dispatcher.errors.register(on_handler_error)
     return dispatcher
+
+
+async def on_handler_error(event: ErrorEvent) -> None:
+    """Обработчик упал: сказать об этом журналу и человеку.
+
+    ЗАЧЕМ. Исключение в обработчике раньше означало ТИШИНУ в ответ: человек
+    нажимает кнопку, ничего не происходит, и он не знает — ждать, нажимать
+    ещё раз или писать владельцу. Снаружи это неотличимо от зависания,
+    на которое уже жаловались. Теперь причина попадает в журнал целиком
+    (её видно в панели хостинга), а человек получает короткое объяснение.
+    """
+    logger.error("обработчик упал: %r", event.exception, exc_info=event.exception)
+    text = (
+        "⚠️ <b>Внутренняя ошибка</b>\n\n"
+        "Действие не выполнено: сбой на нашей стороне, и он записан в журнал. "
+        "Попробуйте ещё раз; если повторяется — напишите владельцу сервиса."
+    )
+    try:
+        update = event.update
+        callback = update.callback_query
+        if callback is not None:
+            await callback.answer("Внутренняя ошибка, попробуйте ещё раз", show_alert=True)
+            if callback.message is not None:
+                await ui.say(
+                    callback.message, text, reply_markup=keyboards.back_to_menu()
+                )
+            return
+        if update.message is not None:
+            await ui.say(update.message, text, reply_markup=keyboards.back_to_menu())
+    except Exception:  # noqa: BLE001 — объяснение не должно падать само
+        logger.debug("не удалось объяснить сбой пользователю", exc_info=True)
 
 
 def check_settings(settings: Settings) -> list[str]:
@@ -110,6 +146,10 @@ async def run(settings: Settings) -> None:
     bot = build_bot(settings)
     dispatcher = build_dispatcher(settings, session_factory, SecretBox(settings.secret_key))
 
+    # Признак жизни для супервизора: он перезапускает роль, которая перестала
+    # отмечаться. Без этого зависший бот оставался жив для операционной системы
+    # и не перезапускался никогда (проверено на живом использовании).
+    beat = asyncio.create_task(beat_forever(), name="heartbeat")
     try:
         me = await bot.get_me()
         logger.info("бот @%s запущен (окружение %s)", me.username, settings.env)
@@ -119,6 +159,7 @@ async def run(settings: Settings) -> None:
         await bot.delete_webhook(drop_pending_updates=True)
         await dispatcher.start_polling(bot)
     finally:
+        beat.cancel()
         await bot.session.close()
         await engine.dispose()
         logger.info("бот остановлен")

@@ -324,6 +324,10 @@ async def run(settings: Settings) -> None:
         asyncio.create_task(run_loop(name, interval, action, stop), name=name)
         for name, interval, action in plan
     ]
+    # Признак жизни: супервизор перезапускает роль, которая перестала
+    # отмечаться. Зависшие воркеры — самый тихий отказ из возможных:
+    # приложение живо, счета выставляются, а цепь не читает никто.
+    tasks.append(asyncio.create_task(beat_forever(), name="heartbeat"))
     try:
         await asyncio.gather(*tasks)
     except asyncio.CancelledError:

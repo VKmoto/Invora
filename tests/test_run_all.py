@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from invora.core.config import Settings
+from invora.core.heartbeat import HEARTBEAT_ENV
 from invora.core.security import SecretBox
 from scripts.run_all import PROJECT_ROOT, Role, Supervisor, build_roles
 
@@ -120,7 +121,6 @@ class TestSupervisor:
             roles=roles, spawn=spawn, sleep=lambda _delay: None, **kwargs
         )
         return supervisor, started
-
     def test_start_all_spawns_every_role(self) -> None:
         supervisor, started = self._supervisor([FakeProcess(), FakeProcess()])
         supervisor.start_all()
@@ -184,3 +184,74 @@ class TestSupervisor:
 
         assert supervisor.children == {}
         assert all(process.terminated for process in processes[:2])
+
+
+class TestHangWatchdog:
+    """Зависшую роль супервизор обязан перезапустить.
+
+    Обычная проверка «процесс завершился» этого не ловит: зависший процесс
+    жив для операционной системы. На живом использовании это выглядело так:
+    бот не отвечает, а панель хостинга показывает работающее приложение.
+    """
+
+    def _supervisor(self, scratch_dir: Path, **kwargs) -> Supervisor:  # noqa: ANN003
+        roles = [Role(name="bot", argv=["python", "bot"])]
+        return Supervisor(
+            roles=roles,
+            spawn=lambda argv, env: FakeProcess(),  # noqa: ANN001, ARG005
+            sleep=lambda _delay: None,
+            heartbeat_dir=scratch_dir,
+            **kwargs,
+        )
+
+    def _beat(self, supervisor: Supervisor, name: str, age: float) -> None:
+        path = supervisor.heartbeat_file(name)
+        path.write_text(str(supervisor.monotonic() - age), encoding="utf-8")
+
+    def test_fresh_heartbeat_is_not_a_hang(self, scratch_dir: Path) -> None:
+        supervisor = self._supervisor(scratch_dir)
+        supervisor.start_all()
+        self._beat(supervisor, "bot", age=5.0)
+
+        assert supervisor.hung_role() is None
+
+    def test_stale_heartbeat_means_the_role_is_restarted(
+        self, scratch_dir: Path
+    ) -> None:
+        supervisor = self._supervisor(scratch_dir)
+        supervisor.start_all()
+        self._beat(supervisor, "bot", age=200.0)
+
+        assert supervisor.hung_role() == "bot"
+        assert supervisor.wait_any_exit() == "bot"
+        # Зависшую роль именно убивают: сама она не выйдет.
+        assert supervisor.children == {}
+
+    def test_missing_heartbeat_is_not_a_hang(self, scratch_dir: Path) -> None:
+        """Роль могла только что запуститься: файл пишется раз в десять секунд."""
+        supervisor = self._supervisor(scratch_dir)
+        supervisor.start_all()
+
+        assert supervisor.heartbeat_age("bot") is None
+        assert supervisor.hung_role() is None
+
+    def test_start_passes_its_own_heartbeat_file(self, scratch_dir: Path) -> None:
+        """У каждой роли свой файл, и старый удаляется при запуске."""
+        seen: dict[str, str] = {}
+
+        def spawn(argv, env):  # noqa: ANN001, ARG001
+            seen.update(env)
+            return FakeProcess()
+
+        supervisor = Supervisor(
+            roles=[Role(name="bot", argv=["python", "bot"])],
+            spawn=spawn,
+            sleep=lambda _delay: None,
+            heartbeat_dir=scratch_dir,
+        )
+        supervisor.heartbeat_file("bot").write_text("вчерашняя отметка", encoding="utf-8")
+
+        supervisor.start_all()
+
+        assert seen[HEARTBEAT_ENV] == str(scratch_dir / "bot.beat")
+        assert not (scratch_dir / "bot.beat").exists(), "старая отметка осталась"

@@ -676,6 +676,38 @@ class TestUnmatchedScreens:
             )
 
 
+class TestCancelKeepsTheConsole:
+    """Отмена сценария не должна отбирать у владельца пульт.
+
+    Найдено на живом использовании: после отмены выставления счёта главное
+    меню перерисовалось БЕЗ кнопки «🛠 Пульт», и владелец потерял доступ
+    к панели, не понимая причины. Причина была в забытом `is_admin` у
+    обработчика отмены: меню собиралось «как для обычного мерчанта».
+    """
+
+    async def test_admin_button_stays_after_cancel(self, session, merchant) -> None:
+        from invora.bot.handlers import menu
+
+        callback = FakeCallbackQuery(data="nav:cancel")
+
+        await menu.cancel(callback, session, merchant, FakeState(), True)
+
+        markup = str(callback.message.last_edit.markup)
+        assert "admin:main" in markup, "кнопка пульта пропала после отмены"
+
+    async def test_ordinary_merchant_does_not_get_the_console(
+        self, session, merchant
+    ) -> None:
+        """Обратная сторона: обычному мерчанту пульт не показываем."""
+        from invora.bot.handlers import menu
+
+        callback = FakeCallbackQuery(data="nav:cancel")
+
+        await menu.cancel(callback, session, merchant, FakeState(), False)
+
+        assert "admin:main" not in str(callback.message.last_edit.markup)
+
+
 class TestVaultFlow:
     """Добавление нашего адреса: адрес принимается, экран не остаётся."""
 

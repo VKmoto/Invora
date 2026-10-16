@@ -18,6 +18,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
@@ -63,6 +64,14 @@ RECENT_WINDOW = {
 
 #: Сколько последних переводов показывать на экране адреса.
 RECENT_LIMIT = 8
+
+#: Бюджет времени на чтение одной сети для экранов пульта.
+#:
+#: Не «сколько нужно сети», а «сколько мы готовы ждать, не отвечая людям»:
+#: пока обработчик работает, бот не обслуживает никого. Живая сеть отвечает
+#: за доли секунды, поэтому бюджет щедрый, но конечный: 25 секунд владелец
+#: переживёт, а «завис навсегда» — нет.
+BALANCE_BUDGET_SECONDS = 25.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -321,6 +330,15 @@ async def read_balances(settings, rows: list[WatchedRow]) -> list[WatchedRow]:  
     Если сеть недоступна, её адреса получают ошибку, а остальные всё равно
     показываются: недоступность одного провайдера не должна скрывать балансы
     в других сетях.
+
+    СЕТИ ЧИТАЮТСЯ ОДНОВРЕМЕННО И С БЮДЖЕТОМ ВРЕМЕНИ. Так было не всегда,
+    и это исправление по живому случаю. Раньше сети опрашивались по очереди
+    и без ограничения: четыре сети складывались в сумму задержек, а один
+    медленный провайдер держал обработчик сколько угодно. Пока обработчик
+    работает, бот не отвечает НИКОМУ — апдейты обрабатываются по очереди, —
+    и владелец видел «бот завис» вместо экрана. Теперь худший случай
+    ограничен `BALANCE_BUDGET_SECONDS`, и в этом случае в строке адреса
+    честно написано, что сеть не ответила.
     """
     from invora.workers.main import build_adapters
 
@@ -338,25 +356,35 @@ async def read_balances(settings, rows: list[WatchedRow]) -> list[WatchedRow]:  
     for row in rows:
         by_network.setdefault(row.network, []).append(row)
 
-    results: dict[int, WatchedRow] = {}
-    for network, group in by_network.items():
+    async def read_network(
+        network: str, group: list[WatchedRow]
+    ) -> list[WatchedRow]:
         adapter = adapters.get(network)
         if adapter is None:
-            for row in group:
-                results[row.id] = _with_error(row, "сеть не включена в конфигурации")
-            continue
+            return [_with_error(row, "сеть не включена в конфигурации") for row in group]
         tokens = [
             (asset.contract, asset.symbol, asset.decimals)
             for asset in assets_for_network(network)
         ]
         addresses = {row.address for row in group}
         try:
-            balances = await adapter.balances(addresses, tokens)
+            balances = await asyncio.wait_for(
+                adapter.balances(addresses, tokens), timeout=BALANCE_BUDGET_SECONDS
+            )
+        except TimeoutError:
+            # Отдельный текст: «сеть не ответила вовремя» — это не то же самое,
+            # что «сеть вернула ошибку», и чинится иначе (провайдер, квота, сеть).
+            return [
+                _with_error(
+                    row, f"сеть не ответила за {BALANCE_BUDGET_SECONDS:.0f} с"
+                )
+                for row in group
+            ]
         except Exception as exc:  # noqa: BLE001 — сеть недоступна, это и показываем
-            for row in group:
-                results[row.id] = _with_error(row, f"{type(exc).__name__}: {exc}")
-            continue
+            return [_with_error(row, f"{type(exc).__name__}: {exc}") for row in group]
+
         index = {item.address: item for item in balances}
+        result: list[WatchedRow] = []
         for row in group:
             balance: AddressBalance | None = index.get(row.address)
             if balance is None:
@@ -365,11 +393,20 @@ async def read_balances(settings, rows: list[WatchedRow]) -> list[WatchedRow]:  
                     (item for item in balances if item.address == row.address), None
                 )
             if balance is None:
-                results[row.id] = _with_error(row, "адрес не вернулся в ответе сети")
+                result.append(_with_error(row, "адрес не вернулся в ответе сети"))
             else:
-                results[row.id] = replace(
-                    row, balances=balance.balances, error=balance.error
+                result.append(
+                    replace(row, balances=balance.balances, error=balance.error)
                 )
+        return result
+
+    groups = await asyncio.gather(
+        *(read_network(network, group) for network, group in by_network.items())
+    )
+    results: dict[int, WatchedRow] = {}
+    for group in groups:
+        for row in group:
+            results[row.id] = row
     return [results.get(row.id, row) for row in rows]
 
 
@@ -397,14 +434,25 @@ async def read_recent_transfers(
         return [], "сеть не включена в конфигурации"
 
     window = RECENT_WINDOW.get(row.network, 1_000)
+    # Тот же бюджет, что у экрана со списком: обработчик не имеет права
+    # держать бота дольше (см. BALANCE_BUDGET_SECONDS).
     try:
-        latest = await adapter.latest_block()
+        latest = await asyncio.wait_for(
+            adapter.latest_block(), timeout=BALANCE_BUDGET_SECONDS
+        )
+    except TimeoutError:
+        return [], f"вершина цепи не получена за {BALANCE_BUDGET_SECONDS:.0f} с"
     except ChainError as exc:
         return [], f"вершина цепи не получена: {exc}"
     try:
-        result = await adapter.transfers_in_range(
-            max(0, latest - window), latest, {row.address}
+        result = await asyncio.wait_for(
+            adapter.transfers_in_range(
+                max(0, latest - window), latest, {row.address}
+            ),
+            timeout=BALANCE_BUDGET_SECONDS,
         )
+    except TimeoutError:
+        return [], f"переводы не прочитаны за {BALANCE_BUDGET_SECONDS:.0f} с"
     except Exception as exc:  # noqa: BLE001
         return [], f"{type(exc).__name__}: {exc}"
     events = sorted(result.events, key=lambda item: item.block_number, reverse=True)

@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager
@@ -19,6 +20,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from invora.core.config import get_settings
+from invora.core.heartbeat import beat_forever
 from invora.core.preflight import Level, collect_issues, errors
 from invora.core.rate_limit import SlidingWindowLimiter
 from invora.db.session import build_engine, build_session_factory, init_models
@@ -56,9 +58,14 @@ async def lifespan(app: FastAPI):
         # В проде так делать нельзя — там только Alembic.
         await init_models(engine)
 
+    # Признак жизни для супервизора. У HTTP-сервера своя беда: он может
+    # перестать отвечать, оставаясь живым процессом, и сторож поднимет
+    # его заново (см. `core/heartbeat.py`).
+    beat = asyncio.create_task(beat_forever(), name="heartbeat")
     try:
         yield
     finally:
+        beat.cancel()
         await engine.dispose()
 
 

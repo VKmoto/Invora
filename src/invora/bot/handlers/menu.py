@@ -92,9 +92,24 @@ async def show_help(callback: CallbackQuery) -> None:
 
 
 @router.callback_query(F.data == "nav:cancel")
-async def cancel(callback: CallbackQuery, session: AsyncSession, merchant: Merchant, state: FSMContext) -> None:
+async def cancel(
+    callback: CallbackQuery,
+    session: AsyncSession,
+    merchant: Merchant,
+    state: FSMContext,
+    is_admin: bool,
+) -> None:
+    """Отмена сценария: состояние сброшено, показано главное меню.
+
+    `is_admin` здесь обязателен. Без него меню собиралось заново «как для
+    обычного мерчанта», и кнопка «🛠 Пульт» пропадала с экрана владельца —
+    найдено на живом использовании после отмены сценария выставления счёта.
+    Сценариев с кнопкой «Отмена» много, и все они идут сюда: одно забытое
+    значение по умолчанию — и владелец теряет доступ к панте, не понимая,
+    что произошло.
+    """
     await state.clear()
-    text, markup = await _render_main(session, merchant)
+    text, markup = await _render_main(session, merchant, is_admin=is_admin)
     if callback.message is not None:
         await ui.safe_edit(callback.message, text, markup)
     await callback.answer("Отменено")
