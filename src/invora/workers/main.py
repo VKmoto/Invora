@@ -174,6 +174,24 @@ CHAIN_BLOCK_SECONDS = {"tron": 3.0, "bsc": 3.0, "ton": 5.0, "solana": 0.4}
 REFERENCE_BLOCK_SECONDS = 3.0
 
 
+def cheap_blocks_for(settings: Settings, network: str) -> int | None:
+    """Потолок чтения для сети, которая умеет читать дёшево.
+
+    Дёшево — значит «один запрос на адрес за интервал времени», а не запрос
+    на каждый блок: так читает Tron через TronGrid v1 (`/v1/accounts/…`).
+    В этом режиме диапазон за проход можно брать во много раз шире, потому что
+    число запросов от него почти не зависит. Нужно это для догона: после
+    перезапуска разрыв измеряется тысячами блоков, а обычный потолок в 50
+    блоков закрывал бы его десятками минут.
+
+    Если адаптер по какой-то причине перешёл на чтение блоками (узел без v1),
+    потолок снова становится обычным — это решает `matcher._batch_size`.
+    """
+    if network == "tron":
+        return settings.tron_address_blocks_per_pass
+    return None
+
+
 def lag_warn_blocks_for(settings: Settings, network: str) -> int:
     """Порог отставания для сети — в ЕЁ единицах измерения.
 
@@ -225,6 +243,7 @@ def build_plan(settings: Settings, session_factory) -> list[tuple[str, float, Ac
             safe_lag=safe_lag,
             start_lag=safe_lag,
             max_blocks_per_pass=max_blocks,
+            cheap_blocks_per_pass=cheap_blocks_for(settings, network),
             lag_warn_blocks=lag_warn_blocks_for(settings, network),
             catch_up_blocks=settings.matcher_catch_up_blocks,
             max_lookback_blocks=settings.matcher_max_lookback_blocks,

@@ -13,9 +13,60 @@ from invora.core.security import SecretBox
 from invora.workers.main import (
     _install_signal_handlers,
     build_plan,
+    cheap_blocks_for,
     lag_warn_blocks_for,
     run_loop,
 )
+from invora.workers.matcher import ChainMatcher
+
+
+class TestCheapReading:
+    """Дешёвое чтение (адресное) получает широкий диапазон, дорогое — узкий.
+
+    Проверка появилась после разбора живых логов: Tron в адресном режиме читает
+    одним запросом на адрес, поэтому диапазон за проход почти не влияет на
+    число запросов — а потолок у него стоял общий, 50 блоков. В обычной жизни
+    это незаметно (цепь даёт 10 блоков между проходами), но после перезапуска
+    разрыв в тысячи блоков закрывался десятками минут.
+    """
+
+    def test_only_tron_reads_cheaply(self) -> None:
+        settings = Settings(secret_key="")
+        assert cheap_blocks_for(settings, "tron") == 2000
+        assert cheap_blocks_for(settings, "bsc") is None
+        assert cheap_blocks_for(settings, "solana") is None
+
+    @staticmethod
+    def _matcher(mode: str | None, **kwargs) -> ChainMatcher:  # noqa: ANN003
+        from types import SimpleNamespace
+
+        client = SimpleNamespace(network="tron")
+        if mode is not None:
+            client.scan_mode = mode
+        return ChainMatcher(
+            session_factory=None,  # type: ignore[arg-type] — батч его не трогает
+            client=client,  # type: ignore[arg-type]
+            max_blocks_per_pass=50,
+            cheap_blocks_per_pass=2000,
+            **kwargs,
+        )
+
+    def test_address_mode_gets_the_wide_range(self) -> None:
+        matcher = self._matcher("address")
+        assert matcher._batch_size(catch_up=False) == 2000
+        assert matcher._batch_size(catch_up=True) == 2000
+
+    def test_block_mode_keeps_the_narrow_range(self) -> None:
+        """Узкий узел без v1: 2000 блоков за проход — это часы работы."""
+        matcher = self._matcher("block")
+        assert matcher._batch_size(catch_up=False) == 50
+        assert matcher._batch_size(catch_up=True) == 500
+
+    def test_network_without_modes_is_unaffected(self) -> None:
+        """У сетей без режимов чтения обычный потолок и догон."""
+        matcher = self._matcher(None)
+        assert matcher._batch_size(catch_up=False) == 50
+        assert matcher._batch_size(catch_up=True) == 500
 
 
 class TestLagThreshold:

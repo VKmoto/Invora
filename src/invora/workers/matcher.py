@@ -115,6 +115,7 @@ class ChainMatcher:
         safe_lag: int = 1,
         start_lag: int = 1,
         max_blocks_per_pass: int = 50,
+        cheap_blocks_per_pass: int | None = None,
         lag_warn_blocks: int = 200,
         catch_up_blocks: int = 500,
         max_lookback_blocks: int = 0,
@@ -126,6 +127,14 @@ class ChainMatcher:
         self._safe_lag = safe_lag
         self._start_lag = start_lag
         self._max_blocks_per_pass = max_blocks_per_pass
+        #: Потолок чтения для ДЕШЁВОГО режима: когда адаптер читает не блок
+        #: за блоком, а одним запросом на адрес (так умеет Tron через
+        #: TronGrid v1), размер диапазона почти не влияет на число запросов.
+        #: Без этого Tron полз по 50 блоков за проход, хотя мог бы 2000:
+        #: в обычной жизни это незаметно (цепь даёт 10 блоков за проход),
+        #: но после перезапуска разрыв в тысячи блоков закрывался десятками
+        #: минут вместо секунд.
+        self._cheap_blocks_per_pass = cheap_blocks_per_pass
         self._lag_warn_blocks = max(1, lag_warn_blocks)
         #: Потолок чтения при догоне. Больше обычного батча, потому что
         #: пауза между проходами фиксированная: пока разрыв большой, выгоднее
@@ -134,6 +143,24 @@ class ChainMatcher:
         #: Предел, дальше которого курсор не догоняют, а подтягивают к вершине.
         #: Ноль отключает: тогда поведение прежнее, догон любой ценой.
         self._max_lookback_blocks = max(0, max_lookback_blocks)
+
+    def _batch_size(self, catch_up: bool) -> int:
+        """Сколько блоков читать за этот проход.
+
+        Обычный потолок — из настроек (50 для Tron). Догон читает больше, потому
+        что пауза между проходами фиксированная и простаивать дороже. А если
+        адаптер читает ДЕШЁВО — одним запросом на адрес, а не блок за блоком, —
+        диапазон можно взять ещё шире: у Tron число запросов от размера
+        диапазона почти не зависит.
+
+        Как адаптер читает, решает он сам: `scan_mode` есть только у Tron,
+        и он честно говорит `address` или `block`. У остальных сетей атрибута
+        нет, и они получают обычный потолок.
+        """
+        size = self._catch_up_blocks if catch_up else self._max_blocks_per_pass
+        if self._cheap_blocks_per_pass and getattr(self._client, "scan_mode", None) == "address":
+            size = max(size, self._cheap_blocks_per_pass)
+        return size
 
     async def _warn_about_unpaid_invoices(self, session: AsyncSession) -> None:
         """Сказать вслух, если после подтягивания курсора остались неоплаченные счета.
@@ -269,7 +296,7 @@ class ChainMatcher:
                     },
                     dedup_key=f"lag:{self._network}:{cursor_block // 100_000}",
                 )
-            batch = self._catch_up_blocks if catch_up else self._max_blocks_per_pass
+            batch = self._batch_size(catch_up)
             from_block, to_block = next_range(
                 cursor_block,
                 latest,
