@@ -21,6 +21,7 @@ from __future__ import annotations
 import logging
 
 from aiogram import F, Router
+from aiogram.exceptions import TelegramAPIError
 from aiogram.types import CallbackQuery, LabeledPrice, Message, PreCheckoutQuery
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -54,6 +55,50 @@ def _crypto_networks(wallets) -> list[str]:  # noqa: ANN001 — кошельки
     владелец не ждёт.
     """
     return [wallet.network for wallet in wallets]
+
+
+#: Пределы Telegram для счёта. Нарушение любого из них — отказ в ответ
+#: на вызов, поэтому проверяем сами: своя проверка называет поле, а чужой
+#: отказ приходит одной строкой, по которой неясно, что чинить.
+STARS_TITLE_LIMIT = 32
+STARS_DESCRIPTION_LIMIT = 255
+STARS_PAYLOAD_LIMIT = 128
+
+
+def stars_invoice_problem(package, *, title: str, description: str, payload: str) -> str | None:  # noqa: ANN001, E501
+    """Что не так со счётом ДО отправки. None — всё в порядке.
+
+    Проверка появилась после живой попытки оплаты звёздами: счёт не ушёл,
+    а в чате было «внутренняя ошибка». Оказалось, что параметры у нас верные
+    (заголовок, описание и payload проверены), и виновата настройка бота —
+    но разбираться пришлось по коду и документации. Если однажды неверным
+    окажется поле, эта проверка скажет о нём прямо.
+    """
+    if not title or len(title) > STARS_TITLE_LIMIT:
+        return f"название счёта: {len(title)} знаков, допустимо до {STARS_TITLE_LIMIT}"
+    if not description or len(description) > STARS_DESCRIPTION_LIMIT:
+        return (
+            f"описание счёта: {len(description)} знаков, "
+            f"допустимо до {STARS_DESCRIPTION_LIMIT}"
+        )
+    if not payload or len(payload.encode("utf-8")) > STARS_PAYLOAD_LIMIT:
+        return f"номер счёта: {len(payload.encode('utf-8'))} байт, допустимо до {STARS_PAYLOAD_LIMIT}"
+    if not package.stars:
+        return "у пакета не задана цена в звёздах"
+    return None
+
+
+def telegram_reason(error: Exception) -> str:
+    """Текст отказа Telegram без служебной обвязки.
+
+    aiogram приписывает своё: «Telegram server says - Bad Request: ...».
+    В сообщении владельцу нужна причина, а не название библиотеки.
+    """
+    text = str(error).strip()
+    for prefix in ("Telegram server says - ", "Telegram server says: "):
+        if text.startswith(prefix):
+            text = text[len(prefix) :]
+    return text[:300]
 
 
 @router.callback_query(F.data == "menu:tariff")
@@ -225,17 +270,48 @@ async def pay_stars(
     if not _stars_available(settings):
         await callback.answer("Оплата звёздами не настроена", show_alert=True)
         return
-    await callback.bot.send_invoice(
-        chat_id=callback.message.chat_id,
-        title=f"Пакет «{package.title}»",
-        description=(
-            f"{package.invoices} инвойсов Invora за "
-            f"{format_price(package.price_minor)} {CURRENCY}"
-        ),
-        payload=f"pkg:{package.id}:{merchant.id}",
-        currency="XTR",
-        prices=[LabeledPrice(label=package.title, amount=package.stars)],
+    title = f"Пакет «{package.title}»"
+    description = (
+        f"{package.invoices} инвойсов Invora за "
+        f"{format_price(package.price_minor)} {CURRENCY}"
     )
+    payload = f"pkg:{package.id}:{merchant.id}"
+    problem = stars_invoice_problem(
+        package, title=title, description=description, payload=payload
+    )
+    if problem is not None:
+        logger.error("счёт на звёзды не выставлен: %s", problem)
+        await callback.answer(
+            f"Счёт не выставлен: {problem}"[: ui.ALERT_LIMIT], show_alert=True
+        )
+        return
+    try:
+        await callback.bot.send_invoice(
+            chat_id=callback.message.chat_id,
+            title=title,
+            description=description,
+            payload=payload,
+            currency="XTR",
+            prices=[LabeledPrice(label=package.title, amount=package.stars)],
+        )
+    except TelegramAPIError as exc:
+        # ОТКАЗ ЗДЕСЬ — ПРО НАСТРОЙКУ БОТА, А НЕ ПРО СБОЙ СЕРВИСА. Счёт
+        # выставляет сам Telegram, и чаще всего причина в том, что у бота
+        # не включены платежи. Показать причину нужно ПРЯМО В ЧАТЕ: владелец
+        # читает чат, а не журнал хостинга, и «внутренняя ошибка» не говорит
+        # ему ничего. Именно так этот случай и разбирался вручную.
+        reason = telegram_reason(exc)
+        logger.error("Telegram отклонил счёт на звёзды: %s", reason)
+        await callback.answer(
+            f"Telegram отклонил счёт: {reason}"[: ui.ALERT_LIMIT], show_alert=True
+        )
+        if callback.message is not None:
+            await ui.say(
+                callback.message,
+                texts.stars_rejected_text(reason),
+                reply_markup=keyboards.back_to_menu(),
+            )
+        return
     await callback.answer()
 
 

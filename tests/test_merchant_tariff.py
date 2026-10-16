@@ -772,6 +772,102 @@ class TestTariffScreen:
         assert "начислен" in callback.message.last_sent.text
 
 
+class TestStarsInvoiceParameters:
+    """Параметры звёздного счёта: их проверяет Telegram, и отказ не объясняет.
+
+    Проверка появилась после первой живой оплаты звёздами: счёт не ушёл,
+    а в чате было «внутренняя ошибка». Параметры оказались верными (дело было
+    в настройке бота), но узнать это можно было только разбором кода — теперь
+    неверное поле назовёт себя само.
+    """
+
+    def test_our_packages_fit_telegram_limits(self) -> None:
+        from invora.bot.handlers.tariff import stars_invoice_problem
+
+        for package in packages():
+            problem = stars_invoice_problem(
+                package,
+                title=f"Пакет «{package.title}»",
+                description=(
+                    f"{package.invoices} инвойсов Invora за "
+                    f"{format_price(package.price_minor)} {CURRENCY}"
+                ),
+                payload=f"pkg:{package.id}:1",
+            )
+
+            assert problem is None, f"{package.id}: {problem}"
+
+    def test_long_title_is_found(self) -> None:
+        """Заголовок длиннее 32 знаков Telegram отвергнет — ловим у себя."""
+        from invora.bot.handlers.tariff import stars_invoice_problem
+
+        problem = stars_invoice_problem(
+            START, title="П" * 40, description="описание", payload="pkg:start:1"
+        )
+
+        assert problem is not None and "название" in problem
+
+    def test_package_without_stars_price_is_found(self) -> None:
+        from dataclasses import replace
+
+        from invora.bot.handlers.tariff import stars_invoice_problem
+
+        problem = stars_invoice_problem(
+            replace(START, stars=0),
+            title="Пакет",
+            description="описание",
+            payload="pkg:start:1",
+        )
+
+        assert problem is not None and "звёзд" in problem
+
+    def test_aiogram_wrapper_is_removed_from_the_reason(self) -> None:
+        """Владельцу нужна причина, а не название библиотеки."""
+        from invora.bot.handlers.tariff import telegram_reason
+
+        reason = telegram_reason(
+            RuntimeError("Telegram server says - Bad Request: payments are not enabled")
+        )
+
+        assert reason.startswith("Bad Request")
+
+    async def test_invoice_carries_one_price_and_the_chat(self, session, merchant) -> None:
+        """Для звёзд нужна РОВНО одна позиция: это требование Telegram."""
+        callback = FakeCallbackQuery(data="tariff:pay:stars:start", message=FakeMessage())
+
+        await handler.pay_stars(
+            callback, merchant, Settings(secret_key="", telegram_bot_token="123:abc")
+        )
+
+        call = callback.bot.invoice_calls[-1]
+        assert call["currency"] == "XTR"
+        assert len(call["prices"]) == 1
+        assert call["prices"][0].amount == START.stars
+        assert call["chat_id"] == callback.message.chat_id
+
+    async def test_telegram_refusal_is_explained_to_the_owner(
+        self, session, merchant
+    ) -> None:
+        """Отказ Telegram обязан называть причину, а не выглядеть сбоем.
+
+        Так было на живой оплате: «внутренняя ошибка» не говорила ничего,
+        и разбираться пришлось по коду и документации.
+        """
+        callback = FakeCallbackQuery(data="tariff:pay:stars:start", message=FakeMessage())
+        callback.bot.fail_invoice = (
+            "Telegram server says - Bad Request: payments are not enabled"
+        )
+
+        await handler.pay_stars(
+            callback, merchant, Settings(secret_key="", telegram_bot_token="123:abc")
+        )
+
+        alert, visible = callback.last_answer
+        assert visible is True
+        assert "payments are not enabled" in alert, alert
+        assert "BotFather" in callback.message.last_sent.text
+
+
 class TestStarsFlow:
     async def test_stars_invoice_names_the_buyer(self, session, merchant) -> None:
         callback = FakeCallbackQuery(data="tariff:pay:stars:start", message=FakeMessage())

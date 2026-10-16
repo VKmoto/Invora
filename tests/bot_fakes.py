@@ -33,6 +33,11 @@ class FakeBot:
     edited: list[tuple[int, int, str]] = field(default_factory=list)
     #: Выставленные счета Telegram: (chat_id, payload, currency, сумма).
     invoices: list[tuple[int, str, str, int]] = field(default_factory=list)
+    #: Полные вызовы выставления счёта: нужны там, где важны заголовок,
+    #: описание и состав цен, а не только сумма.
+    invoice_calls: list[dict[str, Any]] = field(default_factory=list)
+    #: Если задано — выставление счёта падает с этим текстом, как от Telegram.
+    fail_invoice: str | None = None
     fail_delete: bool = False
     fail_edit: bool = False
 
@@ -46,8 +51,22 @@ class FakeBot:
         prices: list,
         **kwargs: Any,
     ) -> None:
+        from aiogram.exceptions import TelegramBadRequest
+
+        if self.fail_invoice is not None:
+            raise TelegramBadRequest(method=None, message=self.fail_invoice)
         amount = prices[0].amount if prices else 0
         self.invoices.append((chat_id, payload, currency, amount))
+        self.invoice_calls.append(
+            {
+                "chat_id": chat_id,
+                "title": title,
+                "description": description,
+                "payload": payload,
+                "currency": currency,
+                "prices": prices,
+            }
+        )
 
     async def delete_message(self, chat_id: int, message_id: int, **kwargs: Any) -> None:
         if self.fail_delete:
