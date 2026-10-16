@@ -548,6 +548,18 @@ MESSAGES: dict[str, str] = {
     "alert.wallet_gone": "The wallet is no longer available — start again.",
     "alert.internal_error": "Internal error, please try again",
     "error.prefix": "⚠️ {message}",
+    # --- Сообщения воркеров мерчанту -----------------------------------
+    "notify.webhook_failed": (
+        "⚠️ <b>The payment notification was not delivered</b>\n\n"
+        "Event: <code>{event}</code>\n"
+        "URL: <code>{url}</code>\n"
+        "Attempts: {attempts}\n"
+        "Last error: {error}\n\n"
+        "Check that your webhook is reachable and answers 200. While delivery "
+        "is broken your bot will not learn about new payments — the statuses "
+        "are always available through the API."
+    ),
+    "notify.error_unknown": "unknown",
     "error.internal": (
         "⚠️ <b>Internal error</b>\n\n"
         "The action was not completed: the failure is on our side and it is "

@@ -97,6 +97,11 @@ class TestNotifyService:
         assert len(stored) == 2
 
     async def test_webhook_failed_message_explains_impact(self, session, merchant) -> None:
+        # Язык мерчанта известен — значит уведомление идёт по-русски. Без него
+        # (мерчант ещё не писал боту) берётся английский: показывать русский
+        # по догадке нельзя, см. `services.notifications`.
+        merchant.language = "ru"
+        await session.flush()
         delivery = WebhookDelivery(
             merchant_id=merchant.id,
             event_type="payment.confirmed",
@@ -117,6 +122,49 @@ class TestNotifyService:
         assert row.dedup_key == f"webhook_failed:{delivery.id}"
         assert "не доставлено" in row.text
         assert "получатель ответил 500" in row.text
+
+    async def test_english_merchant_gets_english(self, session, merchant) -> None:
+        """Уведомление воркера идёт на языке, который запомнил бот."""
+        merchant.language = "en"
+        await session.flush()
+        delivery = WebhookDelivery(
+            merchant_id=merchant.id,
+            event_type="payment.confirmed",
+            url=WEBHOOK_URL,
+            payload={},
+            status=DeliveryStatus.FAILED,
+            attempt=3,
+            next_attempt_at=utcnow(),
+            error="receiver answered 500",
+        )
+        session.add(delivery)
+        await session.flush()
+
+        row = await notify_webhook_failed(session, merchant=merchant, delivery=delivery)
+
+        assert row is not None
+        assert "not delivered" in row.text
+        assert "не доставлено" not in row.text
+
+    async def test_unknown_language_falls_back_to_english(self, session, merchant) -> None:
+        """Пустой язык — «неизвестен»: русский по догадке показывать нельзя."""
+        merchant.language = None
+        await session.flush()
+        delivery = WebhookDelivery(
+            merchant_id=merchant.id,
+            event_type="payment.confirmed",
+            url=WEBHOOK_URL,
+            payload={},
+            status=DeliveryStatus.FAILED,
+            attempt=1,
+            next_attempt_at=utcnow(),
+        )
+        session.add(delivery)
+        await session.flush()
+
+        row = await notify_webhook_failed(session, merchant=merchant, delivery=delivery)
+
+        assert row is not None and "not delivered" in row.text
 
     async def test_repeat_failure_does_not_spam(self, session, merchant) -> None:
         delivery = WebhookDelivery(

@@ -73,17 +73,24 @@ async def notify_webhook_failed(
     merchant: Merchant,
     delivery: WebhookDelivery,
 ) -> MerchantNotification | None:
-    """Сообщить, что уведомление о платеже не доставлено после всех попыток."""
-    text = (
-        "⚠️ <b>Уведомление о платеже не доставлено</b>\n\n"
-        f"Событие: <code>{esc(delivery.event_type)}</code>\n"
-        f"URL: <code>{esc(delivery.url)}</code>\n"
-        f"Попыток: {delivery.attempt}\n"
-        f"Последняя ошибка: {esc(delivery.error or 'неизвестна')}\n\n"
-        "Проверьте, что ваш вебхук доступен и отвечает 200. Пока доставка "
-        "не работает, ваш бот не узнает о новых платежах — статусы всегда "
-        "можно посмотреть через API."
-    )
+    """Сообщить, что уведомление о платеже не доставлено после всех попыток.
+
+    Текст берётся из каталога языка МЕРЧАНТА, а не из языка апдейта: это
+    сообщение отправляет воркер, у которого апдейта Telegram нет вовсе.
+    Язык запомнен в `merchants.language` при обращении к боту; пустое значение
+    означает «неизвестен», и тогда используется английский — показывать
+    русский по догадке нельзя.
+    """
+    from invora.bot.locales import language, t
+
+    with language(merchant.language or "en"):
+        text = t(
+            "notify.webhook_failed",
+            event=esc(delivery.event_type),
+            url=esc(delivery.url),
+            attempts=delivery.attempt,
+            error=esc(delivery.error or t("notify.error_unknown")),
+        )
     return await notify(
         session,
         merchant=merchant,
