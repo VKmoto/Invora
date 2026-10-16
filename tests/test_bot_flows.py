@@ -119,7 +119,7 @@ class TestWalletFlow:
         assert stored[0].address_norm == USDT_CONTRACT
         # Экран «пришлите адрес» убирается после успеха: иначе он висит рядом
         # с подтверждением и предлагает прислать уже принятый адрес.
-        assert (message.chat_id, screen_id) in message.bot.deleted
+        assert (message.chat.id, screen_id) in message.bot.deleted
 
     async def test_hex_address_is_normalized(self, session, merchant) -> None:
         from invora.chains.tron import b58check_decode
@@ -282,7 +282,7 @@ class TestWebhookFlow:
         assert "Секрет для проверки подписи" in sent
         # Экран «пришлите URL» после успеха убирается: он предлагал то,
         # что уже сделано.
-        assert (message.chat_id, prompt_id) in message.bot.deleted
+        assert (message.chat.id, prompt_id) in message.bot.deleted
 
     async def test_insecure_url_keeps_state(self, session, merchant, secret_box) -> None:
         state = FakeState()

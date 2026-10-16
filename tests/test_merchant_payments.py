@@ -323,7 +323,7 @@ class TestSearch:
         assert state.clear_calls == 1
         # Приглашение «пришлите номер» было экраном: оно обязано уйти,
         # иначе рядом с найденным счётом висит просьба его найти.
-        assert (message.chat_id, prompt_id) in message.bot.deleted
+        assert (message.chat.id, prompt_id) in message.bot.deleted
 
     async def test_unknown_number_keeps_search_open(self, session, merchant) -> None:
         """Опечатка не должна заставлять начинать поиск заново."""
@@ -562,7 +562,7 @@ class TestManualInvoice:
         assert "Счёт" in message.last_sent.text
         assert f"pay:cancel_ask:{invoice.id}" in callback_data_of(message.last_sent.markup)
         # Экран «пришлите сумму» убирается: он предлагал уже сделанное.
-        assert (message.chat_id, prompt_id) in message.bot.deleted
+        assert (message.chat.id, prompt_id) in message.bot.deleted
 
     async def test_bad_amount_keeps_the_dialog_open(self, session, merchant) -> None:
         """Опечатка в сумме не должна заставлять начинать заново."""

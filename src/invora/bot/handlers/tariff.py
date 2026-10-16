@@ -287,7 +287,12 @@ async def pay_stars(
         return
     try:
         await callback.bot.send_invoice(
-            chat_id=callback.message.chat_id,
+            # Адрес чата лежит в `message.chat.id`: у сообщения НЕТ поля
+            # `chat_id` — на этом падал именно этот обработчик. Ошибка жила
+            # с самого появления звёзд и нашлась только на живой оплате,
+            # потому что заглушка сообщения в тестах была добрее реального
+            # объекта и отдавала `chat_id`.
+            chat_id=callback.message.chat.id,
             title=title,
             description=description,
             payload=payload,

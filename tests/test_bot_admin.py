@@ -733,7 +733,7 @@ class TestVaultFlow:
         label_message = FakeMessage(text="Приём оплат", message_id=102)
         await admin.vault_receive_label(label_message, state, session, True)
 
-        assert (label_message.chat_id, prompt_id) in label_message.bot.deleted, (
+        assert (label_message.chat.id, prompt_id) in label_message.bot.deleted, (
             "экран с приглашением прислать адрес остался в переписке"
         )
         assert state.state is None

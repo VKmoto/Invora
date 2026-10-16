@@ -18,10 +18,47 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
 from invora.bot import ui
 from tests.bot_fakes import FakeMessage
+
+
+class TestFakeMatchesTelegram:
+    """Заглушка обязана быть НЕ ДОБРЕЕ настоящего объекта.
+
+    Добрая заглушка уже стоила живой аварии: у сообщения в тестах было поле
+    `chat_id`, а у настоящего `aiogram.types.Message` его нет — адрес чата
+    лежит в `chat.id`. Обработчик оплаты звёздами читал `message.chat_id`,
+    тесты проходили, а на сервере падало с AttributeError.
+    """
+
+    def test_real_message_has_no_chat_id(self) -> None:
+        """Поля считаются по ОБЪЯВЛЕННЫМ у модели: у pydantic-моделей
+        `hasattr` на классе обманывает (объявленные поля из класса убраны),
+        поэтому спрашиваем `model_fields`.
+        """
+        from aiogram.types import Message
+
+        assert "chat_id" not in Message.model_fields, (
+            "у сообщения появилось поле chat_id — проверьте заглушку и код"
+        )
+        assert "chat" in Message.model_fields
+
+    def test_fake_message_has_no_chat_id(self) -> None:
+        assert not hasattr(FakeMessage(), "chat_id"), (
+            "заглушка снова добрее настоящего объекта"
+        )
+        assert FakeMessage().chat.id == 1
+
+    def test_two_chats_are_distinguishable(self) -> None:
+        """Разные чаты задаются через `chat`: другого способа быть не должно."""
+        second = FakeMessage()
+        second.chat = SimpleNamespace(id=2)
+
+        assert second.chat.id == 2
 
 
 class TestFinishScenario:
@@ -36,12 +73,12 @@ class TestFinishScenario:
         """
         screen = FakeMessage()
         await ui.safe_edit(screen, "Пришлите адрес")
-        assert ui.known_screen(screen.chat_id) == screen.message_id
+        assert ui.known_screen(screen.chat.id) == screen.message_id
 
         answer = FakeMessage(message_id=200)
         await ui.finish_scenario(answer, "Готово")
 
-        assert (answer.chat_id, screen.message_id) in answer.bot.deleted
+        assert (answer.chat.id, screen.message_id) in answer.bot.deleted
         assert answer.last_sent.text == "Готово"
 
     async def test_finishing_without_a_screen_is_not_an_error(self) -> None:
@@ -59,19 +96,19 @@ class TestFinishScenario:
         sent = await ui.finish_scenario(answer, "Готово")
 
         assert sent is not None
-        assert ui.known_transient(answer.chat_id) == sent.message_id
+        assert ui.known_transient(answer.chat.id) == sent.message_id
 
 
 class TestTransientNotices:
     async def test_new_notice_removes_the_previous_one(self) -> None:
         message = FakeMessage()
         await ui.say(message, "первое")
-        first_id = ui.known_transient(message.chat_id)
+        first_id = ui.known_transient(message.chat.id)
         assert first_id is not None
 
         await ui.say(message, "второе")
 
-        assert message.bot.deleted == [(message.chat_id, first_id)], (
+        assert message.bot.deleted == [(message.chat.id, first_id)], (
             "прошняя реплика осталась в переписке"
         )
 
@@ -87,17 +124,17 @@ class TestTransientNotices:
         """Переход по кнопке означает: прошлый результат больше не нужен."""
         message = FakeMessage()
         await ui.say(message, "готово")
-        notice_id = ui.known_transient(message.chat_id)
+        notice_id = ui.known_transient(message.chat.id)
 
         await ui.safe_edit(message, "экран")
 
-        assert (message.chat_id, notice_id) in message.bot.deleted
+        assert (message.chat.id, notice_id) in message.bot.deleted
 
     async def test_error_message_is_a_notice_not_a_screen(self) -> None:
         message = FakeMessage()
         await ui.report_error(message, ValueError("что-то пошло не так"))
 
-        assert ui.known_transient(message.chat_id) is not None, (
+        assert ui.known_transient(message.chat.id) is not None, (
             "ошибка осталась в переписке навсегда"
         )
 
@@ -127,8 +164,9 @@ class TestScreen:
         assert message.bot.edited[-1][2] == "меню 2"
 
     async def test_screen_is_remembered_per_chat(self) -> None:
-        first = FakeMessage(chat_id=1)
-        second = FakeMessage(chat_id=2)
+        first = FakeMessage()
+        second = FakeMessage()
+        second.chat = SimpleNamespace(id=2)
 
         await ui.show_screen(first, "меню 1")
         await ui.show_screen(second, "меню 2")
@@ -149,7 +187,7 @@ class TestScreen:
     async def test_navigation_registers_the_screen(self) -> None:
         message = FakeMessage()
         await ui.safe_edit(message, "экран")
-        assert ui.known_screen(message.chat_id) == message.message_id
+        assert ui.known_screen(message.chat.id) == message.message_id
 
 
 class TestIncomingMessages:

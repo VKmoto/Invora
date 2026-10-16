@@ -843,7 +843,7 @@ class TestStarsInvoiceParameters:
         assert call["currency"] == "XTR"
         assert len(call["prices"]) == 1
         assert call["prices"][0].amount == START.stars
-        assert call["chat_id"] == callback.message.chat_id
+        assert call["chat_id"] == callback.message.chat.id
 
     async def test_telegram_refusal_is_explained_to_the_owner(
         self, session, merchant

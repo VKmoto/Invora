@@ -96,7 +96,6 @@ class FakeMessage:
     user_id: int = 1
     full_name: str = "Тестовый владелец"
     message_id: int = 100
-    chat_id: int = 1
     sent: list[SentMessage] = field(default_factory=list)
     edits: list[SentMessage] = field(default_factory=list)
     deleted: int = 0
@@ -105,7 +104,12 @@ class FakeMessage:
         from types import SimpleNamespace
 
         self.from_user = SimpleNamespace(id=self.user_id, full_name=self.full_name)
-        self.chat = SimpleNamespace(id=self.chat_id)
+        # Адрес чата — ТОЛЬКО через `chat.id`, как у настоящего сообщения
+        # aiogram. Поля `chat_id` здесь нет намеренно: заглушка, которая его
+        # отдавала, скрыла живую ошибку — обработчик оплаты звёздами читал
+        # `message.chat_id`, тесты этого не видели, а на сервере падало
+        # с `AttributeError: 'Message' object has no attribute 'chat_id'`.
+        self.chat = SimpleNamespace(id=1)
         self.bot = FakeBot()
         self._next_id = self.message_id
 
@@ -120,7 +124,6 @@ class FakeMessage:
             user_id=self.user_id,
             full_name=self.full_name,
             message_id=self._next_id,
-            chat_id=self.chat_id,
         )
         child.bot = self.bot
         return child
