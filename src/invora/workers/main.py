@@ -164,6 +164,35 @@ def build_adapters(settings: Settings) -> list[ChainAdapter]:
     return adapters
 
 
+#: Длительность блока (слота) в секундах: по ней порог отставания переводится
+#: из «блоков» в одно и то же ВРЕМЯ для всех сетей. Solana меряется слотами
+#: и растёт в 7.5 раза быстрее блока BSC, поэтому её порог в единицах сети
+#: должен быть во столько же раз больше.
+CHAIN_BLOCK_SECONDS = {"tron": 3.0, "bsc": 3.0, "ton": 5.0, "solana": 0.4}
+
+#: Длительность блока, к которой привязано число в настройке.
+REFERENCE_BLOCK_SECONDS = 3.0
+
+
+def lag_warn_blocks_for(settings: Settings, network: str) -> int:
+    """Порог отставания для сети — в ЕЁ единицах измерения.
+
+    ЗАЧЕМ ПЕРЕСЧЁТ. Порог задан одним числом (`INVORA_MATCHER_LAG_WARN_BLOCKS`),
+    а блоки у сетей разной длительности. Одно и то же «200» означало разное
+    время: у BSC это 10 минут, у Solana — 80 СЕКУНД. Solana из-за этого
+    предупреждала почти каждый проход, а тревога владельцу приходила на
+    отставании в 13 минут против 100 минут у BSC — то есть сигнал был
+    несопоставим между сетями, и это увидел владелец в логах Amvera.
+
+    Число в настройке означает «блоков сети с блоками по 3 секунды» (BSC, Tron),
+    а для остальных пересчитывается по длительности их блока (слота). Так один
+    и тот же порог означает одно и то же ВРЕМЯ отставания во всех сетях.
+    """
+    block_seconds = CHAIN_BLOCK_SECONDS.get(network, REFERENCE_BLOCK_SECONDS)
+    factor = REFERENCE_BLOCK_SECONDS / block_seconds
+    return max(1, round(settings.matcher_lag_warn_blocks * factor))
+
+
 def _scan_params(settings: Settings, network: str) -> tuple[int, int]:
     """(безопасный отступ от вершины, потолок за проход).
 
@@ -196,7 +225,7 @@ def build_plan(settings: Settings, session_factory) -> list[tuple[str, float, Ac
             safe_lag=safe_lag,
             start_lag=safe_lag,
             max_blocks_per_pass=max_blocks,
-            lag_warn_blocks=settings.matcher_lag_warn_blocks,
+            lag_warn_blocks=lag_warn_blocks_for(settings, network),
             catch_up_blocks=settings.matcher_catch_up_blocks,
             max_lookback_blocks=settings.matcher_max_lookback_blocks,
         )

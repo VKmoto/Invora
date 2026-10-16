@@ -10,7 +10,52 @@ import asyncio
 
 from invora.core.config import Settings
 from invora.core.security import SecretBox
-from invora.workers.main import _install_signal_handlers, build_plan, run_loop
+from invora.workers.main import (
+    _install_signal_handlers,
+    build_plan,
+    lag_warn_blocks_for,
+    run_loop,
+)
+
+
+class TestLagThreshold:
+    """Порог отставания означает одно и то же ВРЕМЯ во всех сетях.
+
+    Проверка появилась после живых логов: одно число «200» означало у BSC
+    10 минут, а у Solana — 80 секунд, поэтому Solana предупреждала почти
+    каждый проход, а тревога владельцу приходила на 13 минутах отставания
+    вместо 100. Сигнал был несопоставим между сетями.
+    """
+
+    def test_reference_networks_keep_the_number(self) -> None:
+        settings = Settings(secret_key="")
+        assert lag_warn_blocks_for(settings, "bsc") == 200
+        assert lag_warn_blocks_for(settings, "tron") == 200
+
+    def test_fast_chain_gets_a_bigger_threshold(self) -> None:
+        """Слот Solana короче блока BSC в 7.5 раза — порог во столько же больше."""
+        settings = Settings(secret_key="")
+        assert lag_warn_blocks_for(settings, "solana") == 1500
+        assert lag_warn_blocks_for(settings, "ton") == 120
+
+    def test_threshold_means_the_same_time(self) -> None:
+        """Главное свойство: порог — это одно и то же время отставания."""
+        settings = Settings(secret_key="")
+        seconds = {
+            "bsc": 3.0,
+            "tron": 3.0,
+            "ton": 5.0,
+            "solana": 0.4,
+        }
+        minutes = {
+            network: lag_warn_blocks_for(settings, network) * block / 60
+            for network, block in seconds.items()
+        }
+        assert max(minutes.values()) - min(minutes.values()) < 1.5, minutes
+
+    def test_unknown_network_falls_back_to_the_reference(self) -> None:
+        settings = Settings(secret_key="")
+        assert lag_warn_blocks_for(settings, "что-то-новое") == 200
 
 
 class TestBuildPlan:

@@ -56,6 +56,7 @@ from invora.db.models import (  # noqa: E402
 )
 from invora.db.session import build_engine  # noqa: E402
 from invora.services.invoices import create_invoice  # noqa: E402
+from invora.workers.main import lag_warn_blocks_for  # noqa: E402
 from invora.workers.matcher import ChainMatcher  # noqa: E402
 from scripts.smoke_test import cleanup  # noqa: E402
 
@@ -201,7 +202,7 @@ async def main() -> int:
             start_lag=settings.ton_safe_lag,
             # Окно за проход — две секунды: проверяем ровно один платёж.
             max_blocks_per_pass=2,
-            lag_warn_blocks=settings.matcher_lag_warn_blocks,
+            lag_warn_blocks=lag_warn_blocks_for(settings, "ton"),
         )
         started = time.perf_counter()
         result = await matcher.scan_once()
