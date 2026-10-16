@@ -29,6 +29,7 @@ from invora.core.tariffs import (
     PACKAGE_SPECS,
     find_package,
     format_amount,
+    format_price,
     packages,
     price_per_invoice_minor,
     to_minor,
@@ -284,11 +285,27 @@ class TestPriceIsComputedFromOneNumber:
             15_000_000,
             50_000_000,
         ]
-        assert [format_amount(item.per_invoice_minor) for item in catalog] == [
-            "0.010000",
-            "0.007500",
-            "0.005000",
+        assert [format_price(item.per_invoice_minor) for item in catalog] == [
+            "0.01",
+            "0.0075",
+            "0.005",
         ]
+
+    def test_price_is_trimmed_but_the_invoice_amount_is_not(self) -> None:
+        """Цену объявляют, сумму счёта переводят — правила показа разные.
+
+        Если обрезать нули у суммы счёта, плательщик увидит «10.004271»
+        и без хвоста не найдётся; если не обрезать у цены, витрина говорит
+        «5.000000 USDT» там, где речь о ровно пяти. Здесь закреплены оба
+        правила и то, что они не перепутаны.
+        """
+        assert format_price(5_000_000) == "5"
+        assert format_price(7_500) == "0.0075"
+        assert format_price(20_000) == "0.02"
+        assert format_amount(5_000_000) == "5.000000"
+        # Хвост у суммы — значащие цифры, и они остаются в обоих видах.
+        assert format_price(10_004_271) == "10.004271"
+        assert format_amount(10_004_271) == "10.004271"
 
     def test_another_price_moves_every_package(self) -> None:
         """Цена задаётся настройкой — пакеты обязаны ехать вместе с ней."""
@@ -553,7 +570,7 @@ class TestTariffScreen:
         text = texts.tariff_text(state, movements, packages=packages())
 
         assert f"из {FREE_INVOICES_PER_MONTH}" in text
-        assert format_amount(packages()[0].price_minor) in text
+        assert format_price(packages()[0].price_minor) in text
         assert "за инвойс" in text
 
     async def test_blocked_reason_is_shown(self, session, merchant) -> None:

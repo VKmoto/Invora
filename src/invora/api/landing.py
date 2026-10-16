@@ -59,7 +59,7 @@ def render_packages(price: Decimal | None = None) -> str:
     числа на витрине расходятся с реальностью молча — и человек узнаёт
     о расхождении уже при оплате.
     """
-    from invora.core.tariffs import format_amount, packages
+    from invora.core.tariffs import format_price, packages
 
     cards = []
     for package in packages(price):
@@ -72,10 +72,10 @@ def render_packages(price: Decimal | None = None) -> str:
             '<li class="package">'
             f'<p class="package-name">{escape(package.title)}</p>'
             f'<p class="package-size">{package.invoices} счетов</p>'
-            f'<p class="package-price">{escape(format_amount(package.price_minor))} '
+            f'<p class="package-price">{escape(format_price(package.price_minor))} '
             f"USDT {stars}</p>"
             f'<p class="package-note">'
-            f"{escape(format_amount(package.per_invoice_minor))} USDT за счёт</p>"
+            f"{escape(format_price(package.per_invoice_minor))} USDT за счёт</p>"
             "</li>"
         )
     return "\n".join(cards)
@@ -89,7 +89,7 @@ def render_package_rows(price: Decimal | None = None) -> str:
     же каталога, что показывает бот, а не переписываются руками: скидки в нём
     считаются от цены за счёт, и любая правка цены обязана дойти сюда сама.
     """
-    from invora.core.tariffs import format_amount, packages
+    from invora.core.tariffs import format_price, packages
 
     rows = []
     for package in packages(price):
@@ -98,9 +98,9 @@ def render_package_rows(price: Decimal | None = None) -> str:
         rows.append(
             f"<tr><th>{escape(package.title)}</th>"
             f"<td>{invoices}</td>"
-            f"<td>{escape(format_amount(package.price_minor))} USDT</td>"
+            f"<td>{escape(format_price(package.price_minor))} USDT</td>"
             f"<td>{stars}</td>"
-            f"<td>{escape(format_amount(package.per_invoice_minor))} USDT</td></tr>"
+            f"<td>{escape(format_price(package.per_invoice_minor))} USDT</td></tr>"
         )
     return "\n      ".join(rows)
 
@@ -179,7 +179,7 @@ def render_page(
     """Подставить значения в страницу: лендинг или документацию API."""
     from invora.core.tariffs import (
         FREE_INVOICES_PER_MONTH,
-        format_amount,
+        format_price,
         price_per_invoice_minor,
     )
 
@@ -201,7 +201,7 @@ def render_page(
         ("{{ beta_note }}", html.escape(note, quote=False)),
         ("{{ free_invoices }}", str(FREE_INVOICES_PER_MONTH)),
         ("{{ price_per_invoice }}", html.escape(
-            format_amount(price_per_invoice_minor(settings.price_per_invoice))
+            format_price(price_per_invoice_minor(settings.price_per_invoice))
         )),
         ("{{ packages }}", render_packages(settings.price_per_invoice)),
         ("{{ package_rows }}", render_package_rows(settings.price_per_invoice)),

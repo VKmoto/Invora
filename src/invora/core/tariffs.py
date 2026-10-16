@@ -190,3 +190,19 @@ def format_amount(amount_minor: int) -> str:
     from invora.core.money import format_raw
 
     return format_raw(int(amount_minor), DECIMALS)
+
+
+def format_price(amount_minor: int) -> str:
+    """Цена в человеческом виде: 5_000_000 → «5», 7_500 → «0.0075».
+
+    ОТДЕЛЬНО ОТ `format_amount`, и вот почему. У этих чисел разные читатели.
+    Сумму счёта плательщик обязан увидеть ровно такой, какой её надо перевести,
+    вместе с хвостом: «10.004271» — и ни цифрой меньше, поэтому там точность
+    фиксированная. Цена — это объявление, а не платёж: «5.000000 USDT» в витрине
+    и в боте читается как небрежность, хотя означает ровно пять. Хвостов
+    у цены не бывает, поэтому лишние нули здесь можно убрать без риска.
+    """
+    text = format_amount(amount_minor)
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return text or "0"

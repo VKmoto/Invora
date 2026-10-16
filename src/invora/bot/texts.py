@@ -16,7 +16,7 @@ from html import escape
 from invora.chains.base import NATIVE_CONTRACT
 from invora.core.assets import NATIVE_DECIMALS, NATIVE_SYMBOLS
 from invora.core.money import format_raw
-from invora.core.tariffs import CURRENCY, format_amount
+from invora.core.tariffs import CURRENCY, format_amount, format_price
 from invora.db.models import ApiKey, Invoice, Merchant, UnmatchedTransfer, Wallet
 from invora.db.models import utcnow
 from invora.services.merchants import MerchantStats
@@ -478,7 +478,7 @@ def tariff_text(state, movements: list, *, packages) -> str:  # noqa: ANN001
     if state.free_left == 0:
         lines.append(
             f"Дальше каждый счёт стоит "
-            f"<b>{format_amount(state.price_per_invoice_minor)} "
+            f"<b>{format_price(state.price_per_invoice_minor)} "
             f"{esc(CURRENCY)}</b>"
         )
     lines += [
@@ -516,11 +516,11 @@ def tariff_text(state, movements: list, *, packages) -> str:  # noqa: ANN001
 
     lines += ["", "<b>Пакеты инвойсов</b>"]
     for package in packages:
-        per = format_amount(package.per_invoice_minor)
+        per = format_price(package.per_invoice_minor)
         stars = f", {package.stars} ⭐" if package.stars else ""
         lines.append(
             f"· <b>{esc(package.title)}</b> — {package.invoices} инвойсов за "
-            f"<b>{format_amount(package.price_minor)} {esc(CURRENCY)}</b>{stars}\n"
+            f"<b>{format_price(package.price_minor)} {esc(CURRENCY)}</b>{stars}\n"
             f"   это {per} {esc(CURRENCY)} за инвойс"
         )
     lines += ["", "<i>Купленный пакет начисляется на баланс сразу после оплаты.</i>"]
@@ -543,7 +543,7 @@ def topup_invoice_text(invoice, package, *, network: str) -> str:  # noqa: ANN00
         "Отправьте <b>ровно эту сумму</b> — по «хвосту» платёж находит ваш счёт. "
         "Если округлить, деньги придут, но зачислятся вручную.\n\n"
         f"<i>Пакет: {package.invoices} инвойсов за "
-        f"{format_amount(package.price_minor)} {esc(CURRENCY)}.</i>"
+        f"{format_price(package.price_minor)} {esc(CURRENCY)}.</i>"
     )
 
 

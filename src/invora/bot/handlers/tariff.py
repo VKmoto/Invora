@@ -26,7 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from invora.bot import keyboards, texts, ui
 from invora.core.config import Settings
-from invora.core.tariffs import CURRENCY, find_package, format_amount, packages
+from invora.core.tariffs import CURRENCY, find_package, format_price, packages
 from invora.db.models import Merchant
 from invora.services import billing
 from invora.services.billing import BillingError
@@ -162,7 +162,7 @@ async def pay_stars(
         title=f"Пакет «{package.title}»",
         description=(
             f"{package.invoices} инвойсов Invora за "
-            f"{format_amount(package.price_minor)} {CURRENCY}"
+            f"{format_price(package.price_minor)} {CURRENCY}"
         ),
         payload=f"pkg:{package.id}:{merchant.id}",
         currency="XTR",

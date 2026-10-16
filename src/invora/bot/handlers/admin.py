@@ -860,7 +860,7 @@ async def credit_package(
         await callback.answer("Недоступно", show_alert=True)
         return
 
-    from invora.core.tariffs import find_package, format_amount
+    from invora.core.tariffs import find_package, format_price
 
     parts = callback.data.split(":")
     merchant_id = _id_of(parts[2]) if len(parts) > 2 else 0
@@ -896,7 +896,7 @@ async def credit_package(
     await ui.safe_edit(
         callback.message,
         f"✅ Начислено: <b>{texts.esc(package.title)}</b> — "
-        f"{format_amount(package.price_minor)} USDT\n"
+        f"{format_price(package.price_minor)} USDT\n"
         f"Мерчант: <b>{texts.esc(merchant.title)}</b>",
         # Возврат — в карточку мерчанта, а не «куда-нибудь»: начисление может
         # понадобиться повторить другим пакетом, и это ровно тот экран, с

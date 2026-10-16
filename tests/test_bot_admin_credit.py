@@ -15,7 +15,7 @@ from __future__ import annotations
 from sqlalchemy import select
 
 from invora.bot.handlers import admin
-from invora.core.tariffs import format_amount, packages
+from invora.core.tariffs import format_price, packages
 from invora.db.models import (
     AuditLog,
     LedgerEntry,
@@ -58,7 +58,7 @@ class TestCreditPackage:
         buttons = str(callback.message.edits[-1].markup)
         for package in packages():
             assert package.title in buttons, f"пакет {package.title} не предложен"
-            assert format_amount(package.price_minor) in buttons, (
+            assert format_price(package.price_minor) in buttons, (
                 f"у пакета {package.title} не показана цена"
             )
         assert await ledger(session) == [], "начислено до выбора пакета"

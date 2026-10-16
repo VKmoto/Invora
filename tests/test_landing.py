@@ -101,13 +101,13 @@ class TestContentComesFromCode:
         rendered = render_landing("{{ packages }}", Settings())
 
         assert "Проверка" in rendered
-        assert "1.234000 USDT" in rendered
+        assert "1.234 USDT" in rendered
         assert "7 счетов" in rendered
 
     def test_free_quota_and_price_come_from_config(self) -> None:
         from decimal import Decimal
 
-        from invora.core.tariffs import FREE_INVOICES_PER_MONTH, format_amount
+        from invora.core.tariffs import FREE_INVOICES_PER_MONTH, format_price
         from invora.core.tariffs import price_per_invoice_minor
 
         rendered = render_landing(
@@ -117,7 +117,7 @@ class TestContentComesFromCode:
 
         assert rendered == (
             f"{FREE_INVOICES_PER_MONTH}|"
-            f"{format_amount(price_per_invoice_minor(Decimal('0.02')))}"
+            f"{format_price(price_per_invoice_minor(Decimal('0.02')))}"
         )
 
     def test_configured_price_reaches_the_page_and_the_packages(self) -> None:
@@ -133,9 +133,9 @@ class TestContentComesFromCode:
 
         page = render_landing("{{ price_per_invoice }}|{{ packages }}", settings)
 
-        assert "0.030000" in page
-        assert "7.500000 USDT" in page, "пакеты не поехали за ценой"
-        assert "0.015000 USDT" in page
+        assert "0.03" in page
+        assert "7.5 USDT" in page, "пакеты не поехали за ценой"
+        assert "0.015 USDT" in page
 
     def test_manual_package_table_comes_from_the_catalog(self) -> None:
         """Таблица пакетов в учебнике не должна быть переписана руками."""
@@ -145,9 +145,9 @@ class TestContentComesFromCode:
 
         rows = render_package_rows(Decimal("0.02"))
 
-        assert "5.000000 USDT" in rows
+        assert "5 USDT" in rows
         assert "250 ⭐" in rows
-        assert "0.007500 USDT" in rows
+        assert "0.0075 USDT" in rows
 
     def test_network_state_reflects_settings(self) -> None:
         off = render_landing("{{ networks }}", Settings(bsc_rpc_urls=[]))
