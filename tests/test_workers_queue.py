@@ -46,10 +46,15 @@ def resolver_returning(*addresses: str):
 
 
 async def seed_merchant(
-    factory, secret_box, *, webhook: bool = True, secret: str | None = None
+    factory,
+    secret_box,
+    *,
+    webhook: bool = True,
+    secret: str | None = None,
+    language: str | None = None,
 ) -> int:
     async with factory() as session:
-        merchant = Merchant(telegram_id=910_001, title="Бот")
+        merchant = Merchant(telegram_id=910_001, title="Бот", language=language)
         if webhook:
             merchant.webhook_url = WEBHOOK_URL
             if secret_box is not None:
@@ -264,6 +269,33 @@ class TestDeliveryWorker:
             delivery = await session.get(WebhookDelivery, delivery_id)
             assert delivery.status is DeliveryStatus.FAILED
             assert "400" in (delivery.error or "")
+
+    async def test_error_is_stored_in_the_merchant_language(
+        self, session_factory, secret_box
+    ) -> None:
+        """Текст ошибки доставки сохраняется на языке МЕРЧАНТА.
+
+        Ошибка не отправляется сразу: она записывается в доставку и потом
+        показывается — в пульте и в уведомлении мерчанту. Запиши мы её
+        на языке запуска процесса, англоязычный мерчант читал бы русский
+        текст, и исправить это было бы уже нельзя: строка сохранена.
+        """
+        await seed_merchant(session_factory, secret_box, language="en")
+        await make_invoice(session_factory)
+        await queue_event(session_factory)
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(400, text="bad signature")
+
+        await make_worker(session_factory, secret_box, handler).run_once()
+
+        async with session_factory() as session:
+            delivery = (
+                await session.execute(select(WebhookDelivery))
+            ).scalars().one()
+            error = delivery.error or ""
+            assert "the receiver answered 400" in error
+            assert "получатель" not in error, "запись осталась русской"
 
     async def test_retry_carries_the_same_delivery_key(
         self, session_factory, secret_box

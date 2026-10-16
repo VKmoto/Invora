@@ -608,6 +608,32 @@ MESSAGES: dict[str, str] = {
         "credited, the payment needs a review"
     ),
     "err.billing.already_granted": "the package for this payment is already credited",
+    # --- Записи, которые сохраняются и показываются потом ------------------
+    "billing.reason.suspended": "the account is suspended",
+    "billing.reason.free_used": "the free invoices are used up",
+    "billing.reason.balance_expired": (
+        "the balance is used up and the top-up period has ended"
+    ),
+    "ledger.charge": "invoice {invoice}",
+    "ledger.package": "“{title}” package ({invoices} invoices): {note}",
+    "ledger.stars": "{reference} “{title}” package",
+    "ledger.topup": "payment for invoice {invoice}",
+    "ledger.transfer": "{network}: transfer {reference}",
+    "adm.audit.was": "was: {status}",
+    "adm.audit.credited": "credited {amount}, {note}",
+    "adm.audit.bound": "to invoice {invoice} ({kind})",
+    "adm.audit.requeued": "{event} for merchant {merchant}",
+    "adm.vault.adapters_failed": "the networks could not be built: {reason}",
+    # --- Ошибки доставки вебхука ------------------------------------------
+    "hook.error.url": "the URL was rejected: {reason}",
+    "hook.error.rejected": "the receiver answered {status}, no retry is needed",
+    "hook.error.status": "the receiver answered {status}",
+    "hook.error.network": "network error: {kind}: {reason}",
+    "hook.error.attempts": "the delivery attempts are exhausted",
+    "hook.error.merchant_missing": "merchant not found",
+    "hook.error.no_url": "the merchant has no webhook_url set",
+    "hook.error.no_secret": "the merchant has no webhook secret",
+    "hook.error.secret": "the secret was not decrypted: {reason}",
     "err.delivery.not_found": "delivery not found",
     "err.delivery.not_failed": (
         "only a failed delivery can be retried, the current status is {status}"

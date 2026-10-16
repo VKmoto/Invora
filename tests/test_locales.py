@@ -406,6 +406,85 @@ def test_checker_allows_operator_diagnostics() -> None:
         path.unlink()
 
 
+#: Поля записей, которые ПОКАЗЫВАЮТСЯ человеку позже: описание движения
+#: в учёте, ошибка доставки, подробности в журнале пульта, причина отказа.
+STORED_FIELDS = ("description", "error", "details")
+
+#: Модули, где такие записи создаются для показа. Список явный, и вот почему:
+#: причина события инвойса (`InvoiceEvent.reason` в `matching.py`, `invoices.py`,
+#: `confirmer.py`, `reaper.py`) не читается НИ ОДНИМ экраном — проверено
+#: поиском по коду. Это след в базе, как строка журнала, и он по-русски
+#: осознанно; переводить его значило бы переводить логи.
+STORED_TEXT_MODULES = (
+    "services/billing.py",
+    "services/vault.py",
+    "services/admin.py",
+    "webhooks/dispatcher.py",
+    "workers/delivery.py",
+)
+
+
+def russian_stored_texts(path: pathlib.Path) -> list[str]:
+    """Русский текст, который сохраняется в запись и потом показывается."""
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    problems: list[str] = []
+    for node in ast.walk(tree):
+        targets: list[tuple[int, ast.AST]] = []
+        if isinstance(node, ast.Call):
+            targets = [
+                (node.lineno, keyword.value)
+                for keyword in node.keywords
+                if keyword.arg in STORED_FIELDS
+            ]
+        elif isinstance(node, ast.Assign):
+            targets = [
+                (node.lineno, node.value)
+                for target in node.targets
+                if (getattr(target, "attr", None) or getattr(target, "id", None))
+                in STORED_FIELDS
+            ]
+        for lineno, value in targets:
+            text = "".join(
+                part.value
+                for part in ast.walk(value)
+                if isinstance(part, ast.Constant) and isinstance(part.value, str)
+            )
+            if CYRILLIC.search(text):
+                problems.append(f"{path.name}:{lineno}")
+    return problems
+
+
+def test_records_shown_later_are_in_the_catalog() -> None:
+    """Запись, которую покажут позже, обязана быть в каталоге.
+
+    ЗАЧЕМ ОТДЕЛЬНАЯ ПРОВЕРКА. Такие тексты не отправляются в чат сразу,
+    поэтому проверка интерфейса их не видит: строка ложится в базу и
+    показывается потом — в учёте, в очереди доставки, в журнале пульта.
+    И перевести её потом НЕЛЬЗЯ, текст уже сохранён: либо он записан
+    на языке мерчанта сразу, либо останется русским навсегда.
+    """
+    problems = [
+        item
+        for name in STORED_TEXT_MODULES
+        for item in russian_stored_texts(SRC_ROOT / name)
+    ]
+
+    assert problems == [], (
+        "русский текст сохраняется в запись, которую покажут позже: "
+        + ", ".join(problems)
+    )
+
+
+def test_stored_checker_catches_a_russian_record() -> None:
+    source = 'entry = LedgerEntry(description="счёт 123")\n'
+    path = SRC_ROOT / "services" / "проверка.py"
+    path.write_text(source, encoding="utf-8")
+    try:
+        assert russian_stored_texts(path), "русская запись не найдена"
+    finally:
+        path.unlink()
+
+
 def keys_used_in_code() -> set[str]:
     """Ключи, которые код спрашивает у каталога, — по литералам в вызове `t`.
 

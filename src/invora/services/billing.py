@@ -26,7 +26,6 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from invora.i18n import t
 from invora.core.assets import get_asset
 from invora.core.tariffs import (
     CURRENCY,
@@ -37,6 +36,7 @@ from invora.core.tariffs import (
     find_package,
     price_per_invoice_minor,
 )
+from invora.i18n import language, package_title, recipient, t
 from invora.db.models import (
     Invoice,
     InvoiceStatus,
@@ -219,7 +219,11 @@ async def quota_state(
     # от того, есть ли на балансе деньги. Проверка после расчёта квоты
     # пропустила бы приостановленного мерчанта с положительным балансом.
     if merchant.status is not MerchantStatus.ACTIVE:
-        return replace(state, blocked=True, reason="аккаунт приостановлен")
+        return replace(
+            state,
+            blocked=True,
+            reason=_stored("billing.reason.suspended", merchant),
+        )
 
     # Пока бесплатные не кончились, баланс не важен: блокировать нечего.
     if used < FREE_INVOICES_PER_MONTH:
@@ -233,7 +237,9 @@ async def quota_state(
         # не было вовсе. Грейс здесь нечего отсчитывать — он для тех,
         # кто платил и исчерпал.
         return replace(
-            state, blocked=True, reason="бесплатные инвойсы исчерпаны"
+            state,
+            blocked=True,
+            reason=_stored("billing.reason.free_used", merchant),
         )
 
     if last_at.tzinfo is None:
@@ -241,7 +247,9 @@ async def quota_state(
     until = last_at + timedelta(days=GRACE_DAYS)
     if current >= until:
         return replace(
-            state, blocked=True, reason="баланс исчерпан, срок пополнения вышел"
+            state,
+            blocked=True,
+            reason=_stored("billing.reason.balance_expired", merchant),
         )
     return replace(state, grace_until=until)
 
@@ -290,7 +298,7 @@ async def charge_for_invoice(
         # как пять миллионов, а не как 5 USDT.
         decimals=DECIMALS,
         ref_invoice_id=invoice.id,
-        description=f"счёт {invoice.public_id}",
+        description=_stored("ledger.charge", merchant, invoice=invoice.public_id),
     )
     session.add(entry)
     await session.flush()
@@ -323,7 +331,13 @@ async def grant_package(
         decimals=DECIMALS,
         ref_invoice_id=ref_invoice_id,
         external_ref=external_ref,
-        description=f"пакет «{package.title}» ({package.invoices} инвойсов): {description}",
+        description=_stored(
+            "ledger.package",
+            merchant,
+            title=package_title(package.id, package.title),
+            invoices=package.invoices,
+            note=description,
+        ),
     )
     session.add(entry)
     await session.flush()
@@ -385,7 +399,12 @@ async def grant_by_stars(
                 session,
                 merchant,
                 package,
-                description=f"{reference} пакет «{package.title}»",
+                description=_stored(
+                    "ledger.stars",
+                    merchant,
+                    reference=reference,
+                    title=package_title(package.id, package.title),
+                ),
                 external_ref=reference,
             )
     except IntegrityError as exc:
@@ -689,7 +708,9 @@ async def grant_paid_topups(
                 session,
                 buyer,
                 package,
-                description=f"оплата по счёту {invoice.public_id}",
+                description=_stored(
+                    "ledger.topup", buyer, invoice=invoice.public_id
+                ),
                 ref_invoice_id=invoice.id,
             )
         )
@@ -752,9 +773,22 @@ async def confirm_topup(
         session,
         merchant,
         package,
-        description=f"оплата по счёту {invoice.public_id}",
+        description=_stored("ledger.topup", merchant, invoice=invoice.public_id),
         ref_invoice_id=invoice.id,
     )
+
+
+def _stored(key: str, merchant: Merchant, **values: object) -> str:
+    """Текст, который ложится в базу и показывается потом.
+
+    Язык берётся у мерчанта, а если у него ещё ничего не запомнено — язык
+    того, кто действует сейчас (в апдейте это язык клиента). Иначе запись,
+    сделанная воркером, осталась бы на языке запуска процесса и показалась
+    мерчанту не на его языке — а исправить это потом нельзя, текст уже
+    сохранён.
+    """
+    with language(recipient(merchant.language)):
+        return t(key, **values)
 
 
 def _asset_of_invoice(invoice: Invoice):  # noqa: ANN202 — Asset из core.money

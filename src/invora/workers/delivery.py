@@ -22,8 +22,17 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from invora.core.security import SecretBox, SecurityError
 from invora.db.models import DeliveryStatus, Merchant, WebhookDelivery, utcnow
+from invora.i18n import language, recipient, t
 from invora.services.notifications import notify_webhook_failed
 from invora.webhooks.dispatcher import WebhookDispatcher
+
+#: Язык ошибки, которая записывается в доставку и показывается потом.
+#: У мерчанта язык берётся из его карточки, а при неизвестном — текущий
+#: (у воркера это язык по умолчанию): запись без языка недопустима, иначе
+#: она навсегда останется русской для англоязычного мерчанта.
+def _stored(key: str, language_code: str | None, **values: object) -> str:
+    with language(recipient(language_code)):
+        return t(key, **values)
 
 logger = logging.getLogger(__name__)
 
@@ -97,18 +106,22 @@ class WebhookDeliveryWorker:
         """
         merchant = await session.get(Merchant, delivery.merchant_id)
         if merchant is None:
-            delivery.error = "мерчант не найден"
+            delivery.error = _stored("hook.error.merchant_missing", None)
             return None
         if not merchant.webhook_url:
-            delivery.error = "у мерчанта не задан webhook_url"
+            delivery.error = _stored(
+                "hook.error.no_url", merchant.language
+            )
             return None
         if not merchant.webhook_secret_enc:
-            delivery.error = "у мерчанта нет webhook-секрета"
+            delivery.error = _stored("hook.error.no_secret", merchant.language)
             return None
         try:
             secret = self._secret_box.decrypt(merchant.webhook_secret_enc)
         except SecurityError as exc:
-            delivery.error = f"секрет не расшифрован: {exc}"
+            delivery.error = _stored(
+                "hook.error.secret", merchant.language, reason=exc
+            )
             return None
         return merchant, merchant.webhook_url, secret
 
@@ -135,6 +148,9 @@ class WebhookDeliveryWorker:
             event_type=delivery.event_type,
             data=delivery.payload,
             delivery_id=delivery_key,
+            # Язык мерчанта: текст ошибки сохраняется в доставке и показывается
+            # потом — в пульте и в уведомлении ему же.
+            language_code=recipient(merchant.language),
         )
         delivery.url = url
         delivery.status_code = result.status_code

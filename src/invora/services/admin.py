@@ -541,7 +541,7 @@ async def set_merchant_status(
         admin_id=admin_id,
         action=f"merchant.{status.value}",
         target=f"merchant:{merchant.id}",
-        details=reason or f"было: {previous.value}",
+        details=reason or t("adm.audit.was", status=previous.value),
     )
     entry.merchant_id = merchant.id
 
@@ -575,7 +575,7 @@ async def credit_package(
         admin_id=admin_id,
         action="merchant.credit",
         target=f"merchant:{merchant.id}",
-        details=f"начислено {amount_minor}, {description}",
+        details=t("adm.audit.credited", amount=amount_minor, note=description),
     )
     return entry
 
@@ -821,7 +821,7 @@ async def bind_unmatched_as_admin(
         admin_id=admin_id,
         action="unmatched.bind",
         target=f"unmatched:{transfer.id}",
-        details=f"к инвойсу {invoice.public_id} ({kind})",
+        details=t("adm.audit.bound", invoice=invoice.public_id, kind=kind),
     )
     logger.warning(
         "владелец %s привязал перевод %s к инвойсу %s",
@@ -906,6 +906,8 @@ async def requeue_delivery_as_admin(
         admin_id=admin_id,
         action="queue.requeue",
         target=f"delivery:{delivery_id}",
-        details=f"{delivery.event_type} для мерчанта {merchant.id}",
+        details=t(
+            "adm.audit.requeued", event=delivery.event_type, merchant=merchant.id
+        ),
     )
     return result

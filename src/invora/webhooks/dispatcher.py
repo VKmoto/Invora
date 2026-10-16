@@ -23,12 +23,24 @@ from dataclasses import dataclass
 import httpx
 
 from invora.core.security import sign_webhook
+from invora.i18n import language, t
 from invora.webhooks.ssrf import Resolver, WebhookUrlRejected, validate_webhook_url
 
 Sleeper = Callable[[float], Awaitable[None]]
 
 #: Статусы, при которых имеет смысл повторить запрос.
 RETRYABLE_STATUSES = frozenset({429, 500, 502, 503, 504})
+
+
+def _error(key: str, language_code: str | None, **values: object) -> str:
+    """Текст ошибки доставки на языке получателя.
+
+    Отдельной функцией, а не `with language(...)` вокруг всего цикла: оборачивать
+    пришлось бы десятки строк с сетью внутри, а язык нужен ровно в четырёх
+    местах, где собирается текст.
+    """
+    with language(language_code):
+        return t(key, **values)
 
 
 @dataclass(frozen=True, slots=True)
@@ -125,7 +137,16 @@ class WebhookDispatcher:
         event_type: str,
         data: dict,
         delivery_id: str | None = None,
+        language_code: str | None = None,
     ) -> DeliveryResult:
+        """Доставить событие.
+
+        `language_code` — язык получателя для текста ошибки. Он нужен потому,
+        что ошибка не отправляется сразу, а ЗАПИСЫВАЕТСЯ в доставку и потом
+        показывается: в пульте и в уведомлении мерчанту. Запись на языке
+        запуска процесса осталась бы такой навсегда — перевести её позже
+        нельзя, текст уже сохранён.
+        """
         body = self.build_envelope(event_type, data)
         # КЛЮЧ ИДЕМПОТЕНТНОСТИ ДОСТАВКИ. По умолчанию случайный — для разового
         # вызова. Очередь передаёт свой, ПОСТОЯННЫЙ: получатель, который
@@ -154,7 +175,7 @@ class WebhookDispatcher:
                 return DeliveryResult(
                     ok=False,
                     attempts=attempt,
-                    error=f"URL отклонён: {exc}",
+                    error=_error("hook.error.url", language_code, reason=exc),
                     delivery_id=delivery_key,
                 )
 
@@ -192,20 +213,33 @@ class WebhookDispatcher:
                                 ok=False,
                                 attempts=attempt,
                                 status_code=resp.status_code,
-                                error=f"получатель ответил {resp.status_code}, повтор не нужен",
+                                error=_error(
+                                    "hook.error.rejected",
+                                    language_code,
+                                    status=resp.status_code,
+                                ),
                                 response_snippet=last_snippet,
                                 delivery_id=delivery_key,
                                 signature=signature_header,
                             )
-                        last_error = f"получатель ответил {resp.status_code}"
+                        last_error = _error(
+                            "hook.error.status",
+                            language_code,
+                            status=resp.status_code,
+                        )
             except httpx.HTTPError as exc:
-                last_error = f"сетевая ошибка: {type(exc).__name__}: {exc}"
+                last_error = _error(
+                    "hook.error.network",
+                    language_code,
+                    kind=type(exc).__name__,
+                    reason=exc,
+                )
 
         return DeliveryResult(
             ok=False,
             attempts=self._max_attempts,
             status_code=last_status,
-            error=last_error or "исчерпаны попытки доставки",
+            error=last_error or _error("hook.error.attempts", language_code),
             response_snippet=last_snippet,
             delivery_id=delivery_key,
             signature=signature_header,

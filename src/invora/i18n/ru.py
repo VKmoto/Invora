@@ -613,6 +613,36 @@ MESSAGES: dict[str, str] = {
         "нужно разобрать платёж"
     ),
     "err.billing.already_granted": "пакет по этому платежу уже начислен",
+    # --- Записи, которые сохраняются и показываются потом ------------------
+    # Причина отказа и описание движения ложатся в базу, а показываются позже
+    # на экране «Тариф и баланс» и в пульте. Язык берётся у мерчанта
+    # (см. `i18n.recipient`): собрать их «сейчас и навсегда» на языке того,
+    # кто нажал кнопку, значило бы показать их потом не на том языке.
+    "billing.reason.suspended": "аккаунт приостановлен",
+    "billing.reason.free_used": "бесплатные инвойсы исчерпаны",
+    "billing.reason.balance_expired": "баланс исчерпан, срок пополнения вышел",
+    "ledger.charge": "счёт {invoice}",
+    "ledger.package": "пакет «{title}» ({invoices} инвойсов): {note}",
+    "ledger.stars": "{reference} пакет «{title}»",
+    "ledger.topup": "оплата по счёту {invoice}",
+    "ledger.transfer": "{network}: перевод {reference}",
+    "adm.audit.was": "было: {status}",
+    "adm.audit.credited": "начислено {amount}, {note}",
+    "adm.audit.bound": "к инвойсу {invoice} ({kind})",
+    "adm.audit.requeued": "{event} для мерчанта {merchant}",
+    "adm.vault.adapters_failed": "сети не собрались: {reason}",
+    # --- Ошибки доставки вебхука ------------------------------------------
+    # Записываются в доставку и показываются потом: в пульте и в уведомлении
+    # мерчанту. Текст сохраняется на языке мерчанта (см. `i18n.recipient`).
+    "hook.error.url": "URL отклонён: {reason}",
+    "hook.error.rejected": "получатель ответил {status}, повтор не нужен",
+    "hook.error.status": "получатель ответил {status}",
+    "hook.error.network": "сетевая ошибка: {kind}: {reason}",
+    "hook.error.attempts": "исчерпаны попытки доставки",
+    "hook.error.merchant_missing": "мерчант не найден",
+    "hook.error.no_url": "у мерчанта не задан webhook_url",
+    "hook.error.no_secret": "у мерчанта нет webhook-секрета",
+    "hook.error.secret": "секрет не расшифрован: {reason}",
     "err.delivery.not_found": "доставка не найдена",
     "err.delivery.not_failed": (
         "повторить можно только проваленную доставку, текущий статус — {status}"

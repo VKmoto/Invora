@@ -354,7 +354,10 @@ async def read_balances(settings, rows: list[WatchedRow]) -> list[WatchedRow]:  
     except Exception as exc:  # noqa: BLE001 — неверная конфигурация сетей
         logger.error("адаптеры сетей не собрались: %s", exc)
         return [
-            replace(row, error=f"сети не собрались: {exc}") for row in rows
+            replace(
+                row, error=t("adm.vault.adapters_failed", reason=exc)
+            )
+            for row in rows
         ]
 
     by_network: dict[str, list[WatchedRow]] = {}
@@ -503,7 +506,11 @@ async def credit_transfer(
         currency=symbol,
         decimals=decimals,
         external_ref=reference,
-        description=f"{label or event.network}: перевод {reference}",
+        description=t(
+            "ledger.transfer",
+            network=label or event.network,
+            reference=reference,
+        ),
     )
     session.add(entry)
     try:
