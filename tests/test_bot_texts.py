@@ -490,7 +490,13 @@ def _keyboard_samples() -> dict[str, tuple[InlineKeyboardMarkup, ...]]:
             keyboards.payments_menu([], page=0, pages=1),
         ),
         "keyboards.invoice_card_menu": many(
-            keyboards.invoice_card_menu(invoice_id=invoice.id)
+            keyboards.invoice_card_menu(invoice_id=invoice.id),
+            # Отменяемый счёт — отдельная ветка: у оплаченного счёта кнопки
+            # отмены нет, и обе ветки обязаны попасть в проверку.
+            keyboards.invoice_card_menu(invoice_id=invoice.id, cancellable=True),
+        ),
+        "keyboards.invoice_cancel_confirm": many(
+            keyboards.invoice_cancel_confirm(invoice_id=invoice.id)
         ),
         "keyboards.back_to_menu": many(keyboards.back_to_menu()),
         "keyboards.cancel_only": many(keyboards.cancel_only()),

@@ -20,6 +20,7 @@ from invora.services.merchants import (
 )
 from invora.services.webhooks import (
     WebhookError,
+    count_deliveries,
     list_deliveries,
     requeue_delivery,
 )
@@ -54,10 +55,17 @@ async def _render(
     secret: str | None = None,
 ) -> None:
     failed = await _failed_deliveries(session, merchant)
+    # Доставленные показываются вместе с провалами: мерчант должен видеть,
+    # что уведомления вообще доходят, а не только то, что что-то не дошло.
+    delivered = await count_deliveries(
+        session, merchant, status=DeliveryStatus.DELIVERED
+    )
     if callback.message is not None:
         await ui.safe_edit(
             callback.message,
-            texts.webhook_text(merchant, secret=None, failed=len(failed)),
+            texts.webhook_text(
+                merchant, secret=None, delivered=delivered, failed=len(failed)
+            ),
             keyboards.webhook_menu(merchant, failed),
         )
         if secret:

@@ -12,7 +12,7 @@ import pytest
 from sqlalchemy import select
 
 from invora.core.security import IssuedApiKey
-from invora.db.models import Merchant, MerchantStatus, Wallet, WalletMode
+from invora.db.models import Invoice, InvoiceStatus, Merchant, MerchantStatus, Wallet, WalletMode
 from tests.conftest import PAYER_ADDRESS, USDT_CONTRACT, ApiHarness
 
 
@@ -267,3 +267,56 @@ class TestSuspendedMerchant:
         response = await create(api)
         assert response.status_code == 403
         assert response.json()["detail"]["code"] == "merchant_inactive"
+
+
+class TestCancelInvoice:
+    """Отмена счёта через API: состояние становится `cancelled`, сумма свободна.
+
+    Повторная отмена — 200, а не 409: клиент, у которого оборвалась связь
+    на ответе, повторит запрос, и отказ за собственное же действие был бы
+    странным ответом на корректный запрос.
+    """
+
+    async def test_cancel_marks_the_invoice(self, api: ApiHarness) -> None:
+        created = (await create(api)).json()
+
+        response = await api.client.post(
+            f"/v1/invoices/{created['public_id']}/cancel", headers=api.auth
+        )
+
+        assert response.status_code == 200
+        assert response.json()["status"] == "cancelled"
+        # Повтор — то же состояние, а не ошибка.
+        again = await api.client.post(
+            f"/v1/invoices/{created['public_id']}/cancel", headers=api.auth
+        )
+        assert again.status_code == 200
+        assert again.json()["status"] == "cancelled"
+
+    async def test_unknown_invoice_is_404(self, api: ApiHarness) -> None:
+        response = await api.client.post(
+            "/v1/invoices/inv_нет_такого/cancel", headers=api.auth
+        )
+        assert response.status_code == 404
+        assert response.json()["detail"]["code"] == "invoice_not_found"
+
+    async def test_paid_invoice_is_refused(self, api: ApiHarness) -> None:
+        """Отмена оплаченного счёта обесценила бы уже выданный товар."""
+        created = (await create(api)).json()
+        factory = api.client._transport.app.state.session_factory  # type: ignore[attr-defined]
+        async with factory() as session:
+            invoice = (
+                await session.execute(
+                    select(Invoice).where(Invoice.public_id == created["public_id"])
+                )
+            ).scalar_one()
+            invoice.status = InvoiceStatus.PAID
+            invoice.received_raw = invoice.amount_raw
+            await session.commit()
+
+        response = await api.client.post(
+            f"/v1/invoices/{created['public_id']}/cancel", headers=api.auth
+        )
+
+        assert response.status_code == 409
+        assert response.json()["detail"]["code"] == "invoice_not_cancellable"

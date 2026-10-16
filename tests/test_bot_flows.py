@@ -341,6 +341,63 @@ class TestWebhookFlow:
         await session.flush()
         return delivery.id
 
+    async def test_screen_shows_delivered_count(
+        self, session, merchant, secret_box
+    ) -> None:
+        """Доставленные события тоже видны.
+
+        ЗАЧЕМ. Экран показывал только провалы, и по нему нельзя было отличить
+        «всё хорошо» от «вебхук выключен»: в обоих случаях список пуст.
+        Теперь рядом стоит число доставленных событий, и оно не исчезает,
+        когда провалов нет.
+        """
+        await set_webhook(session, merchant, url=PUBLIC_URL, secret_box=secret_box)
+        session.add(
+            WebhookDelivery(
+                merchant_id=merchant.id,
+                event_type="payment.confirmed",
+                url=PUBLIC_URL,
+                payload={"invoice_id": "abc"},
+                status=DeliveryStatus.DELIVERED,
+                attempt=1,
+                next_attempt_at=utcnow(),
+                delivered_at=utcnow(),
+            )
+        )
+        await session.flush()
+
+        callback = FakeCallbackQuery(data="menu:webhook")
+        await webhook.show_webhook(callback, session, merchant, FakeState())
+
+        assert "Доставлено событий" in callback.message.last_edit.text
+
+    async def test_screen_shows_failures_and_successes_together(
+        self, session, merchant, secret_box
+    ) -> None:
+        """«Доставлено 120» без числа провалов читается как «всё в порядке»."""
+        await set_webhook(session, merchant, url=PUBLIC_URL, secret_box=secret_box)
+        await self._seed_failed(session, merchant)
+        session.add(
+            WebhookDelivery(
+                merchant_id=merchant.id,
+                event_type="payment.confirmed",
+                url=PUBLIC_URL,
+                payload={"invoice_id": "abc"},
+                status=DeliveryStatus.DELIVERED,
+                attempt=1,
+                next_attempt_at=utcnow(),
+                delivered_at=utcnow(),
+            )
+        )
+        await session.flush()
+
+        callback = FakeCallbackQuery(data="menu:webhook")
+        await webhook.show_webhook(callback, session, merchant, FakeState())
+
+        text = callback.message.last_edit.text
+        assert "Не доставлено" in text
+        assert "Доставлено событий" in text
+
     async def test_screen_shows_failed_delivery_and_resend_button(
         self, session, merchant, secret_box
     ) -> None:

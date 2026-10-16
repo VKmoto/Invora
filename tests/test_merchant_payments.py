@@ -35,7 +35,7 @@ from invora.services.merchants import (
     payments_count,
     recent_payments,
 )
-from tests.bot_fakes import FakeCallbackQuery, FakeMessage, FakeState
+from tests.bot_fakes import FakeCallbackQuery, FakeMessage, FakeState, callback_data_of
 
 USDT_CONTRACT = "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t"
 USDT = Asset(network="tron", symbol="USDT", contract=USDT_CONTRACT, decimals=6)
@@ -419,6 +419,85 @@ class TestDemoPayment:
 
         assert callback.message.edits == []
         assert "не найден" in callback.last_answer[0]
+
+
+class TestCancel:
+    """Отмена счёта в боте: карточка, подтверждение и освобождение суммы."""
+
+    async def test_pending_card_offers_cancel(self, session, merchant) -> None:
+        wallet = await _wallet(session, merchant)
+        invoice = await _invoice(session, merchant, wallet)
+
+        callback = FakeCallbackQuery(data=f"pay:card:{invoice.id}", message=FakeMessage())
+        await handler.show_card(callback, session, merchant)
+
+        assert f"pay:cancel_ask:{invoice.id}" in callback_data_of(
+            callback.message.last_edit.markup
+        )
+
+    async def test_paid_card_hides_cancel(self, session, merchant) -> None:
+        """У оплаченного счёта кнопки отмены нет: она вела бы в отказ."""
+        wallet = await _wallet(session, merchant)
+        invoice = await _invoice(session, merchant, wallet)
+        invoice.status = InvoiceStatus.PAID
+        await session.flush()
+
+        callback = FakeCallbackQuery(data=f"pay:card:{invoice.id}", message=FakeMessage())
+        await handler.show_card(callback, session, merchant)
+
+        markup = str(callback.message.last_edit.markup)
+        assert "pay:cancel" not in markup
+
+    async def test_confirm_screen_names_the_consequences(self, session, merchant) -> None:
+        """В подтверждении написано «что произойдёт», а не «вы уверены?»."""
+        wallet = await _wallet(session, merchant)
+        invoice = await _invoice(session, merchant, wallet)
+
+        callback = FakeCallbackQuery(
+            data=f"pay:cancel_ask:{invoice.id}", message=FakeMessage()
+        )
+        await handler.ask_cancel(callback, session, merchant)
+
+        text = callback.message.last_edit.text
+        assert f"pay:cancel:{invoice.id}" in callback_data_of(
+            callback.message.last_edit.markup
+        )
+        assert "вернётся в оборот" in text
+        assert "Несопоставленные" in text, "не сказано, куда попадёт уже отправленный перевод"
+
+    async def test_cancel_frees_the_amount(self, session, merchant) -> None:
+        from invora.services.invoices import active_amounts
+
+        wallet = await _wallet(session, merchant)
+        invoice = await _invoice(session, merchant, wallet)
+        taken = invoice.amount_raw
+
+        callback = FakeCallbackQuery(
+            data=f"pay:cancel:{invoice.id}", message=FakeMessage()
+        )
+        await handler.cancel_card(callback, session, merchant)
+
+        assert invoice.status is InvoiceStatus.CANCELLED
+        assert taken not in await active_amounts(session, wallet.id), (
+            "сумма осталась занятой — счёт с тем же хвостом не выставить"
+        )
+        assert "отменён" in callback.message.last_edit.text
+
+    async def test_cancel_refuses_when_money_arrived(self, session, merchant) -> None:
+        """У счёта с пришедшими деньгами отмена разорвала бы связь с платежом."""
+        wallet = await _wallet(session, merchant)
+        invoice = await _invoice(session, merchant, wallet)
+        invoice.status = InvoiceStatus.CONFIRMING
+        invoice.received_raw = invoice.amount_raw
+        await session.flush()
+
+        callback = FakeCallbackQuery(
+            data=f"pay:cancel:{invoice.id}", message=FakeMessage()
+        )
+        await handler.cancel_card(callback, session, merchant)
+
+        assert invoice.status is InvoiceStatus.CONFIRMING
+        assert callback.last_answer[0], "бот промолчал вместо объяснения"
 
 
 class TestCodeSample:

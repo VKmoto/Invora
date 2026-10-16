@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import logging
 import secrets
 from datetime import datetime, timedelta, timezone
 
@@ -34,8 +35,22 @@ from invora.db.models import (
 from invora.services import billing
 from invora.services.billing import SERVICE_TELEGRAM_ID
 
+logger = logging.getLogger(__name__)
+
 #: Сколько раз переподбирать сумму при конфликте уникального индекса.
 MAX_ALLOCATION_ATTEMPTS = 8
+
+#: Статусы, из которых счёт можно отменить.
+#:
+#: Только `pending`. Как только по счёту видны деньги (`partial`, `confirming`),
+#: отмена разорвала бы связь между переводом и заказом. Оплаченный счёт
+#: отменять тем более нельзя: деньги уже у получателя.
+CANCELLABLE_STATUSES = (InvoiceStatus.PENDING,)
+
+
+class InvoiceError(Exception):
+    """Переход невозможен, причина понятна пользователю."""
+
 
 
 def strategy_for(wallet: Wallet) -> AttributionStrategy:
@@ -234,3 +249,48 @@ async def create_invoice(
         f"{MAX_ALLOCATION_ATTEMPTS} попыток: слишком много одновременных инвойсов "
         "на одном кошельке"
     ) from last_error
+
+
+async def cancel_invoice(
+    session: AsyncSession,
+    invoice: Invoice,
+    *,
+    reason: str = "отменён мерчантом",
+) -> Invoice:
+    """Отменить счёт: он перестаёт ждать оплату, а занятая сумма освобождается.
+
+    ЗАЧЕМ ОТМЕНА. Хвост суммы уникален, пока счёт активен, и счёт с ошибочной
+    суммой занимает его до истечения срока: клиент, обнаруживший ошибку
+    в заказе, не может ничем закрыть счёт, который больше не нужен. Отмена
+    возвращает сумму и адрес в оборот — `cancelled` не входит в список
+    активных статусов, поэтому следующая аллокация эту сумму увидит.
+
+    ГДЕ ГРАНИЦА. Пока по счёту ничего не пришло, отменять безопасно: платить
+    по нему никто не собирался. Если деньги уже видны в цепи (`partial`,
+    `confirming`), отмена разорвала бы связь между переводом и заказом —
+    платёж ушёл бы в «несопоставленные» и разбирался бы руками. Поэтому
+    отказ, а не «отменим и посмотрим».
+
+    Повторная отмена — не ошибка: состояние уже достигнуто, и второй запрос
+    просто возвращает счёт как есть. Клиент, у которого оборвалась связь
+    на ответе, повторит запрос, и получать 409 за собственное же действие
+    было бы странно.
+    """
+    if invoice.status is InvoiceStatus.CANCELLED:
+        return invoice
+    if invoice.status not in CANCELLABLE_STATUSES:
+        raise InvoiceError(
+            f"счёт в состоянии {invoice.status.value} отменить нельзя: "
+            "по нему уже есть платёж или он закрыт"
+        )
+    if invoice.received_raw:
+        # Страховка на случай расхождения статуса и суммы: статус мог не
+        # успеть смениться, а деньги в нём уже учтены.
+        raise InvoiceError(
+            "по счёту уже получена часть суммы: отмена потеряла бы связь "
+            "с платежом, разберите его вручную"
+        )
+    await transition(session, invoice, InvoiceStatus.CANCELLED, reason=reason)
+    logger.info("счёт %s отменён: %s", invoice.public_id, reason)
+    return invoice
+

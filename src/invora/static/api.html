@@ -190,13 +190,32 @@ Authorization: Bearer inv_live_…</code></pre>
       <tr><th>paid</th><td>Подтверждений достаточно. Товар можно выдавать —
           <b>это и есть</b> <code>payment.confirmed</code>.</td></tr>
       <tr><th>expired</th><td>Срок вышел, платежа не было.</td></tr>
-      <tr><th>cancelled</th><td>Счёт отменён вами.</td></tr>
+      <tr><th>cancelled</th><td>Счёт отменён вами: платить по нему больше
+          не нужно, а занятая сумма вернулась в оборот.</td></tr>
     </tbody>
   </table>
   <p class="muted">
     Проверить счёт в любой момент:
     <code>GET /v1/invoices/{public_id}</code>. Список:
     <code>GET /v1/invoices?limit=50</code>.
+  </p>
+
+  <h3><code>POST /v1/invoices/{public_id}/cancel</code></h3>
+  <p>
+    Отменить счёт, который ещё ждёт оплату. Нужно тогда, когда сумма заказа
+    оказалась ошибочной: счёт занимает уникальный хвост до истечения срока,
+    и без отмены новый счёт с той же суммой не выставить.
+  </p>
+  <pre><code>POST /v1/invoices/inv_live_7f3a/cancel
+Authorization: Bearer inv_live_…
+
+{ "public_id": "inv_live_7f3a", "status": "cancelled", … }</code></pre>
+  <p class="muted">
+    Ответ <code>409</code> с кодом <code>invoice_not_cancellable</code> значит,
+    что отменять поздно: по счёту уже видны деньги (<code>partial</code>,
+    <code>confirming</code>) или он закрыт. Отмена с пришедшим переводом
+    разорвала бы связь между деньгами и заказом, поэтому её нет. Повторная
+    отмена отвечает <code>200</code>: состояние уже достигнуто.
   </p>
 </section>
 
@@ -210,7 +229,7 @@ Authorization: Bearer inv_live_…</code></pre>
   <h3>Заголовки</h3>
   <pre><code>X-Invora-Signature: t=1760000000,v1=6f1c…
 X-Invora-Event: payment.confirmed
-X-Invora-Delivery: 4821</code></pre>
+X-Invora-Delivery: dlv_4821</code></pre>
   <p>
     Подпись устроена как у Stripe:
     <code>v1 = HMAC-SHA256(secret, "{t}.{сырое тело запроса}")</code>.

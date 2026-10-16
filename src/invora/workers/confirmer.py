@@ -34,6 +34,16 @@ from invora.services.webhooks import notify_payment_confirmed, notify_payment_re
 
 logger = logging.getLogger(__name__)
 
+#: Сколько подтверждений ждать сверх порога, если хеш блока не читается.
+#:
+#: Хеш нужен, чтобы не подтвердить перевод из выброшенного блока. Но узел
+#: может и не ответить (лимит, сетевой сбой), а ждать вечно нельзя: платежи
+#: перестали бы подтверждаться вовсе — молча, и это хуже ошибки. Поэтому
+#: после запаса перевод подтверждается, но с записью в журнал: «подтверждено
+#: без проверки реорга». Десять блоков — это около тридцати секунд на Tron
+#: и BSC, то есть запас, а не отсрочка.
+UNVERIFIED_HASH_GRACE_BLOCKS = 10
+
 
 @dataclass
 class ConfirmResult:
@@ -95,6 +105,47 @@ class Confirmer:
                 tx.status = TransactionStatus.CONFIRMING
                 continue
 
+            # СВЕРКА ХЕША ДО ПОДТВЕРЖДЕНИЯ. Подтверждения считаются
+            # арифметикой по высоте, поэтому перевод из выброшенного блока
+            # по высоте дойдёт до порога и был бы подтверждён — а мерчант
+            # получил бы `payment.confirmed` по деньгам, которых в цепи уже
+            # нет, и успел бы выдать товар (откат пришёл бы следующим
+            # событием, секунды спустя). Дешевле не подтверждать вовсе:
+            # сверка стоит одного запроса к узлу на подтверждение.
+            state = await self._still_in_the_same_block(tx, result)
+            if state is False:
+                await self._revert(
+                    session,
+                    tx,
+                    reason=f"блок {tx.block_number} заменён в цепи до подтверждения",
+                    result=result,
+                )
+                continue
+            if state is None and confirmations < (
+                invoice.confirmations_required + UNVERIFIED_HASH_GRACE_BLOCKS
+            ):
+                # Хеш не прочитан (узел молчит) — придерживаем подтверждение.
+                # Ждать вечно нельзя: платежи перестали бы подтверждаться
+                # вовсе, поэтому после запаса подтверждаем с предупреждением.
+                logger.warning(
+                    "перевод %s: хеш блока %s не прочитан, подтверждение "
+                    "придержано (подтверждений %s из %s)",
+                    tx.tx_hash[:16],
+                    tx.block_number,
+                    confirmations,
+                    invoice.confirmations_required,
+                )
+                tx.status = TransactionStatus.CONFIRMING
+                continue
+            if state is None:
+                logger.error(
+                    "перевод %s: хеш блока %s не читается уже %s подтверждений — "
+                    "подтверждаю БЕЗ проверки реорга",
+                    tx.tx_hash[:16],
+                    tx.block_number,
+                    confirmations,
+                )
+
             tx.status = TransactionStatus.CONFIRMED
             result.transactions_confirmed += 1
             if not await promote_confirmed(
@@ -116,6 +167,86 @@ class Confirmer:
                 confirmations=confirmations,
             ):
                 result.notifications_queued += 1
+
+    async def _still_in_the_same_block(
+        self, tx: Transaction, result: ConfirmResult
+    ) -> bool | None:
+        """Лежит ли перевод всё ещё в том же блоке.
+
+        Три ответа, а не два, и это принципиально: `True` — блок на месте,
+        `False` — блок заменён (перевод исчез), `None` — спросить не удалось.
+        Смешать последние два нельзя: по `False` перевод откатывается,
+        а по `None` — только придерживается подтверждение. Иначе сбой сети
+        откатывал бы настоящие деньги, что дороже любой ошибки здесь.
+
+        Сети без хеша блока (TON) не проверяются вовсе: там после финализации
+        блоки не заменяются, и хранить нечего.
+        """
+        if tx.block_hash is None:
+            return True
+        try:
+            current = await self._client.block_hash(tx.block_number)
+        except ChainError as exc:
+            logger.warning(
+                "хеш блока %s не получен перед подтверждением: %s",
+                tx.block_number,
+                exc,
+            )
+            return None
+        result.hashes_checked += 1
+        if current is None:
+            return None
+        return current == tx.block_hash
+
+    async def _revert(
+        self,
+        session: AsyncSession,
+        tx: Transaction,
+        *,
+        reason: str,
+        result: ConfirmResult,
+        block_number: int | None = None,
+    ) -> None:
+        """Откатить перевод и сказать об этом мерчанту и владельцу сервиса.
+
+        Один путь на два случая — «перевод откатился до подтверждения»
+        и «перевод исчез после подтверждения»: последствия одинаковые,
+        и разойтись в поведении им нельзя.
+        """
+        height = tx.block_number if block_number is None else block_number
+        invoice = await revert_transaction(session, tx, reason=reason)
+        result.transactions_reorged += 1
+        if invoice is None:
+            return
+        merchant = await session.get(Merchant, invoice.merchant_id)
+        address = await self._address_for(session, invoice)
+        if merchant is None or address is None:
+            return
+        if await notify_payment_reverted(
+            session,
+            merchant=merchant,
+            invoice=invoice,
+            address=address,
+            tx_hash=tx.tx_hash,
+            reason=reason,
+        ):
+            result.notifications_queued += 1
+        # И владельцу сервиса. Откат блока — самое дорогое событие из тихих:
+        # мерчант уже мог выдать товар по прошлому уведомлению, и теперь товар
+        # выдан, а денег нет. Продавец узнает об этом из своего уведомления,
+        # но решение — отзывать товар или нет — часто требует разговора с ним.
+        from invora.services.alerts import alert_owners_from_env
+
+        await alert_owners_from_env(
+            session,
+            text=(
+                f"{self._network}: откат блока на высоте {height}. "
+                f"Инвойс #{invoice.id} («{merchant.title}») откатан, "
+                "мерчанту отправлено событие payment.reverted. Товар "
+                "мог быть уже выдан — стоит связаться с мерчантом"
+            ),
+            dedup_key=f"reorg:{self._network}:{height}",
+        )
 
     async def _detect_reorgs(self, session: AsyncSession, result: ConfirmResult) -> None:
         """Проверить, что подтверждённые переводы всё ещё лежат в тех же блоках.
@@ -169,45 +300,12 @@ class Confirmer:
                 .all()
             )
             for tx in affected:
-                invoice = await revert_transaction(
+                await self._revert(
                     session,
                     tx,
                     reason=f"хеш блока {block_number} изменился",
-                )
-                result.transactions_reorged += 1
-                if invoice is None:
-                    continue
-                merchant = await session.get(Merchant, invoice.merchant_id)
-                address = await self._address_for(session, invoice)
-                if merchant is None or address is None:
-                    continue
-                if await notify_payment_reverted(
-                    session,
-                    merchant=merchant,
-                    invoice=invoice,
-                    address=address,
-                    tx_hash=tx.tx_hash,
-                    reason=f"реорг на высоте {block_number}",
-                ):
-                    result.notifications_queued += 1
-                # И владельцу сервиса. Откат блока — самое дорогое событие
-                # из тихих: мерчант уже мог выдать товар по прошлому
-                # уведомлению, и теперь товар выдан, а денег нет. Продавец
-                # узнает об этом из своего уведомления, но решение — отзывать
-                # товар или нет — часто требует разговора с ним, и начинать
-                # его лучше не с его письма. Ключ описывает конкретную
-                # высоту: повторные проходы тревогу не повторяют.
-                from invora.services.alerts import alert_owners_from_env
-
-                await alert_owners_from_env(
-                    session,
-                    text=(
-                        f"{self._network}: откат блока на высоте {block_number}. "
-                        f"Инвойс #{invoice.id} («{merchant.title}») откатан, "
-                        "мерчанту отправлено событие payment.reverted. Товар "
-                        "мог быть уже выдан — стоит связаться с мерчантом"
-                    ),
-                    dedup_key=f"reorg:{self._network}:{block_number}",
+                    result=result,
+                    block_number=block_number,
                 )
 
     async def run_once(self) -> ConfirmResult:

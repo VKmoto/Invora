@@ -627,6 +627,79 @@ class TestConfirmation:
         assert ("confirming", "paid") in transitions
 
 
+class TestCancellation:
+    """Отмена счёта: сумма возвращается в оборот, деньги — граница отмены."""
+
+    async def test_cancelled_amount_is_free_again(
+        self, session, merchant, wallet, usdt
+    ) -> None:
+        """Хвост суммы уникален, пока счёт активен, и отмена его освобождает.
+
+        Без этого счёт с ошибочной суммой занимал бы хвост до истечения срока,
+        и клиент, обнаруживший ошибку в заказе, не мог бы выставить новый счёт
+        с той же суммой.
+        """
+        from invora.services.invoices import active_amounts, cancel_invoice
+
+        invoice, _, _ = await make_invoice(session, merchant, wallet, usdt)
+        taken = invoice.amount_raw
+
+        await cancel_invoice(session, invoice)
+
+        assert invoice.status is InvoiceStatus.CANCELLED
+        assert taken not in await active_amounts(session, wallet.id)
+
+    async def test_repeated_cancel_is_not_an_error(
+        self, session, merchant, wallet, usdt
+    ) -> None:
+        """Повтор запроса не должен отвечать отказом на своё же действие."""
+        from invora.services.invoices import cancel_invoice
+
+        invoice, _, _ = await make_invoice(session, merchant, wallet, usdt)
+
+        await cancel_invoice(session, invoice)
+        await cancel_invoice(session, invoice)
+
+        assert invoice.status is InvoiceStatus.CANCELLED
+
+    async def test_cancel_is_refused_when_money_is_visible(
+        self, session, merchant, wallet, usdt
+    ) -> None:
+        """`partial` и `confirming` — не отменяемые: платёж уже в пути.
+
+        Отмена разорвала бы связь между переводом и заказом: деньги ушли бы
+        в «несопоставленные», а клиент считал бы, что заплатил по счёту.
+        """
+        import pytest
+
+        from invora.services.invoices import InvoiceError, cancel_invoice
+
+        for status in (InvoiceStatus.PARTIAL, InvoiceStatus.CONFIRMING):
+            invoice, _, _ = await make_invoice(session, merchant, wallet, usdt)
+            invoice.status = status
+            invoice.received_raw = invoice.amount_raw
+            await session.flush()
+
+            with pytest.raises(InvoiceError):
+                await cancel_invoice(session, invoice)
+
+            assert invoice.status is status
+
+    async def test_paid_invoice_is_never_cancelled(
+        self, session, merchant, wallet, usdt
+    ) -> None:
+        import pytest
+
+        from invora.services.invoices import InvoiceError, cancel_invoice
+
+        invoice, _, _ = await make_invoice(session, merchant, wallet, usdt)
+        invoice.status = InvoiceStatus.PAID
+        await session.flush()
+
+        with pytest.raises(InvoiceError, match="отменить нельзя"):
+            await cancel_invoice(session, invoice)
+
+
 class TestSchemaConstraints:
     async def test_active_amount_is_unique_per_wallet(
         self, session, merchant, wallet, usdt

@@ -14,7 +14,7 @@ from invora.core.assets import UnknownAsset, get_asset, is_verified
 from invora.core.money import MoneyError, to_raw
 from invora.db.models import Invoice, Merchant, Wallet
 from invora.services.billing import BillingError
-from invora.services.invoices import create_invoice
+from invora.services.invoices import InvoiceError, cancel_invoice, create_invoice
 
 router = APIRouter(prefix="/v1/invoices", tags=["invoices"])
 
@@ -213,6 +213,44 @@ async def get_invoice_endpoint(
             detail={"code": "invoice_not_found", "message": "инвойс не найден"},
         )
     invoice, address = row
+    return InvoiceResponse.from_invoice(invoice, address)
+
+
+@router.post("/{public_id}/cancel", response_model=InvoiceResponse)
+async def cancel_invoice_endpoint(
+    public_id: str, session: SessionDep, merchant: MerchantDep
+) -> InvoiceResponse:
+    """Отменить счёт: он перестаёт ждать оплату, а занятая сумма освобождается.
+
+    ЗАЧЕМ ЭТО В API, А НЕ ТОЛЬКО В БОТЕ. Ошибку в сумме заказа замечает
+    сервер бота — он же и создавал счёт. Заставлять владельца бота идти
+    в панель и нажимать кнопку значит оставить в интеграции дыру: счёт
+    с ошибочной суммой продолжал бы занимать уникальный хвост до истечения
+    срока. Повторная отмена отвечает 200: клиент, у которого оборвалась
+    связь на ответе, повторит запрос, и 409 за собственное действие был бы
+    странным ответом.
+    """
+    result = await session.execute(
+        select(Invoice, Wallet.address)
+        .join(Wallet, Wallet.id == Invoice.wallet_id)
+        .where(Invoice.public_id == public_id, Invoice.merchant_id == merchant.id)
+    )
+    row = result.first()
+    if row is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"code": "invoice_not_found", "message": "инвойс не найден"},
+        )
+    invoice, address = row
+    try:
+        await cancel_invoice(session, invoice)
+    except InvoiceError as exc:
+        # 409: состояние счёта не позволяет действие. Это не ошибка клиента
+        # в запросе и не поломка сервера — пересказываем причину как есть.
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"code": "invoice_not_cancellable", "message": str(exc)},
+        ) from exc
     return InvoiceResponse.from_invoice(invoice, address)
 
 

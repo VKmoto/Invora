@@ -158,18 +158,42 @@ def payments_menu(
     return builder.as_markup()
 
 
-def invoice_card_menu(*, invoice_id: int) -> InlineKeyboardMarkup:
+def invoice_card_menu(
+    *, invoice_id: int, cancellable: bool = False
+) -> InlineKeyboardMarkup:
     """Кнопки карточки счёта.
 
     «Обновить» обновляет ИМЕННО карточку: состояние счёта меняется само
     (пришёл платёж, набрались подтверждения), и самая частая причина нажать
     кнопку — узнать, не изменилось ли что-то здесь. Кнопка, которая уводила бы
     при этом в список, заставляла бы возвращаться обратно.
+
+    «Отменить» показывается только у счёта, который ещё ждёт оплату: у счёта
+    с пришедшими деньгами отмена разорвала бы связь с платежом, и кнопка,
+    ведущая в отказ, хуже её отсутствия.
     """
     builder = InlineKeyboardBuilder()
     builder.button(text="🔄 Обновить", callback_data=f"pay:card:{invoice_id}")
+    if cancellable:
+        builder.button(
+            text="🚫 Отменить счёт", callback_data=f"pay:cancel_ask:{invoice_id}"
+        )
     builder.button(text="◀️ К платежам", callback_data="pay:list:0")
     builder.button(text="🏠 В меню", callback_data="menu:main")
+    builder.adjust(1)
+    return builder.as_markup()
+
+
+def invoice_cancel_confirm(*, invoice_id: int) -> InlineKeyboardMarkup:
+    """Подтверждение отмены счёта.
+
+    Отмена не трогает деньги, но убивает ссылку, по которой клиент собирался
+    платить. Поэтому спрашиваем — и второй кнопкой оставляем возможность
+    передумать, а не «отмена отмены» через главное меню.
+    """
+    builder = InlineKeyboardBuilder()
+    builder.button(text="🚫 Да, отменить", callback_data=f"pay:cancel:{invoice_id}")
+    builder.button(text="Оставить", callback_data=f"pay:card:{invoice_id}")
     builder.adjust(1)
     return builder.as_markup()
 

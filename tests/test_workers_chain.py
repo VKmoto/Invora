@@ -498,7 +498,9 @@ class TestConfirmer:
 
         assert result.invoices_paid == 1
         assert result.notifications_queued == 1
-        assert result.hashes_checked == 1
+        # Две сверки хеша: одна перед подтверждением (чтобы не подтвердить
+        # перевод из выброшенного блока), вторая — по окну проверки реоргов.
+        assert result.hashes_checked == 2
         async with session_factory() as session:
             invoice = await session.get(Invoice, invoice_id)
             assert invoice.status is InvoiceStatus.PAID
@@ -575,26 +577,24 @@ class TestConfirmer:
             assert EVENT_PAYMENT_CONFIRMED in kinds
             assert EVENT_PAYMENT_REVERTED in kinds
 
-    async def test_reorg_at_the_threshold_is_caught_in_the_same_pass(
+    async def test_reorg_at_the_threshold_is_caught_before_confirmation(
         self, session_factory, secret_box, fake_tron
     ) -> None:
-        """Откат блока, случившийся ДО подтверждения, тоже ловится — и сразу.
+        """Откат блока, случившийся ДО подтверждения, ловится — и БЕЗ «оплачено».
 
         ЗАЧЕМ ОТДЕЛЬНАЯ ПРОВЕРКА. Подтверждения считаются арифметикой
         от вершины цепи: `latest − блок + 1`. Значит перевод из блока, который
-        сеть уже выбросила, по высоте дойдёт до порога и будет подтверждён —
-        как будто ничего не случилось. Утешает только то, что в ТОМ ЖЕ проходе
-        конфирмер сверяет хеш блока подтверждённого перевода и откатывает его.
+        сеть уже выбросила, по высоте дойдёт до порога и был бы подтверждён —
+        как будто ничего не случилось. Раньше так и было: перевод подтверждался,
+        мерчанту уходило `payment.confirmed`, и только потом, в том же проходе,
+        сверка хешей откатывала платёж и отправляла `payment.reverted`.
+        Мерчант, выдающий товар автоматически по первому событию, успевал
+        его выдать.
 
-        Здесь это свойство закреплено, потому что от него зависит цена ошибки:
-        если однажды проверка хешей начнёт смотреть только на «старые»
-        подтверждённые переводы, ложное «товар можно выдавать» вернётся,
-        а заметить его будет нечем.
-
-        Остаточный риск при этом остаётся и назван честно: в очереди вебхуков
-        оказываются ОБА события — `payment.confirmed` и `payment.reverted`
-        (`invoice_events` хранит переход paid → pending), поэтому мерчант,
-        выдающий товар автоматически по первому событию, успевает его выдать.
+        Теперь хеш сверяется ДО подтверждения, и мерчант не получает
+        `payment.confirmed` вовсе: только `payment.reverted`. Проверка
+        закрепляет именно это — от неё зависит цена ошибки, а заметить
+        возврат прежнего поведения было бы нечем.
         """
         await seed(session_factory, secret_box=secret_box, webhook=True)
         invoice_id, amount_raw, _ = await make_invoice(
@@ -614,12 +614,13 @@ class TestConfirmer:
         client = fake_tron(latest=68, hashes={50: "hash-50-REORGED"})
         result = await Confirmer(session_factory=session_factory, client=client).run_once()
 
-        assert result.invoices_paid == 1, "перевод дошёл до порога по высоте"
+        assert result.invoices_paid == 0, "подтверждён перевод из выброшенного блока"
+        assert result.transactions_confirmed == 0
         assert result.transactions_reorged == 1, "откат не пойман"
 
         async with session_factory() as session:
             invoice = await session.get(Invoice, invoice_id)
-            # Никакого «оплачено» не остаётся: откат случился в том же проходе.
+            # Никакого «оплачено» не остаётся: откат случился до подтверждения.
             assert invoice.status is InvoiceStatus.PENDING
             assert invoice.paid_at is None
             assert invoice.received_raw == 0
@@ -628,8 +629,55 @@ class TestConfirmer:
                 d.event_type
                 for d in (await session.execute(select(WebhookDelivery))).scalars()
             ]
-            assert EVENT_PAYMENT_CONFIRMED in kinds
-            assert EVENT_PAYMENT_REVERTED in kinds
+            # Только откат: «товар можно выдавать» по этому переводу
+            # не уходило вовсе — в этом и смысл сверки до подтверждения.
+            assert kinds == [EVENT_PAYMENT_REVERTED], kinds
+
+    async def test_confirmation_waits_when_the_hash_cannot_be_read(
+        self, session_factory, fake_tron
+    ) -> None:
+        """Хеш не прочитан — подтверждение придерживается, а не гадается.
+
+        По сбою узла откатывать нельзя: так теряются настоящие деньги. Вслепую
+        подтверждать тоже нельзя: так выдаётся товар по деньгам, которых в цепи
+        уже нет. Поэтому подтверждение ждёт — но не бесконечно: после запаса
+        оно всё же происходит, с записью в журнал «подтверждено без проверки».
+        Иначе молчание узла остановило бы подтверждения вовсе.
+        """
+        from invora.workers.confirmer import UNVERIFIED_HASH_GRACE_BLOCKS
+
+        await seed(session_factory)
+        invoice_id, amount_raw, _ = await make_invoice(
+            session_factory, confirmations_required=19
+        )
+        block = transfer(amount_raw, block_number=50, block_hash="hash-50")
+        await ChainMatcher(
+            session_factory=session_factory,
+            client=fake_tron(latest=50, blocks={49: [], 50: [block]}),
+            start_lag=1,
+            safe_lag=0,
+        ).scan_once()
+
+        # Узел отвечает, но хеша не отдаёт: спросить нечего.
+        client = fake_tron(latest=68, hashes={50: None})
+        confirmer = Confirmer(session_factory=session_factory, client=client)
+
+        held = await confirmer.run_once()
+
+        assert held.invoices_paid == 0, "подтверждено вслепую"
+        assert held.transactions_reorged == 0, "откат по незнанию"
+        async with session_factory() as session:
+            invoice = await session.get(Invoice, invoice_id)
+            assert invoice.status is InvoiceStatus.CONFIRMING
+
+        # Запас исчерпан: подтверждаем, но это видно в журнале.
+        client.latest = 68 + UNVERIFIED_HASH_GRACE_BLOCKS
+        released = await confirmer.run_once()
+
+        assert released.invoices_paid == 1
+        async with session_factory() as session:
+            invoice = await session.get(Invoice, invoice_id)
+            assert invoice.status is InvoiceStatus.PAID
 
     async def test_repeated_run_does_not_double_revert(
         self, session_factory, secret_box, fake_tron

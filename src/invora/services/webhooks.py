@@ -230,14 +230,25 @@ async def list_deliveries(
     return list((await session.execute(statement)).scalars().all())
 
 
-async def count_failed_deliveries(session: AsyncSession, merchant: Merchant) -> int:
+async def count_deliveries(
+    session: AsyncSession, merchant: Merchant, *, status: DeliveryStatus
+) -> int:
+    """Сколько доставок мерчанта в таком состоянии.
+
+    Отдельный запрос на состояние, а не «общее число и вычитание»: состояний
+    три, и вычитание рано или поздно посчитало бы одно из них дважды.
+    """
     result = await session.execute(
         select(func.count(WebhookDelivery.id)).where(
             WebhookDelivery.merchant_id == merchant.id,
-            WebhookDelivery.status == DeliveryStatus.FAILED,
+            WebhookDelivery.status == status,
         )
     )
     return int(result.scalar() or 0)
+
+
+async def count_failed_deliveries(session: AsyncSession, merchant: Merchant) -> int:
+    return await count_deliveries(session, merchant, status=DeliveryStatus.FAILED)
 
 
 async def get_delivery(

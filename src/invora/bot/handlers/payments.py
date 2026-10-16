@@ -25,7 +25,7 @@ from invora.core.assets import UnknownAsset, get_asset
 from invora.core.config import Settings
 from invora.core.money import to_raw
 from invora.db.models import InvoiceStatus, Merchant
-from invora.services.invoices import create_invoice
+from invora.services.invoices import InvoiceError, cancel_invoice, create_invoice
 from invora.services.merchants import (
     MerchantError,
     invoice_card,
@@ -79,9 +79,64 @@ async def show_card(
         await ui.safe_edit(
             callback.message,
             texts.invoice_card_text(card),
-            keyboards.invoice_card_menu(invoice_id=card.invoice.id),
+            _card_markup(card),
         )
     await callback.answer()
+
+
+@router.callback_query(F.data.startswith("pay:cancel_ask:"))
+async def ask_cancel(
+    callback: CallbackQuery, session: AsyncSession, merchant: Merchant
+) -> None:
+    """Спросить подтверждение перед отменой счёта."""
+    invoice_id = _id_of(callback.data.rsplit(":", 1)[1])
+    try:
+        card = await invoice_card(session, merchant, invoice_id=invoice_id)
+    except MerchantError as exc:
+        await callback.answer(str(exc)[: ui.ALERT_LIMIT], show_alert=True)
+        return
+    if card.invoice.status is not InvoiceStatus.PENDING:
+        # Состояние изменилось между показом карточки и нажатием: у счёта
+        # с пришедшими деньгами отмена разорвала бы связь с платежом.
+        await callback.answer(
+            "Отменить можно только счёт, который ждёт оплату: обновите карточку",
+            show_alert=True,
+        )
+        return
+    if callback.message is not None:
+        await ui.safe_edit(
+            callback.message,
+            texts.invoice_cancel_ask_text(card),
+            keyboards.invoice_cancel_confirm(invoice_id=card.invoice.id),
+        )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("pay:cancel:"))
+async def cancel_card(
+    callback: CallbackQuery, session: AsyncSession, merchant: Merchant
+) -> None:
+    """Отменить счёт и показать карточку уже в новом состоянии."""
+    invoice_id = _id_of(callback.data.rsplit(":", 1)[1])
+    try:
+        card = await invoice_card(session, merchant, invoice_id=invoice_id)
+    except MerchantError as exc:
+        await callback.answer(str(exc)[: ui.ALERT_LIMIT], show_alert=True)
+        return
+    try:
+        await cancel_invoice(session, card.invoice)
+    except InvoiceError as exc:
+        await callback.answer(str(exc)[: ui.ALERT_LIMIT], show_alert=True)
+        return
+    # Карточка перечитывается: показывать состояние, которого уже нет, нельзя.
+    card = await invoice_card(session, merchant, invoice_id=invoice_id)
+    if callback.message is not None:
+        await ui.safe_edit(
+            callback.message,
+            texts.invoice_card_text(card),
+            _card_markup(card),
+        )
+    await callback.answer("Счёт отменён")
 
 
 @router.callback_query(F.data == "pay:find")
@@ -135,7 +190,7 @@ async def receive_number(
     await ui.say(
         message,
         texts.invoice_card_text(card),
-        reply_markup=keyboards.invoice_card_menu(invoice_id=card.invoice.id),
+        reply_markup=_card_markup(card),
     )
 
 
@@ -333,3 +388,15 @@ def _id_of(value: str) -> int:
         return max(0, int(value))
     except (TypeError, ValueError):
         return 0
+
+
+def _card_markup(card):  # noqa: ANN001, ANN202 — карточка счёта
+    """Клавиатура карточки счёта: отмена — только у ждущего оплату.
+
+    Признак берётся из САМОГО счёта, а не из callback-данных: состояние
+    меняется само, и кнопка «отменить» у оплаченного счёта вела бы в отказ.
+    """
+    return keyboards.invoice_card_menu(
+        invoice_id=card.invoice.id,
+        cancellable=card.invoice.status is InvoiceStatus.PENDING,
+    )

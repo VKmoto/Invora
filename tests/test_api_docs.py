@@ -60,6 +60,7 @@ class TestGuidePage:
         body = client.get("/docs").text
         for endpoint in (
             "POST /v1/invoices",
+            "POST /v1/invoices/{public_id}/cancel",
             "GET /v1/invoices/{public_id}",
             "POST /v1/stars/payments",
             "POST /v1/stars/refunds",

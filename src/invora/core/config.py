@@ -63,7 +63,6 @@ class Settings(BaseSettings):
     )
 
     env: Literal["local", "staging", "production"] = "local"
-    debug: bool = False
     log_level: str = "INFO"
 
     database_url: str = "sqlite+aiosqlite:///./.dev/invora.db"
