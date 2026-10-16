@@ -167,12 +167,11 @@ async def receive_address(
         return
 
     await state.clear()
-    # Экран с просьбой прислать адрес своё отработал: убираем его, иначе он
-    # остаётся висеть рядом с сообщением об успехе — два экрана про одно
-    # действие. Проверено на живом использовании: так и выглядело.
-    if message.bot is not None and message.chat is not None:
-        await ui.drop_screen(message.bot, message.chat.id)
-    await ui.say(
+    # Экран с просьбой прислать адрес своё отработал: `finish_scenario`
+    # убирает его и показывает итог. Иначе приглашение остаётся висеть рядом
+    # с сообщением об успехе — два экрана про одно действие. Проверено
+    # на живом использовании: так и выглядело.
+    await ui.finish_scenario(
         message, texts.wallet_added_text(wallet), reply_markup=keyboards.back_to_menu()
     )
 

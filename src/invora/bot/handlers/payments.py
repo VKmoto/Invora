@@ -295,7 +295,7 @@ async def create_manual_invoice(
     wallet = await _own_wallet(session, merchant, data.get("invoice_wallet_id"))
     if wallet is None:
         await state.clear()
-        await ui.say(
+        await ui.finish_scenario(
             message,
             "Кошелёк больше не доступен — начните заново.",
             reply_markup=keyboards.back_to_menu(),
@@ -305,7 +305,7 @@ async def create_manual_invoice(
         asset = get_asset(wallet.network, wallet.asset)
     except UnknownAsset as exc:
         await state.clear()
-        await ui.say(
+        await ui.finish_scenario(
             message,
             f"⚠️ {texts.esc(str(exc))}",
             reply_markup=keyboards.back_to_menu(),
@@ -326,7 +326,7 @@ async def create_manual_invoice(
         used = await manual_invoices_count(session, merchant.id)
         if used >= settings.manual_invoice_limit:
             await state.clear()
-            await ui.say(
+            await ui.finish_scenario(
                 message,
                 texts.manual_invoices_exhausted_text(
                     limit=settings.manual_invoice_limit
@@ -351,9 +351,10 @@ async def create_manual_invoice(
         )
     except (BillingError, AttributionError) as exc:
         # Тарифный отказ или исчерпанная ёмкость сумм — не поломка: мерчант
-        # должен увидеть причину, а не пустой экран.
+        # должен увидеть причину, а не пустой экран. Сценарий на этом кончился,
+        # поэтому приглашение убираем вместе с ним.
         await state.clear()
-        await ui.say(
+        await ui.finish_scenario(
             message,
             f"⛔️ {texts.esc(str(exc))}",
             reply_markup=keyboards.back_to_menu(),
@@ -362,10 +363,13 @@ async def create_manual_invoice(
 
     await state.clear()
     # Фиксация до ответа: показывать счёт, которого нет в базе, нельзя —
-    # мерчант заплатит по нему и не найдёт.
+    # мерчант заплатит по нему и не найдёт. Приглашение ввести сумму было
+    # экраном, поэтому убирается: `finish_scenario`.
     await session.commit()
     card = await invoice_card(session, merchant, invoice_id=invoice.id)
-    await ui.say(message, texts.invoice_card_text(card), reply_markup=_card_markup(card))
+    await ui.finish_scenario(
+        message, texts.invoice_card_text(card), reply_markup=_card_markup(card)
+    )
 
 
 @router.callback_query(F.data == "pay:find")
@@ -416,7 +420,10 @@ async def receive_number(
         )
         return
     await state.clear()
-    await ui.say(
+    # Приглашение «пришлите номер» было экраном: `finish_scenario` убирает
+    # его и показывает карточку счёта. Иначе приглашение висело бы рядом
+    # с найденным счётом — и предлагало то, что уже сделано.
+    await ui.finish_scenario(
         message,
         texts.invoice_card_text(card),
         reply_markup=_card_markup(card),

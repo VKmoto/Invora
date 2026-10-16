@@ -283,6 +283,31 @@ class TestClient:
         assert native.symbol == "SOL"
         assert rows[0].error is None
 
+    async def test_zero_balance_token_is_still_shown(self) -> None:
+        """Токен с нулём показывается: это актив, который мы принимаем.
+
+        Найдено на живом использовании. Раньше строка токена с нулём
+        пряталась, и на свежем адресе приёма было видно только «0 SOL» —
+        владелец решил, что сервис принимает монету сети, а не USDT, которым
+        мы на самом деле торгуем.
+        """
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            body = json.loads(request.content)
+            if body["method"] == "getBalance":
+                return rpc_response({"context": {"slot": 1}, "value": 0})
+            if body["method"] == "getTokenAccountsByOwner":
+                return rpc_response({"context": {"slot": 1}, "value": []})
+            raise AssertionError(body["method"])
+
+        rows = await self.make_client(handler).balances(
+            {OWNER}, tokens=[(USDC_MINT, "USDC", 6)]
+        )
+
+        assert [item.symbol for item in rows[0].balances] == ["SOL", "USDC"]
+        assert rows[0].balances[1].amount_raw == 0
+        assert rows[0].error is None
+
     async def test_absent_native_balance_is_an_error_not_zero(self) -> None:
         """Отсутствие ответа — это «не прочитано», а не пустой кошелёк."""
 

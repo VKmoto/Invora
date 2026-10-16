@@ -575,15 +575,19 @@ class TonClient:
                 except ChainError as exc:
                     errors.append(f"{symbol}: {exc}")
                     continue
-                if amount:
-                    balances.append(
-                        Balance(
-                            contract=contract,
-                            amount_raw=amount,
-                            decimals=decimals,
-                            symbol=symbol,
-                        )
+                # ТОКЕН ПОКАЗЫВАЕТСЯ ВСЕГДА, даже когда на счету ноль.
+                # Это актив, который мы принимаем в оплату, и строка
+                # «0.000000 USDT» — нужная: её отсутствие читается как «этот
+                # адрес вообще не для USDT», а монета сети, наоборот, видна
+                # отдельной строкой и в оплату не идёт.
+                balances.append(
+                    Balance(
+                        contract=contract,
+                        amount_raw=amount,
+                        decimals=decimals,
+                        symbol=symbol,
                     )
+                )
 
             result.append(
                 AddressBalance(

@@ -43,6 +43,7 @@ USDT = Asset(
 )
 ADMIN_ID = 777
 OTHER_ID = 555
+USDT_CONTRACT = USDT.contract
 
 #: Настройки владельца: обработчику они нужны, чтобы назвать в журнале список
 #: настроенных ID. Первое, что проверяют при «пульт не открывается», — этот список.
@@ -673,6 +674,114 @@ class TestUnmatchedScreens:
                 invoice_public_id=invoice.public_id,
                 admin_id=ADMIN_ID,
             )
+
+
+class TestVaultFlow:
+    """Добавление нашего адреса: адрес принимается, экран не остаётся."""
+
+    async def test_adding_our_address_removes_the_prompt(self, session) -> None:
+        """Экран «Запоминаю адрес…» не должен висеть рядом с успехом.
+
+        Найдено на живом использовании: после добавления адреса в переписке
+        оставались и приглашение прислать адрес, и сообщение об успехе — два
+        экрана про одно действие, причём верхний предлагал сделать то, что уже
+        сделано. Та же ошибка раньше была в сценарии кошелька мерчанта.
+        """
+        callback = FakeCallbackQuery(data="admin:vault_add")
+        state = FakeState()
+        await admin.vault_choose_network(callback, state, True)
+        prompt_id = callback.message.message_id
+
+        callback.data = "admin:vault_net:tron"
+        await admin.vault_ask_address(callback, state, True)
+
+        address_message = FakeMessage(text=USDT_CONTRACT, message_id=101)
+        await admin.vault_receive_address(address_message, state, True)
+
+        label_message = FakeMessage(text="Приём оплат", message_id=102)
+        await admin.vault_receive_label(label_message, state, session, True)
+
+        assert (label_message.chat_id, prompt_id) in label_message.bot.deleted, (
+            "экран с приглашением прислать адрес остался в переписке"
+        )
+        assert state.state is None
+        assert "Адрес запомнен" in label_message.last_sent.text
+        # Наш адрес — это и адрес приёма оплаты за пакеты: об этом сказано
+        # прямо, иначе владелец не свяжет своё действие с появлением кнопки
+        # «оплатить криптой».
+        assert "стал адресом приёма" in label_message.last_sent.text
+
+
+class TestVaultBalanceText:
+    """Балансы на экране адресов: сначала то, что принимаем, потом комиссия."""
+
+    @staticmethod
+    def _row(balances):  # noqa: ANN001, ANN202
+        from invora.services.vault import WatchedRow
+
+        return WatchedRow(
+            id=1,
+            network="tron",
+            address=USDT_CONTRACT,
+            label="TRON приём платежей",
+            kind="ours",
+            is_active=True,
+            created_at=utcnow(),
+            balances=balances,
+        )
+
+    def test_accepted_asset_comes_first(self) -> None:
+        """«0 TRX» вместо USDT — ровно то, на что пожаловался владелец."""
+        from invora.bot import admin_texts
+        from invora.chains.base import Balance
+
+        lines = admin_texts.balance_lines(
+            [
+                Balance(contract="", amount_raw=0, decimals=6, symbol="TRX"),
+                Balance(contract=USDT_CONTRACT, amount_raw=0, decimals=6, symbol="USDT"),
+            ]
+        )
+
+        assert "USDT" in lines[0], lines
+        assert "TRX" in lines[1] and "только на комиссию" in lines[1], lines
+
+    def test_screen_names_what_we_accept(self) -> None:
+        from invora.bot import admin_texts
+        from invora.chains.base import Balance
+
+        row = self._row(
+            [
+                Balance(contract="", amount_raw=0, decimals=6, symbol="TRX"),
+                Balance(contract=USDT_CONTRACT, amount_raw=0, decimals=6, symbol="USDT"),
+            ]
+        )
+
+        text = admin_texts.vault_text([row], [])
+
+        assert "0.000000 USDT" in text, "принятый актив не показан"
+        assert "Принимаем USDT" in text
+        assert "только на комиссию" in text
+
+    def test_card_shows_the_same_order(self) -> None:
+        from invora.bot import admin_texts
+        from invora.chains.base import Balance
+
+        row = self._row(
+            [
+                Balance(contract="", amount_raw=0, decimals=6, symbol="TRX"),
+                Balance(
+                    contract=USDT_CONTRACT,
+                    amount_raw=5_000_000,
+                    decimals=6,
+                    symbol="USDT",
+                ),
+            ]
+        )
+
+        text = admin_texts.vault_card_text(row, [], None)
+
+        assert text.index("USDT") < text.index("TRX")
+        assert "5.000000 USDT" in text
 
 
 class TestQueue:

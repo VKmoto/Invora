@@ -121,7 +121,9 @@ async def receive_url(
         return
 
     await state.clear()
-    await ui.say(
+    # Приглашение «пришлите URL» было экраном: убираем его и показываем итог,
+    # иначе оно висело бы рядом и предлагало уже сделанное.
+    await ui.finish_scenario(
         message,
         texts.webhook_text(merchant, secret=setup.secret if setup else None),
         reply_markup=keyboards.webhook_menu(merchant),

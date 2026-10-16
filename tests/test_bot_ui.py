@@ -24,6 +24,44 @@ from invora.bot import ui
 from tests.bot_fakes import FakeMessage
 
 
+class TestFinishScenario:
+    """Конец сценария с вводом текста: приглашение уходит, итог остаётся."""
+
+    async def test_prompt_screen_is_removed(self) -> None:
+        """Иначе приглашение висит рядом с успехом и предлагает сделанное.
+
+        Ошибка находилась на живом использовании по очереди в каждом сценарии:
+        кошелёк, адрес пульта, поиск счёта, вебхук, счёт из меню. Здесь
+        проверяется сам механизм, а в тестах сценариев — что им пользуются.
+        """
+        screen = FakeMessage()
+        await ui.safe_edit(screen, "Пришлите адрес")
+        assert ui.known_screen(screen.chat_id) == screen.message_id
+
+        answer = FakeMessage(message_id=200)
+        await ui.finish_scenario(answer, "Готово")
+
+        assert (answer.chat_id, screen.message_id) in answer.bot.deleted
+        assert answer.last_sent.text == "Готово"
+
+    async def test_finishing_without_a_screen_is_not_an_error(self) -> None:
+        """Сценарий мог начаться с команды: экрана тогда нет вовсе."""
+        answer = FakeMessage()
+
+        await ui.finish_scenario(answer, "Готово")
+
+        assert answer.bot.deleted == []
+        assert answer.last_sent.text == "Готово"
+
+    async def test_the_result_is_a_notice_not_a_screen(self) -> None:
+        """Итог сценария должен исчезнуть при следующем действии."""
+        answer = FakeMessage(message_id=200)
+        sent = await ui.finish_scenario(answer, "Готово")
+
+        assert sent is not None
+        assert ui.known_transient(answer.chat_id) == sent.message_id
+
+
 class TestTransientNotices:
     async def test_new_notice_removes_the_previous_one(self) -> None:
         message = FakeMessage()

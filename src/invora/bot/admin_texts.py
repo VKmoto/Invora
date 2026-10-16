@@ -330,6 +330,35 @@ def queue_text(state: QueueState) -> str:
     return "\n".join(lines)
 
 
+def balance_lines(balances: list) -> list[str]:  # noqa: ANN001
+    """Строки балансов: сначала то, что мы принимаем, потом монета сети.
+
+    ПОЧЕМУ ТАКОЙ ПОРЯДОК И ПОЧЕМУ НИЧЕГО НЕ ПРЯЧЕТСЯ. Адрес приёма существует
+    ради USDT, а монета сети (TRX, BNB, TON, SOL) в оплату не идёт вовсе —
+    она лишь отвечает на вопрос «есть ли чем оплатить комиссию». Раньше строка
+    токена с нулём пряталась, и на свежем адресе было видно ровно «0 TRX»:
+    владелец справедливо решил, что сервис принимает не то, что обещано.
+    Теперь принятый актив виден всегда, а монета сети подписана честно.
+
+    Разделение делается по контракту: пустой контракт — это монета сети
+    (`chains/base.py`, поле `Balance.contract`).
+    """
+    accepted = [item for item in balances if item.contract]
+    native = [item for item in balances if not item.contract]
+    lines: list[str] = []
+    for item in accepted:
+        lines.append(
+            f"   💰 {esc(format_raw(item.amount_raw, item.decimals))} "
+            f"{esc(item.symbol)}"
+        )
+    for item in native:
+        lines.append(
+            f"   ⛽ {esc(format_raw(item.amount_raw, item.decimals))} "
+            f"{esc(item.symbol)} <i>— монета сети, только на комиссию</i>"
+        )
+    return lines
+
+
 def vault_text(rows: list, business: list) -> str:  # noqa: ANN001
     """Экран «наши адреса»: что помним и сколько на этом лежит."""
     lines = ["💼 <b>Наши адреса</b>", ""]
@@ -352,16 +381,17 @@ def vault_text(rows: list, business: list) -> str:  # noqa: ANN001
         lines.append(f"{mark} <b>{esc(row.title)}</b>")
         lines.append(f"   <code>{esc(row.address)}</code>")
         if row.balances:
-            for balance in row.balances:
-                amount = format_raw(balance.amount_raw, balance.decimals)
-                lines.append(f"   💰 {esc(amount)} {esc(balance.symbol)}")
+            lines += balance_lines(row.balances)
         elif not row.error:
             lines.append("   💰 пусто")
         if row.error:
             lines.append(f"   ⚠️ {esc(row.error[:160])}")
     lines += [
         "",
-        "<i>Балансы читаются у сети при каждом открытии экрана. "
+        "<i>Принимаем USDT (в Solana — USDT и USDC): это и есть оплата. "
+        "Монета сети показана отдельно — она нужна только на комиссию "
+        "и в оплату не идёт.\n"
+        "Балансы читаются у сети при каждом открытии экрана. "
         "Отправлять средства сервис не умеет: ключей от адресов у него нет.</i>",
     ]
     return "\n".join(lines)
@@ -377,9 +407,7 @@ def vault_card_text(row, events: list, error: str | None) -> str:  # noqa: ANN00
     ]
     if row.balances:
         lines.append("<b>Сейчас на адресе</b>")
-        for balance in row.balances:
-            amount = format_raw(balance.amount_raw, balance.decimals)
-            lines.append(f"   💰 {esc(amount)} {esc(balance.symbol)}")
+        lines += balance_lines(row.balances)
     else:
         lines.append("Баланс прочитать не удалось.")
     if row.error:

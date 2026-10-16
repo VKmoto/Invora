@@ -253,7 +253,8 @@ class EvmClient:
 
         Монета сети показывается всегда, даже когда на счету ноль: без BNB
         адрес не оплатит комиссию, и «0 BNB» — это предупреждение, а не
-        пустая строка. Токены с нулём не показываются.
+        пустая строка. Токен тоже показывается всегда: это актив, который
+        мы принимаем в оплату, и ноль на нём — нужная строка.
         """
         result: list[AddressBalance] = []
         for raw in sorted(addresses):
@@ -286,15 +287,19 @@ class EvmClient:
                 except ChainError as exc:
                     errors.append(f"{symbol}: {exc}")
                     continue
-                if amount:
-                    balances.append(
-                        Balance(
-                            contract=contract,
-                            amount_raw=amount,
-                            decimals=decimals,
-                            symbol=symbol,
-                        )
+                # ТОКЕН ПОКАЗЫВАЕТСЯ ВСЕГДА, даже когда на счету ноль.
+                # Это актив, который мы принимаем в оплату, и строка
+                # «0.000000 USDT» — нужная: её отсутствие читается как «этот
+                # адрес вообще не для USDT», а монета сети, наоборот, видна
+                # отдельной строкой и в оплату не идёт.
+                balances.append(
+                    Balance(
+                        contract=contract,
+                        amount_raw=amount,
+                        decimals=decimals,
+                        symbol=symbol,
                     )
+                )
 
             result.append(
                 AddressBalance(

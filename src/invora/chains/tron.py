@@ -644,8 +644,12 @@ class TronClient:
 
         Монета сети показывается ВСЕГДА, даже когда на счету ноль: без TRX
         адрес не может оплатить комиссию, и «0 TRX» — это не пустая строка,
-        а предупреждение. Токены с нулём не показываются: их перечисление
-        ничего не сообщает.
+        а предупреждение.
+
+        ТОКЕН ТОЖЕ ПОКАЗЫВАЕТСЯ ВСЕГДА, и это исправление: раньше строка
+        с нулём пряталась, и адрес приёма выглядел как «0 TRX» — то есть
+        как адрес для монеты сети, хотя принимает он USDT. Актив, который
+        мы принимаем, обязан быть виден и с нулём.
         """
         result: list[AddressBalance] = []
         for raw in sorted(addresses):
@@ -678,15 +682,19 @@ class TronClient:
                 except ChainError as exc:
                     errors.append(f"{symbol}: {exc}")
                     continue
-                if amount:
-                    balances.append(
-                        Balance(
-                            contract=contract,
-                            amount_raw=amount,
-                            decimals=decimals,
-                            symbol=symbol,
-                        )
+                # ТОКЕН ПОКАЗЫВАЕТСЯ ВСЕГДА, даже когда на счету ноль.
+                # Это актив, который мы принимаем в оплату, и строка
+                # «0.000000 USDT» — нужная: её отсутствие читается как «этот
+                # адрес вообще не для USDT», а монета сети, наоборот, видна
+                # отдельной строкой и в оплату не идёт.
+                balances.append(
+                    Balance(
+                        contract=contract,
+                        amount_raw=amount,
+                        decimals=decimals,
+                        symbol=symbol,
                     )
+                )
 
             result.append(
                 AddressBalance(

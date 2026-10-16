@@ -312,12 +312,18 @@ class TestSearch:
         wallet = await _wallet(session, merchant)
         invoice = await _invoice(session, merchant, wallet)
         state = FakeState()
-        message = FakeMessage(text=invoice.public_id)
+        callback = FakeCallbackQuery(data="pay:find", message=FakeMessage())
+        await handler.ask_number(callback, state, merchant)
+        prompt_id = callback.message.message_id
+        message = FakeMessage(text=invoice.public_id, message_id=200)
 
         await handler.receive_number(message, state, session, merchant)
 
         assert invoice.public_id in message.last_sent.text
         assert state.clear_calls == 1
+        # Приглашение «пришлите номер» было экраном: оно обязано уйти,
+        # иначе рядом с найденным счётом висит просьба его найти.
+        assert (message.chat_id, prompt_id) in message.bot.deleted
 
     async def test_unknown_number_keeps_search_open(self, session, merchant) -> None:
         """Опечатка не должна заставлять начинать поиск заново."""
@@ -543,7 +549,8 @@ class TestManualInvoice:
         state = FakeState()
         callback = FakeCallbackQuery(data="menu:new_invoice", message=FakeMessage())
         await handler.new_invoice(callback, session, merchant, state, Settings(secret_key=""))
-        message = FakeMessage(text="1,5")
+        prompt_id = callback.message.message_id
+        message = FakeMessage(text="1,5", message_id=200)
 
         await handler.create_manual_invoice(message, state, session, merchant, Settings(secret_key=""))
 
@@ -554,6 +561,8 @@ class TestManualInvoice:
         # Дальше — обычная карточка: тем же экраном пользуется клиентский платёж.
         assert "Счёт" in message.last_sent.text
         assert f"pay:cancel_ask:{invoice.id}" in callback_data_of(message.last_sent.markup)
+        # Экран «пришлите сумму» убирается: он предлагал уже сделанное.
+        assert (message.chat_id, prompt_id) in message.bot.deleted
 
     async def test_bad_amount_keeps_the_dialog_open(self, session, merchant) -> None:
         """Опечатка в сумме не должна заставлять начинать заново."""

@@ -311,14 +311,16 @@ async def receive_invoice_number(
     if not is_admin:
         return
     row = await service.find_invoice(session, message.text or "")
+    # Приглашение «пришлите номер» было экраном: `finish_scenario` убирает его,
+    # иначе оно висело бы рядом с найденным счётом.
     if row is None:
-        await ui.say(
+        await ui.finish_scenario(
             message,
             "Инвойс с таким номером не найден.",
             reply_markup=keyboards.back_to_admin(),
         )
         return
-    await ui.say(
+    await ui.finish_scenario(
         message, texts.invoices_text([row], page=0, total=1, pages=1),
         reply_markup=keyboards.back_to_admin(),
     )
@@ -401,7 +403,7 @@ async def receive_bind(
     transfer_id = data.get("admin_transfer_id")
     if transfer_id is None:
         await state.clear()
-        await ui.say(
+        await ui.finish_scenario(
             message, "Сессия устарела, откройте раздел заново.",
             reply_markup=keyboards.back_to_admin(),
         )
@@ -425,7 +427,7 @@ async def receive_bind(
         return
 
     await state.clear()
-    await ui.say(
+    await ui.finish_scenario(
         message,
         f"✅ Перевод <b>#{transfer.id}</b> зачислен на инвойс "
         f"<code>{texts.esc(invoice.public_id)}</code> ({texts.esc(kind)}).",
@@ -594,7 +596,9 @@ async def vault_receive_label(
     address = data.get("vault_address")
     if not network or not address:
         await state.clear()
-        await ui.say(
+        # Приглашение «Запоминаю адрес…» тоже убираем: сценарий оборван,
+        # и оно больше ни к чему не ведёт.
+        await ui.finish_scenario(
             message, "Сессия устарела, откройте раздел заново.",
             reply_markup=keyboards.back_to_admin(),
         )
@@ -613,7 +617,9 @@ async def vault_receive_label(
             admin_id=_admin_id(message),
         )
     except service_vault.AdminError as exc:
-        await ui.say(
+        # Сценарий на этом заканчивается (состояние сбрасывается), поэтому
+        # приглашение тоже убираем: продолжать его нечем.
+        await ui.finish_scenario(
             message, f"⚠️ {texts.esc(str(exc))}",
             reply_markup=keyboards.back_to_admin(),
         )
@@ -622,11 +628,20 @@ async def vault_receive_label(
     # Фиксация до подтверждения: см. пояснение в vault_credit.
     await session.commit()
     await state.clear()
-    await ui.say(
+    # Экран «Запоминаю адрес…» своё отработал: `finish_scenario` убирает его,
+    # иначе он остаётся висеть рядом с сообщением об успехе — два экрана про
+    # одно действие, причём верхний предлагает прислать уже принятый адрес.
+    # Та же ошибка была в сценарии кошелька и нашлась на живом использовании.
+    await ui.finish_scenario(
         message,
         f"✅ Адрес запомнен: <b>{texts.esc(label or address[:20])}</b>\n"
         f"<code>{texts.esc(entry.address_norm)}</code>\n\n"
-        "Баланс появится на экране «Наши адреса».",
+        + (
+            "Он же стал адресом приёма оплаты за пакеты: в этой сети теперь "
+            "можно купить пакет криптой."
+            if entry.kind == WatchedKind.OURS
+            else "Баланс появится на экране «Наши адреса»."
+        ),
         reply_markup=keyboards.back_to_admin(),
     )
 

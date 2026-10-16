@@ -98,6 +98,7 @@ class TestWalletFlow:
 
         await wallets.start_add(callback, state)
         assert state.state is WalletForm.network
+        screen_id = callback.message.message_id
 
         callback.data = "wallet:net:tron"
         await wallets.choose_network(callback, state)
@@ -108,7 +109,7 @@ class TestWalletFlow:
         await wallets.choose_asset(callback, state)
         assert state.state is WalletForm.address
 
-        message = FakeMessage(text=USDT_CONTRACT)
+        message = FakeMessage(text=USDT_CONTRACT, message_id=200)
         await wallets.receive_address(message, state, session, merchant)
 
         assert state.state is None
@@ -116,6 +117,9 @@ class TestWalletFlow:
         stored = (await session.execute(select(Wallet))).scalars().all()
         assert len(stored) == 1
         assert stored[0].address_norm == USDT_CONTRACT
+        # Экран «пришлите адрес» убирается после успеха: иначе он висит рядом
+        # с подтверждением и предлагает прислать уже принятый адрес.
+        assert (message.chat_id, screen_id) in message.bot.deleted
 
     async def test_hex_address_is_normalized(self, session, merchant) -> None:
         from invora.chains.tron import b58check_decode
@@ -263,10 +267,12 @@ class TestKeysFlow:
 class TestWebhookFlow:
     async def test_set_url_issues_secret(self, session, merchant, secret_box) -> None:
         state = FakeState()
-        await webhook.ask_url(FakeCallbackQuery(data="hook:set"), state)
+        callback = FakeCallbackQuery(data="hook:set")
+        await webhook.ask_url(callback, state)
         assert state.state is WebhookForm.url
+        prompt_id = callback.message.message_id
 
-        message = FakeMessage(text=PUBLIC_URL)
+        message = FakeMessage(text=PUBLIC_URL, message_id=200)
         await webhook.receive_url(message, state, session, merchant, secret_box)
 
         assert state.state is None
@@ -274,6 +280,9 @@ class TestWebhookFlow:
         assert merchant.webhook_secret_enc is not None
         sent = message.last_sent.text
         assert "Секрет для проверки подписи" in sent
+        # Экран «пришлите URL» после успеха убирается: он предлагал то,
+        # что уже сделано.
+        assert (message.chat_id, prompt_id) in message.bot.deleted
 
     async def test_insecure_url_keeps_state(self, session, merchant, secret_box) -> None:
         state = FakeState()

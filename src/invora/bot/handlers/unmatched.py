@@ -89,7 +89,7 @@ async def receive_invoice(
     await ui.drop_incoming(message)
     if unmatched_id is None:
         await state.clear()
-        await ui.say(
+        await ui.finish_scenario(
             message,
             "Сессия устарела, откройте раздел заново.",
             reply_markup=keyboards.back_to_menu(),
@@ -113,7 +113,9 @@ async def receive_invoice(
         return
 
     await state.clear()
-    await ui.say(
+    # Приглашение «пришлите ID инвойса» было экраном: убираем его и
+    # показываем итог привязки.
+    await ui.finish_scenario(
         message,
         texts.unmatched_bound_text(transfer, invoice, kind),
         reply_markup=keyboards.back_to_menu(),
