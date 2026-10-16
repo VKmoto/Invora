@@ -211,6 +211,36 @@ class TestAddressesForPackages:
 
         assert await billing.service_wallets(session) == []
 
+    async def test_address_added_before_the_link_is_picked_up(self, session) -> None:
+        """Адрес мог быть в пульте ДО того, как появилась связь с приёмом.
+
+        Такие адреса остались бы только наблюдаемыми, и оплата пакета криптой
+        молча пропала бы: кнопка исчезла, а причины не видно нигде. Сверка
+        заводит кошельки по уже запомненным адресам — и она идемпотентна,
+        поэтому её можно звать при каждом открытии тарифа.
+        """
+        from invora.db.models import WatchedAddress
+        from invora.services import billing
+
+        session.add(
+            WatchedAddress(
+                network="tron",
+                address=TRON,
+                address_norm=TRON,
+                label="Приём",
+                kind=WatchedKind.OURS,
+            )
+        )
+        await session.flush()
+        assert await billing.service_wallets(session) == []
+
+        created = await service.sync_service_wallets(session)
+
+        assert created == 1
+        wallets = await billing.service_wallets(session)
+        assert [wallet.address_norm for wallet in wallets] == [TRON]
+        assert await service.sync_service_wallets(session) == 0
+
     async def test_forgetting_our_address_stops_offering_it(self, session) -> None:
         """Убрал адрес — значит и оплату на него больше не принимаем."""
         from invora.services import billing

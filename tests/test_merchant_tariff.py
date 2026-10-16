@@ -702,6 +702,33 @@ class TestTariffScreen:
         assert callback.last_answer[0], "бот промолчал вместо объяснения"
         assert (await session.execute(select(Invoice))).scalars().all() == []
 
+    async def test_address_remembered_earlier_is_enough_for_crypto(
+        self, session, merchant
+    ) -> None:
+        """Кошелёк приёма заводится по уже запомненному адресу.
+
+        Проверяется на экране тарифа: именно здесь исчезновение кнопки
+        «оплатить криптой» было бы заметно как «сервис сломался».
+        """
+        from invora.db.models import WatchedAddress, WatchedKind
+
+        session.add(
+            WatchedAddress(
+                network="tron",
+                address=COMPANY_ADDRESS,
+                address_norm=COMPANY_ADDRESS,
+                label="Приём оплат",
+                kind=WatchedKind.OURS,
+            )
+        )
+        await session.flush()
+        callback = FakeCallbackQuery(data="menu:tariff", message=FakeMessage())
+        settings = Settings(secret_key="")
+
+        await handler.show_tariff(callback, session, merchant, settings)
+
+        assert "tariff:pay:crypto:start" in str(callback.message.last_edit.markup)
+
     async def test_crypto_button_shows_the_invoice(self, session, merchant) -> None:
         callback = FakeCallbackQuery(
             data="tariff:pay:crypto:start", message=FakeMessage()

@@ -179,6 +179,50 @@ async def remember_address(
     return entry
 
 
+async def sync_service_wallets(session: AsyncSession) -> int:
+    """Привести кошельки приёма в соответствие с «нашими» адресами.
+
+    ЗАЧЕМ ОТДЕЛЬНАЯ СВЕРКА. Адреса в пульте могли быть добавлены РАНЬШЕ, чем
+    появилась связь «наш адрес = адрес приёма оплаты за пакеты». Тогда они
+    остались бы только наблюдаемыми, и оплата пакета криптой молча пропала бы:
+    кнопка исчезла, а причина не видна нигде. Сверка идемпотентна и запускается
+    там, где это важно: при открытии тарифа и перед выставлением счёта
+    на пакет.
+
+    Возвращает число адресов, по которым кошелёк пришлось завести.
+    """
+    rows = list(
+        (
+            await session.execute(
+                select(WatchedAddress).where(
+                    WatchedAddress.kind == WatchedKind.OURS,
+                    WatchedAddress.is_active.is_(True),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    created = 0
+    for row in rows:
+        try:
+            _wallet, was_created = await billing.ensure_service_wallet(
+                session, network=row.network, address=row.address_norm
+            )
+        except Exception as exc:  # noqa: BLE001 — адрес мог устареть, это не поломка
+            logger.warning(
+                "наш адрес %s в сети %s не стал кошельком приёма: %s",
+                row.address_norm[:16],
+                row.network,
+                exc,
+            )
+            continue
+        created += int(was_created)
+    if created:
+        logger.warning("кошельков приёма заведено сверкой: %s", created)
+    return created
+
+
 async def forget_address(
     session: AsyncSession, *, address_id: int, admin_id: int
 ) -> WatchedAddress:

@@ -30,6 +30,7 @@ from invora.core.tariffs import CURRENCY, find_package, format_price, packages
 from invora.db.models import Merchant
 from invora.services import billing
 from invora.services.billing import BillingError
+from invora.services.vault import sync_service_wallets
 
 logger = logging.getLogger(__name__)
 
@@ -67,6 +68,9 @@ async def show_tariff(
     # Каталог считается от настроенной цены за счёт, поэтому берётся один раз
     # на экран: показанные цены и цены в кнопках обязаны совпадать.
     catalog = packages()
+    # Сверка перед чтением: наши адреса могли быть добавлены в пульт раньше,
+    # чем появилась связь «наш адрес = адрес приёма оплаты за пакеты».
+    await sync_service_wallets(session)
     networks = _crypto_networks(await billing.service_wallets(session))
     if callback.message is not None:
         await ui.safe_edit(

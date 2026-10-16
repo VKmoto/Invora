@@ -401,7 +401,7 @@ async def service_merchant(session: AsyncSession, settings=None) -> Merchant:  #
 
 async def ensure_service_wallet(
     session: AsyncSession, *, network: str, address: str
-) -> Wallet:
+) -> tuple[Wallet, bool]:
     """Завести (или вернуть) наш кошелёк приёма в сети.
 
     НАШИ АДРЕСА ЖИВУТ В ПАНЕЛИ, А НЕ В ПЕРЕМЕННОЙ ОКРУЖЕНИЯ. Раньше адреса
@@ -416,7 +416,8 @@ async def ensure_service_wallet(
     в тех сетях, где такой адрес есть.
 
     Повторное добавление того же адреса — не ошибка: возвращается прежний
-    кошелёк, а отключённый снова включается.
+    кошелёк (и признак «создан сейчас», как у `create_invoice`), а отключённый
+    снова включается.
     """
     from invora.chains import normalize_address
 
@@ -433,7 +434,7 @@ async def ensure_service_wallet(
     if wallet is not None:
         wallet.is_active = True
         await session.flush()
-        return wallet
+        return wallet, False
     wallet = Wallet(
         merchant_id=merchant.id,
         network=network,
@@ -444,7 +445,7 @@ async def ensure_service_wallet(
     session.add(wallet)
     await session.flush()
     logger.info("наш кошелёк приёма в сети %s добавлен", network)
-    return wallet
+    return wallet, True
 
 
 async def service_wallets(session: AsyncSession) -> list[Wallet]:
@@ -533,9 +534,15 @@ async def create_topup_invoice(
     """
     # Импорт внутри функции, а не на уровне модуля: `services.invoices` сам
     # импортирует биллинг (списание идёт при создании счёта), и модульный
-    # импорт в обратную сторону замкнул бы круг.
+    # импорт в обратную сторону замкнул бы круг. По той же причине здесь
+    # и сверка кошельков: `services.vault` тоже импортирует биллинг.
     from invora.services.invoices import INVOICE_SOURCE_TOPUP, create_invoice
+    from invora.services.vault import sync_service_wallets
 
+    # Адрес мог быть добавлен в пульт раньше, чем появилась связь «наш адрес =
+    # адрес приёма»: без сверки счёт за пакет выставить было бы не на что,
+    # и мерчант увидел бы «оплата криптой не настроена» без причины.
+    await sync_service_wallets(session)
     wallet = await service_wallet(session, network)
     if wallet is None:
         raise BillingError(
