@@ -115,7 +115,7 @@ def demo_wallets_menu(wallets) -> InlineKeyboardMarkup:  # noqa: ANN001
     return builder.as_markup()
 
 
-def demo_menu(*, invoice_id: int, links=()) -> InlineKeyboardMarkup:  # noqa: ANN001
+def demo_menu(*, invoice_id: int, links=(), extra=()) -> InlineKeyboardMarkup:  # noqa: ANN001, ANN003
     """Кнопки тестового платежа: ссылки кошельков и проверка.
 
     Ссылки идут кнопкой, если это https-ссылка кошелька; сxeмы
@@ -129,6 +129,11 @@ def demo_menu(*, invoice_id: int, links=()) -> InlineKeyboardMarkup:  # noqa: AN
         builder.button(
             text=t("btn.wallet_open", wallet=wallet_title(link.wallet)), url=link.url
         )
+    # Схемы (`ethereum:`, `solana:`, `ton://`, `trust://`) — через наш редирект:
+    # сама схема кнопкой не ставится, а https-адрес редиректа ставится и уводит
+    # в кошелёк (см. `core.go_links`).
+    for title, url in extra:
+        builder.button(text=t("btn.wallet_open", wallet=title), url=url)
     builder.button(
         text=t("btn.check"), callback_data=f"demo:check:{invoice_id}"
     )
@@ -189,7 +194,7 @@ def tariff_networks(*, package_id: str, networks: Sequence[str]) -> InlineKeyboa
     return builder.as_markup()
 
 
-def topup_menu(*, package_id: str, links=()) -> InlineKeyboardMarkup:  # noqa: ANN001
+def topup_menu(*, package_id: str, links=(), extra=()) -> InlineKeyboardMarkup:  # noqa: ANN001, ANN003
     """Кнопки счёта на оплату пакета.
 
     Кроме «я оплатил» здесь ссылки на кошельки — те, что помещаются в кнопку,
@@ -204,6 +209,8 @@ def topup_menu(*, package_id: str, links=()) -> InlineKeyboardMarkup:  # noqa: A
         builder.button(
             text=t("btn.wallet_open", wallet=wallet_title(link.wallet)), url=link.url
         )
+    for title, url in extra:
+        builder.button(text=t("btn.wallet_open", wallet=title), url=url)
     builder.button(
         text=t("btn.i_paid"), callback_data=f"tariff:check:{package_id}"
     )

@@ -734,11 +734,15 @@ class TestTariffScreen:
             data="tariff:pay:crypto:start", message=FakeMessage()
         )
         await _service_wallet(session)
-        settings = Settings(secret_key="")
+        settings = Settings(secret_key="s3cret", public_base_url="https://invora.example")
 
         await handler.pay_crypto(callback, session, merchant, settings)
 
         text = callback.message.last_edit.text
+        markup = str(callback.message.last_edit.markup)
+        # Схемы идут кнопками через наш редирект: сама схема кнопкой Telegram
+        # не ставится, а https-адрес редиректа — ставится и уводит в кошелёк.
+        assert "/go/" in markup, "редирект-кнопки не появились"
         assert "Оплата пакета" in text
         assert "ровно эту сумму" in text
         # АДРЕС ОБЯЗАН БЫТЬ В ТЕКСТЕ. Здесь стояла обратная проверка —

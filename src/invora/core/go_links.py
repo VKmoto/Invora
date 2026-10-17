@@ -1,0 +1,106 @@
+"""Ссылки-редиректы: https-адрес, который уводит в кошелёк по схеме.
+
+ЗАЧЕМ ЭТО ВООБЩЕ НУЖНО. Telegram в кнопку принимает только `http(s)` и `tg`,
+а схемы кошельков (`ethereum:`, `solana:`, `ton://`, `trust://`) в кнопку
+не ставит и в тексте ссылкой не делает — выбрасывает адрес, оставляя подпись.
+Проверено дважды на живом телефоне. Единственный оставшийся путь: дать
+https-адрес, который отвечает `302` на нужную схему. Телеграм открывает его
+в браузере, браузер передаёт ссылку системе, кошелёк открывается.
+
+ПОЧЕМУ САМ АДРЕС ЗАШИФРОВАН ПОДПИСЬЮ, А НЕ ЛЕЖИТ В ОТКРЫТОМ ВИДЕ.
+Наш редирект — это открытый редирект, если адрес не проверять: кто угодно
+подставит свой и получит ссылку с нашим доменом. Поэтому адрес едет в токене
+вместе с подписью HMAC на нашем секрете, а при разборе подпись проверяется.
+Плюс белый список схем: даже с валидной подписью увести на `https://` через
+наш редирект нельзя — только в кошелёк по известной схеме.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+
+#: Схемы, которые разрешено ставить в редирект. Только кошельки: если сюда
+#: попадёт http(s), наш домен превратится в открытый редирект на что угодно.
+ALLOWED_SCHEMES: tuple[str, ...] = (
+    "ethereum:",
+    "solana:",
+    "ton:",
+    "trust:",
+    "bitcoin:",
+    "tronlinkoutside:",
+)
+
+#: Длина подписи в байтах. 16 байт (128 бит) — с запасом: токен живёт в
+#: сообщении, секрет не перебирают, а короткий токен легче читается в ссылке.
+SIGNATURE_BYTES = 16
+
+
+class GoLinkError(ValueError):
+    """Ссылку нельзя ни собрать, ни разобрать."""
+
+
+def _signature(payload: bytes, secret: str) -> bytes:
+    return hmac.new(secret.encode("utf-8"), payload, hashlib.sha256).digest()[
+        :SIGNATURE_BYTES
+    ]
+
+
+def encode_target(url: str, *, secret: str) -> str:
+    """Собрать токен для адреса. Обратная операция — `decode_target`."""
+    scheme_ok = url.lower().startswith(ALLOWED_SCHEMES)
+    if not scheme_ok:
+        raise GoLinkError(f"схема не разрешена для редиректа: {url[:20]}")
+    payload = url.encode("utf-8")
+    token = payload + _signature(payload, secret)
+    return base64.urlsafe_b64encode(token).decode("ascii").rstrip("=")
+
+
+def decode_target(token: str, *, secret: str) -> str:
+    """Проверить подпись и вернуть адрес. Ошибка — исключение, а не догадка."""
+    try:
+        raw = base64.urlsafe_b64decode(token + "=" * (-len(token) % 4))
+    except Exception as exc:  # noqa: BLE001 — мусор в токене
+        raise GoLinkError("токен не читается") from exc
+    if len(raw) <= SIGNATURE_BYTES:
+        raise GoLinkError("токен слишком короткий")
+    payload, signature = raw[:-SIGNATURE_BYTES], raw[-SIGNATURE_BYTES:]
+    # Сравнение постоянного времени: иначе по времени ответа можно подбирать.
+    if not hmac.compare_digest(signature, _signature(payload, secret)):
+        raise GoLinkError("подпись не сходится")
+    url = payload.decode("utf-8", errors="strict")
+    if not url.lower().startswith(ALLOWED_SCHEMES):
+        raise GoLinkError(f"схема не разрешена для редиректа: {url[:20]}")
+    return url
+
+
+def go_url(base_url: str, url: str, *, secret: str) -> str:
+    """Полный https-адрес редиректа для схемы кошелька."""
+    base = base_url.rstrip("/")
+    return f"{base}/go/{encode_target(url, secret=secret)}"
+
+
+def redirect_buttons(
+    links, *, base_url: str, secret: str
+) -> list[tuple[str, str]]:  # noqa: ANN001 — список PaymentLink
+    """Кнопки «открыть в кошельке» для схем — через наш редирект.
+
+    ЗАЧЕМ ЧЕРЕЗ РЕДИРЕКТ. Схему Telegram в кнопку не принимает, а в тексте
+    выбрасывает адрес: покупатель видит подпись без ссылки. Но https-адрес
+    нашего редиректа кнопкой ставится, а он уже уводит в кошелёк. Так
+    `ethereum:`, `solana:`, `ton://` и `trust://` снова становятся одним
+    нажатием, а не текстом для копирования.
+
+    Пустой `base_url` — значит адрес сервиса неизвестен: тогда кнопок нет,
+    остаётся прежний текстовый вид. Лучше без кнопки, чем кнопка на
+    выдуманный адрес.
+    """
+    from invora.core.payment_links import scheme_links, wallet_title
+
+    if not base_url.strip():
+        return []
+    return [
+        (wallet_title(link.wallet), go_url(base_url, link.url, secret=secret))
+        for link in scheme_links(list(links))
+    ]

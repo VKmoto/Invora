@@ -27,6 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from invora.bot import keyboards, texts, ui
 from invora.core.config import Settings
+from invora.core.go_links import redirect_buttons
 from invora.core.payment_links import invoice_links
 from invora.core.tariffs import CURRENCY, find_package, format_price, packages
 from invora.db.models import Merchant
@@ -170,7 +171,9 @@ async def pay_crypto(
             )
         await callback.answer()
         return
-    await _issue_topup(callback, session, merchant, package, network=networks[0])
+    await _issue_topup(
+        callback, session, merchant, package, network=networks[0], settings=settings
+    )
 
 
 @router.callback_query(F.data.startswith("tariff:net:"))
@@ -195,7 +198,9 @@ async def pay_crypto_in_network(
         # в сети без нашего адреса выставить нечем.
         await callback.answer(t("alert.network_not_configured"), show_alert=True)
         return
-    await _issue_topup(callback, session, merchant, package, network=network)
+    await _issue_topup(
+        callback, session, merchant, package, network=network, settings=settings
+    )
 
 
 async def _issue_topup(
@@ -205,6 +210,7 @@ async def _issue_topup(
     package,  # noqa: ANN001 — Package из core.tariffs
     *,
     network: str,
+    settings: Settings,
 ) -> None:
     """Выставить счёт и показать его. Общий путь для одной и нескольких сетей."""
     try:
@@ -233,7 +239,17 @@ async def _issue_topup(
             texts.topup_invoice_text(
                 invoice, package, network=network, address=address, links=links
             ),
-            keyboards.topup_menu(package_id=package.id, links=links),
+            keyboards.topup_menu(
+                package_id=package.id,
+                links=links,
+                # Схемы (ethereum:, trust://, solana:, ton://) становятся
+                # кнопками через наш редирект: сама схема кнопкой не ставится.
+                extra=redirect_buttons(
+                    links,
+                    base_url=settings.public_base_url,
+                    secret=settings.secret_key,
+                ),
+            ),
         )
     await callback.answer()
 
