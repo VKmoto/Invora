@@ -49,6 +49,19 @@
   в схеме `ton://transfer/...`. Для жетона добавляется `jetton=<мастер-контракт>`,
   а `amount` задаётся в элементарных единицах жетона.
 
+ЖИВАЯ ПРОВЕРКА 17.10 (телефон владельца): Tonkeeper открылся правильно, с адресом
+и суммой. MetaMask и Trust Wallet открылись, но на НАЧАЛЬНОМ экране, а не на
+отправке. Разбор и что из этого следует:
+
+- у Trust Wallet обе формы даны намеренно: в их документации прямо сказано, что
+  `link.trustwallet.com` — страница загрузки, которая ПОПУТНО пытается
+  перенаправить в приложение, а `trust://send?...` ведёт в нужный экран напрямую.
+  Теперь обе: `trust_web` (https, кнопка) и `trust` (схема, текстом);
+- у MetaMask формат ссылки ДОСЛОВНО совпадает с документацией, поэтому дело не
+  в нём: универсальная ссылка не доезжает из встроенного браузера Telegram.
+  Поэтому рядом идёт стандартная схема `ethereum:` (EIP-681) — её открывает сама
+  система, минуя браузер. Это и стоит пробовать на телефоне в первую очередь.
+
 ЧЕГО НЕТ И ЧЕГО НЕ ВЫДУМЫВАЕМ:
 
 - **Tron своего стандарта ссылки не имеет.** TronLink использует собственный
@@ -105,6 +118,7 @@ WALLET_TITLES: dict[str, str] = {
     "coinbase": "Coinbase Wallet",
     "eip681": "MetaMask / Trust",
     "trust": "Trust Wallet",
+    "trust_web": "Trust Wallet (через сайт)",
     "solana_pay": "Phantom (Solana Pay)",
     "tonkeeper": "Tonkeeper",
     "ton": "Tonkeeper / MyTonWallet",
@@ -237,6 +251,11 @@ def _evm_links(
         PaymentLink(wallet="eip681", url=eip681, secure=False),
         PaymentLink(
             wallet="trust",
+            url=trust_scheme(trust_asset, address, human_amount),
+            secure=False,
+        ),
+        PaymentLink(
+            wallet="trust_web",
             url=(
                 "https://link.trustwallet.com/send"
                 f"?asset={quote(trust_asset, safe='')}"
@@ -246,6 +265,22 @@ def _evm_links(
             secure=True,
         ),
     ]
+
+
+def trust_scheme(asset: str, address: str, human_amount: str) -> str:
+    """Прямая схема Trust Wallet: ведёт на экран отправки, минуя страницу.
+
+    Документация Trust говорит об этом прямо: домен `link.trustwallet.com` —
+    страница загрузки, которая лишь ПОПУТНО перенаправляет в приложение,
+    а `trust://` ведёт в нужный экран сразу. Живая проверка 17.10 это
+    подтвердила: https-ссылка открыла кошелёк на начальном экране.
+    """
+    return (
+        "trust://send"
+        f"?asset={quote(asset, safe='')}"
+        f"&address={quote(address, safe='')}"
+        f"&amount={quote(human_amount, safe='')}"
+    )
 
 
 def _solana_links(
@@ -308,8 +343,15 @@ def _tron_links(
     if contract != NATIVE_CONTRACT:
         asset = f"{asset}_t{contract}"
     return [
+        # Схема первой: она ведёт на экран отправки, а https-ссылка — на
+        # страницу загрузки с попыткой перенаправить (см. `trust_scheme`).
         PaymentLink(
             wallet="trust",
+            url=trust_scheme(asset, address, human_amount),
+            secure=False,
+        ),
+        PaymentLink(
+            wallet="trust_web",
             url=(
                 "https://link.trustwallet.com/send"
                 f"?asset={quote(asset, safe='')}"
@@ -317,7 +359,7 @@ def _tron_links(
                 f"&amount={quote(human_amount, safe='')}"
             ),
             secure=True,
-        )
+        ),
     ]
 
 

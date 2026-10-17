@@ -83,7 +83,7 @@ class TestEvm:
         for link in links:
             if link.wallet in {"metamask", "eip681"}:
                 assert "@56" in link.url
-            elif link.wallet == "trust":
+            elif link.wallet in {"trust", "trust_web"}:
                 assert "c20000714" in link.url
             else:
                 # Coinbase Wallet носит сеть ВНУТРИ нагрузки prolink
@@ -99,7 +99,14 @@ class TestEvm:
             amount_raw=10_500_000_000_000_000_000,
             decimals=18,
         )
+        # Схема Trust ведёт на экран отправки, а https-ссылка — на страницу
+        # загрузки с попыткой перенаправить. Живая проверка 17.10 показала
+        # разницу: https открыла кошелёк на начальном экране.
         assert only("trust", links) == (
+            f"trust://send?asset=c20000714_t{BSC_USDT}"
+            f"&address={EVM_ADDRESS}&amount=10.500000000000000000"
+        )
+        assert only("trust_web", links) == (
             "https://link.trustwallet.com/send"
             f"?asset=c20000714_t{BSC_USDT}"
             f"&address={EVM_ADDRESS}&amount=10.500000000000000000"
@@ -281,13 +288,21 @@ class TestTron:
             decimals=6,
         )
         assert only("trust", links) == (
+            f"trust://send?asset=c195_t{TRON_USDT}"
+            f"&address={TRON_ADDRESS}&amount=10.004271"
+        )
+        assert only("trust_web", links) == (
             "https://link.trustwallet.com/send"
             f"?asset=c195_t{TRON_USDT}"
             f"&address={TRON_ADDRESS}&amount=10.004271"
         )
 
     def test_no_standard_scheme_is_invented(self) -> None:
-        """Своего стандарта ссылки у Tron нет — выдумывать его мы не будем."""
+        """Своего стандарта ссылки у Tron нет — выдумывать его мы не будем.
+
+        Остаются две формы одного кошелька: схема Trust (ведёт на отправку)
+        и https-ссылка (страница загрузки). Ничего третьего не изобретаем.
+        """
         links = payment_links(
             network="tron",
             contract=TRON_USDT,
@@ -295,7 +310,7 @@ class TestTron:
             amount_raw=1,
             decimals=6,
         )
-        assert [link.wallet for link in links] == ["trust"]
+        assert [link.wallet for link in links] == ["trust", "trust_web"]
 
 
 class TestLinkKind:
@@ -403,7 +418,9 @@ class TestApiResponse:
 
         payload = InvoiceResponse.from_invoice(self._invoice(), EVM_ADDRESS)
         assert payload.links["eip681"].startswith("ethereum:")
-        assert payload.links["trust"].startswith("https://link.trustwallet.com/send")
+        assert payload.links["metamask"].startswith("https://link.metamask.io/send")
+        assert payload.links["trust"].startswith("trust://send")
+        assert payload.links["trust_web"].startswith("https://link.trustwallet.com/send")
 
     def test_response_survives_an_unknown_asset(self) -> None:
         """Счёт важнее ссылок: неизвестный актив не должен ломать ответ."""
@@ -434,14 +451,17 @@ class TestTextLinks:
 
         assert 'href="ethereum:' in text
         assert "MetaMask" in text
-        # Ссылка Trust Wallet сюда не попадает: она https и её место — кнопка.
+        # Схема Trust теперь тоже в тексте: она ведёт на экран отправки,
+        # а https-ссылка — на страницу загрузки. В тексте её быть не должно.
+        assert "trust://send" in text
         assert "link.trustwallet.com" not in text
 
-    def test_tron_text_has_no_scheme(self) -> None:
-        """У Tron своего стандарта нет — и мы его не выдумываем.
+    def test_tron_text_has_the_trust_scheme(self) -> None:
+        """У Tron своего стандарта нет, но схема Trust — есть.
 
-        Значит в тексте не будет ни одной ссылки, а заплатить можно по адресу
-        и по кнопке Trust Wallet: это честное состояние дел, а не недоделка.
+        Живая проверка 17.10: https-ссылка Trust открыла кошелёк на начальном
+        экране. Поэтому схема `trust://send` показывается текстом — она ведёт
+        прямо на отправку.
         """
         from invora.bot import texts
         from invora.core.payment_links import invoice_links
@@ -453,8 +473,11 @@ class TestTextLinks:
             amount_raw=1,
             decimals=6,
         )
-        assert texts.wallet_links_text(links) == ""
-        assert links and links[0].is_button_ready
+        text = texts.wallet_links_text(links)
+
+        assert "trust://send" in text
+        # И https-ссылка тоже остаётся — кнопкой, для тех, у кого нет приложения.
+        assert any(link.is_button_ready for link in links)
 
 
 class TestJsonShape:
@@ -467,7 +490,13 @@ class TestJsonShape:
             decimals=18,
         )
         payload = links_as_dict(links)
-        assert set(payload) == {"metamask", "coinbase", "eip681", "trust"}
+        assert set(payload) == {
+            "metamask",
+            "coinbase",
+            "eip681",
+            "trust",
+            "trust_web",
+        }
         assert all(isinstance(value, str) for value in payload.values())
 
     @pytest.mark.parametrize("network", ["bsc", "tron", "ton", "solana"])
