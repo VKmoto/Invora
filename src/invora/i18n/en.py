@@ -598,6 +598,13 @@ MESSAGES: dict[str, str] = {
     "unm.card": "Transfer <b>#{number}</b>.\n\n{prompt}",
     "unm.retry": "\n\nSend another invoice ID or press “Cancel”.",
     "alert.suspended": "⛔️ Access to the service is suspended.",
+    "alert.pending": (
+        "🕓 <b>Your request is under review</b>\n\n"
+        "We will look at your bot and the payment flow, then enable access. "
+        "The answer will come to this chat — no need to write again.\n\n"
+        "<i>Usually this takes less than a day on business days.</i>"
+    ),
+    "alert.pending_short": "Request under review: access opens after approval",
     "alert.suspended_short": "Access suspended",
     "alert.wallet_gone": "The wallet is no longer available — start again.",
     "alert.internal_error": "Internal error, please try again",

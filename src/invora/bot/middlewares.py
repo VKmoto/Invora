@@ -271,6 +271,17 @@ class MerchantMiddleware(BaseMiddleware):
             # через isinstance оставляла бы отказ непроверенным — а это ровно
             # то поведение, которое видит приостановленный мерчант.
             answer = getattr(event, "answer", None)
+            # «На проверке» и «приостановлен» — РАЗНЫЕ ответы. Человек, только
+            # что пришедший и ещё не проверенный, не должен читать «доступ
+            # приостановлен»: он решит, что его заблокировали, и уйдёт. Ему
+            # надо знать, что заявка принята и ждёт решения.
+            if merchant.status is MerchantStatus.PENDING:
+                if callable(answer):
+                    if isinstance(event, CallbackQuery):
+                        await answer(t("alert.pending_short"), show_alert=True)
+                    else:
+                        await answer(t("alert.pending"))
+                return None
             if callable(answer):
                 if isinstance(event, CallbackQuery):
                     await answer(t("alert.suspended_short"), show_alert=True)
