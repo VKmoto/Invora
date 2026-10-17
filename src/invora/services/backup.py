@@ -266,7 +266,10 @@ async def backup_forever(
         logger.info("следующая копия через %.0f с (в %02d:00 МСК)", delay, hour)
         await asyncio.sleep(delay)
         try:
-            _, summary = await run_backup(session_factory, settings, bot)
+            state = state_path(getattr(settings, "backup_dir", "") or ".")
+            _, summary = await run_backup(
+                session_factory, settings, bot, previous=load_state(state)
+            )
             logger.info("ежедневная копия: %s", summary)
         except Exception as exc:  # noqa: BLE001 — цикл обязан жить дальше
             logger.exception("ежедневная копия упала: %s", exc)

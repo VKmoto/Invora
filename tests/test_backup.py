@@ -227,3 +227,36 @@ class TestRunBackup:
 
         assert 'не доставлена' in summary
         assert any('не доставлена' in text for text in bot.messages)
+
+
+class TestState:
+    def test_roundtrip(self, scratch_dir) -> None:
+        from invora.services.backup import load_state, save_state, state_path
+
+        path = state_path(str(scratch_dir))
+        save_state(path, [(900, 41)])
+
+        assert load_state(path) == [(900, 41)]
+
+    def test_keeps_only_two(self, scratch_dir) -> None:
+        """«Пару копий, не больше» — буквально."""
+        from invora.services.backup import load_state, save_state, state_path
+
+        path = state_path(str(scratch_dir))
+        save_state(path, [(1, 1), (1, 2), (1, 3)])
+
+        assert load_state(path) == [(1, 2), (1, 3)]
+
+    def test_garbage_is_not_a_crash(self, scratch_dir) -> None:
+        """Испорченный файл — пустая память, а не падение копии."""
+        from invora.services.backup import load_state, state_path
+
+        path = state_path(str(scratch_dir))
+        path.write_text("не json", encoding="utf-8")
+
+        assert load_state(path) == []
+
+    def test_missing_file_is_empty(self, scratch_dir) -> None:
+        from invora.services.backup import load_state, state_path
+
+        assert load_state(state_path(str(scratch_dir))) == []
