@@ -32,6 +32,42 @@ from sqlalchemy.ext.asyncio import create_async_engine  # noqa: E402
 from invora.db.models import Base  # noqa: E402
 
 
+def _coerce(table, row: dict) -> dict:  # noqa: ANN001
+    """Привести значения к типам колонок.
+
+    ЗАЧЕМ. Дамп пишется в JSON, а JSON не знает ни дат, ни Decimal: всё это
+    сохраняется строками. При вставке драйвер ждёт объект своего типа,
+    и восстановление падало с `'str' object has no attribute 'tzinfo'` —
+    то есть копия была, а развернуть её было нельзя. Нашлось это проверкой
+    «дамп → новая база», а не на живом сервисе.
+    """
+    from datetime import date, datetime
+    from decimal import Decimal
+
+    result = dict(row)
+    for column in table.columns:
+        value = result.get(column.name)
+        if value is None or isinstance(value, (int, float, bool)):
+            continue
+        # Тип берём через python_type, а не через isinstance(column.type, ...):
+        # в моделях даты объявлены своим типом-обёрткой, и проверка по классу
+        # DateTime её не узнавала — падение оставалось.
+        try:
+            python_type = column.type.python_type
+        except NotImplementedError:
+            continue
+        if isinstance(value, str):
+            if python_type is datetime:
+                result[column.name] = datetime.fromisoformat(value)
+            elif python_type is date:
+                result[column.name] = date.fromisoformat(value[:10])
+            elif python_type is Decimal:
+                result[column.name] = Decimal(value)
+            elif python_type is bool:
+                result[column.name] = value.strip().lower() in {"1", "true", "t"}
+    return result
+
+
 async def restore(path: pathlib.Path, dsn: str) -> dict[str, int]:
     """Вставить строки из дампа. Возвращает счётчики по таблицам."""
     data = json.loads(path.read_text(encoding="utf-8"))
@@ -44,7 +80,7 @@ async def restore(path: pathlib.Path, dsn: str) -> dict[str, int]:
                 if not rows:
                     counts[table.name] = 0
                     continue
-                await conn.execute(insert(table), rows)
+                await conn.execute(insert(table), [_coerce(table, row) for row in rows])
                 counts[table.name] = len(rows)
     finally:
         await engine.dispose()
