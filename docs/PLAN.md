@@ -479,16 +479,35 @@ merchant_language` — что англоязычный мерчант получ
 
 | Сеть | Что за ссылка | Шаблон | Источник |
 |---|---|---|---|
+| BSC | MetaMask, https (годится в кнопку) | `https://link.metamask.io/send/<адрес>@56?value=<wei>` | [MetaMask deeplinks](https://docs.metamask.io/metamask-connect/evm/guides/metamask-exclusive/use-deeplinks/) |
+| BSC | MetaMask, токен | `https://link.metamask.io/send/<контракт>@56/transfer?address=<адрес>&uint256=<атомарные>` | там же |
 | BSC | EIP-681, нативная монета | `ethereum:<адрес>@56?value=<wei>` | [ERC-681](https://github.com/ethereum/ercs/blob/master/ERCS/erc-681.md) |
 | BSC | EIP-681, токен | `ethereum:<контракт>@56/transfer?address=<адрес>&uint256=<атомарные единицы>` | ERC-681 |
 | BSC / Tron | Trust Wallet | `https://link.trustwallet.com/send?asset=<UAI>&address=&amount=` | [Deep Linking](https://developer.trustwallet.com/developer/develop-for-trust/deeplinking) |
-| Solana | Solana Pay | `solana:<адрес>?amount=<токены>&spl-token=<mint>` | [spec](https://docs.solanapay.com/spec) |
+| Solana | Solana Pay (его понимает Phantom) | `solana:<адрес>?amount=<токены>&spl-token=<mint>` | [spec](https://docs.solanapay.com/spec) |
 | TON | Tonkeeper (https, годится в кнопку) | `https://app.tonkeeper.com/transfer/<адрес>?amount=<нанокоins>[&jetton=<мастер>]` | [wallet-api](https://github.com/tonkeeper/wallet-api) |
 | TON | Схема | `ton://transfer/<адрес>?amount=<нанокоins>` | там же |
 
 Коды активов Trust (UAI, [источник](https://developer.trustwallet.com/developer/new-asset/universal_asset_id)):
 BSC `c20000714`, Tron `c195` (в примере документации — ровно наш контракт USDT),
 Ethereum `c60`; токен — `c<coin>_t<контракт>`.
+
+**Про кошельки, о которых спросил владелец:**
+
+- **MetaMask** — сделан, и по официальной https-ссылке `link.metamask.io`, а не
+  только схемой: её можно ставить кнопкой, и она сама переключает сеть по
+  `chainId`. Схема EIP-681 остаётся отдельной ссылкой `eip681` — она нужна для
+  QR и для чужих интерфейсов.
+- **Phantom** — сделан через Solana Pay: своих ссылок на ПЛАТЁЖ у Phantom нет,
+  `https://phantom.app/ul/...` — это протокол подключения dapp (connect/sign),
+  а не перевод. Это прямо сказано в их документации.
+- **Coinbase Wallet** — НЕ сделан, и это осознанно. Их механизм называется
+  Prolinks
+  ([документация](https://docs.cdp.coinbase.com/coinbase-wallet/reference/prolink-utilities/createProlinkUrl)),
+  но страница не открылась ни разу за три попытки (таймаут), а формат ссылки
+  по памяти воспроизводить нельзя: ошибка в параметре отправит деньги не туда.
+  Ссылки Coinbase появятся, когда формат будет прочитан из документации —
+  это первое, что стоит доделать в следующем заходе.
 
 **Где легко ошибиться, и поэтому это проверено тестами:**
 

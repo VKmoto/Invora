@@ -99,16 +99,39 @@ class TestEvm:
             f"&address={EVM_ADDRESS}&amount=10.500000000000000000"
         )
 
-    def test_metamask_and_eip681_are_the_same_url(self) -> None:
-        """Разные имена — одна ссылка: понятное человеку и нейтральное."""
+    def test_metamask_has_its_own_https_link(self) -> None:
+        """MetaMask: https-ссылка вместо схемы — её можно поставить кнопкой.
+
+        `ethereum:` (EIP-681) кнопкой не ставится, а официальная
+        `link.metamask.io` — ставится, и сама переключает сеть по chainId.
+        """
         links = payment_links(
             network="bsc",
             contract=NATIVE_CONTRACT,
             address=EVM_ADDRESS,
-            amount_raw=1,
+            amount_raw=500_000_000_000_000_000,  # 0.5 BNB
             decimals=18,
         )
-        assert only("metamask", links) == only("eip681", links)
+        assert only("metamask", links) == (
+            f"https://link.metamask.io/send/{EVM_ADDRESS}@56"
+            "?value=500000000000000000"
+        )
+        assert only("eip681", links) == (
+            f"ethereum:{EVM_ADDRESS}@56?value=500000000000000000"
+        )
+
+    def test_metamask_token_link_uses_transfer_path(self) -> None:
+        links = payment_links(
+            network="bsc",
+            contract=BSC_USDT,
+            address=EVM_ADDRESS,
+            amount_raw=10_500_000_000_000_000_000,
+            decimals=18,
+        )
+        assert only("metamask", links) == (
+            f"https://link.metamask.io/send/{BSC_USDT}@56/transfer"
+            f"?address={EVM_ADDRESS}&uint256=10500000000000000000"
+        )
 
 
 class TestSolana:
@@ -198,7 +221,13 @@ class TestLinkKind:
     """Что можно кнопкой, а что только текстом или QR."""
 
     def test_schemes_are_not_button_ready(self) -> None:
-        """Telegram отклоняет кнопку с `ethereum:` или `solana:`."""
+        """Telegram отклоняет кнопку с `ethereum:` или `solana:`.
+
+        Признак берётся из самого объекта (`is_button_ready`), а не из вида
+        строки: `ton://transfer/...` тоже содержит «://», но кнопкой не
+        ставится — Telegram принимает лишь http(s) и tg. Ровно на этой
+        ошибке я и споткнулся, написав проверку по подстроке.
+        """
         for network, contract in (
             ("bsc", NATIVE_CONTRACT),
             ("solana", NATIVE_CONTRACT),
@@ -211,7 +240,26 @@ class TestLinkKind:
                 amount_raw=1,
                 decimals=18,
             )
-            assert all(not link.is_button_ready for link in links if "://" not in link.url)
+            schemes = [link for link in links if not link.is_button_ready]
+            assert schemes, f"в сети {network} нет ни одной схемы"
+            for link in schemes:
+                assert not link.url.startswith("https://")
+
+    def test_every_network_has_a_button_link(self) -> None:
+        """Там, где мы принимаем крипту, должна быть хотя бы одна кнопка.
+
+        Кроме Tron: у него нет ни своего стандарта ссылки, ни https-формы
+        от производителя — там остаётся Trust Wallet, и это тоже кнопка.
+        """
+        for network in ("bsc", "ton", "tron"):
+            links = payment_links(
+                network=network,
+                contract=NATIVE_CONTRACT,
+                address=EVM_ADDRESS,
+                amount_raw=1,
+                decimals=18,
+            )
+            assert button_links(links), f"в сети {network} нет ссылки для кнопки"
 
     def test_button_links_are_https_only(self) -> None:
         links = payment_links(

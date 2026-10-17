@@ -21,6 +21,15 @@
   Коды активов (UAI) — https://developer.trustwallet.com/developer/new-asset/universal_asset_id:
   BSC `c20000714`, Tron `c195` (в примере документации — ровно наш контракт
   USDT), Ethereum `c60`; токен — `c<coin>_t<контракт>`.
+- **MetaMask** — https://docs.metamask.io/metamask-connect/evm/guides/metamask-exclusive/use-deeplinks/
+  Нативная монета: `https://link.metamask.io/send/{адрес}@{chainId}?value={атомарные}`.
+  Токен: `https://link.metamask.io/send/{контракт}@{chainId}/transfer?address={адрес}&uint256={атомарные}`.
+  Это HTTPS-ссылки, то есть их можно ставить кнопкой (в отличие от «чистой» схемы
+  `ethereum:`), и MetaMask сам переключится на нужную сеть по `chainId`.
+- **Phantom** — https://phantom.com/learn/blog/the-complete-guide-to-phantom-deeplinks
+  Своих ссылок на ПЛАТЁЖ у Phantom нет: `https://phantom.app/ul/...` — это
+  протокол подключения dapp (connect/sign), а не перевод. Платежи Phantom
+  принимает по Solana Pay, то есть через схему `solana:` — она у нас есть.
 - **TON (Tonkeeper)** — https://github.com/tonkeeper/wallet-api
   `https://app.tonkeeper.com/transfer/<адрес>?amount=<нанокоins>` и то же
   в схеме `ton://transfer/...`. Для жетона добавляется `jetton=<мастер-контракт>`,
@@ -28,6 +37,13 @@
 
 ЧЕГО НЕТ И ЧЕГО НЕ ВЫДУМЫВАЕМ:
 
+- **Coinbase Wallet не сделан, и это осознанно.** Их механизм называется
+  Prolinks и описан на
+  https://docs.cdp.coinbase.com/coinbase-wallet/reference/prolink-utilities/createProlinkUrl,
+  но страница не открылась ни разу (таймаут дважды), а формат ссылки
+  по памяти воспроизводить нельзя: ошибка в одном параметре отправит деньги
+  не туда. Пока формат не прочитан из документации, ссылки Coinbase нет —
+  пустой список честнее выдуманной ссылки.
 - **Tron своего стандарта ссылки не имеет.** TronLink использует собственный
   `tronlinkoutside://` с JSON внутри — это не стандарт, и поддерживает его один
   кошелёк. Для Tron у нас остаётся ссылка Trust Wallet (она проверена по
@@ -84,7 +100,6 @@ WALLET_TITLES: dict[str, str] = {
     "ton": "Tonkeeper / MyTonWallet",
 }
 
-
 def wallet_title(wallet: str) -> str:
     """Подпись кошелька для кнопки или ссылки."""
     return WALLET_TITLES.get(wallet, wallet)
@@ -117,34 +132,44 @@ def _evm_links(
     amount_raw: int,
     human_amount: str,
 ) -> list[PaymentLink]:
-    """EIP-681 и Trust Wallet для EVM-сетей (сейчас это BSC)."""
+    """Ссылки EVM-сетей (сейчас это BSC): MetaMask, EIP-681 и Trust Wallet.
+
+    MetaMask И EIP-681 — РАЗНЫЕ ссылки, и обе нужны. EIP-681 (`ethereum:`) —
+    общий стандарт: его понимают кошельки, но кнопкой Telegram он не ставится.
+    `link.metamask.io` — официальная https-ссылка MetaMask: она и в кнопку
+    годится, и сама переключает кошелёк на нужную сеть по `chainId`.
+    """
     chain_id = EVM_CHAIN_IDS.get(network)
-    links: list[PaymentLink] = []
-    if chain_id is not None:
-        if contract == NATIVE_CONTRACT:
-            url = f"ethereum:{address}@{chain_id}?value={amount_raw}"
-            trust_asset = TRUST_COINS[network]
-        else:
-            url = (
-                f"ethereum:{contract}@{chain_id}/transfer"
-                f"?address={address}&uint256={amount_raw}"
-            )
-            trust_asset = f"{TRUST_COINS[network]}_t{contract}"
-        links.append(PaymentLink(wallet="metamask", url=url, secure=False))
-        links.append(PaymentLink(wallet="eip681", url=url, secure=False))
-        links.append(
-            PaymentLink(
-                wallet="trust",
-                url=(
-                    "https://link.trustwallet.com/send"
-                    f"?asset={quote(trust_asset, safe='')}"
-                    f"&address={quote(address, safe='')}"
-                    f"&amount={quote(human_amount, safe='')}"
-                ),
-                secure=True,
-            )
+    if chain_id is None:
+        return []
+    if contract == NATIVE_CONTRACT:
+        eip681 = f"ethereum:{address}@{chain_id}?value={amount_raw}"
+        metamask = f"https://link.metamask.io/send/{address}@{chain_id}?value={amount_raw}"
+        trust_asset = TRUST_COINS[network]
+    else:
+        eip681 = (
+            f"ethereum:{contract}@{chain_id}/transfer"
+            f"?address={address}&uint256={amount_raw}"
         )
-    return links
+        metamask = (
+            f"https://link.metamask.io/send/{contract}@{chain_id}/transfer"
+            f"?address={address}&uint256={amount_raw}"
+        )
+        trust_asset = f"{TRUST_COINS[network]}_t{contract}"
+    return [
+        PaymentLink(wallet="metamask", url=metamask, secure=True),
+        PaymentLink(wallet="eip681", url=eip681, secure=False),
+        PaymentLink(
+            wallet="trust",
+            url=(
+                "https://link.trustwallet.com/send"
+                f"?asset={quote(trust_asset, safe='')}"
+                f"&address={quote(address, safe='')}"
+                f"&amount={quote(human_amount, safe='')}"
+            ),
+            secure=True,
+        ),
+    ]
 
 
 def _solana_links(
