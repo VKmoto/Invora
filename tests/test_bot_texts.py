@@ -557,6 +557,7 @@ def _keyboard_samples() -> dict[str, tuple[InlineKeyboardMarkup, ...]]:
             keyboards.application_menu(submitted=True),
         ),
         "keyboards.application_prompt": many(keyboards.application_prompt()),
+        "keyboards.support_button": many(keyboards.support_button()),
         "admin_keyboards.admin_menu": many(
             admin_keyboards.admin_menu(),
             admin_keyboards.admin_menu(has_merchants=False),
@@ -571,6 +572,9 @@ def _keyboard_samples() -> dict[str, tuple[InlineKeyboardMarkup, ...]]:
         ),
         "admin_keyboards.reject_prompt": many(admin_keyboards.reject_prompt()),
         "admin_keyboards.pending_jump": many(admin_keyboards.pending_jump()),
+        "admin_keyboards.write_prompt": many(
+            admin_keyboards.write_prompt(merchant_id=1)
+        ),
         "admin_keyboards.invoices_list": many(
             admin_keyboards.invoices_list([], page=0, pages=2),
             admin_keyboards.invoices_list([], page=1, pages=2),

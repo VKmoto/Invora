@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from invora.bot import keyboards, texts, ui
 from invora.i18n import t
-from invora.db.models import Merchant
+from invora.db.models import Merchant, MerchantStatus
 from invora.services.merchants import merchant_stats
 
 router = Router(name="menu")
@@ -116,8 +116,23 @@ async def cancel(
     Сценариев с кнопкой «Отмена» много, и все они идут сюда: одно забытое
     значение по умолчанию — и владелец теряет доступ к панте, не понимая,
     что произошло.
+
+    ОТМЕНА У ТОГО, КОМУ ДОСТУП ЗАКРЫТ. Сюда приходит и отмена обращения
+    в поддержку — а поддержкой теперь может воспользоваться приостановленный
+    мерчант. Показать ему меню значило бы вернуть экран, где каждая кнопка
+    ведёт в отказ; поэтому он получает экран состояния с единственным
+    действием, которое у него есть.
     """
     await state.clear()
+    if merchant.status is not MerchantStatus.ACTIVE and not is_admin:
+        if callback.message is not None:
+            await ui.safe_edit(
+                callback.message,
+                texts.access_gate_text(),
+                keyboards.support_button(),
+            )
+        await callback.answer(t("alert.cancelled"))
+        return
     text, markup = await _render_main(session, merchant, is_admin=is_admin)
     if callback.message is not None:
         await ui.safe_edit(callback.message, text, markup)

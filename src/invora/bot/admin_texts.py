@@ -420,6 +420,19 @@ def application_notice_text(merchant, *, updated: bool) -> str:  # noqa: ANN001
     )
 
 
+def write_prompt_text(merchant) -> str:  # noqa: ANN001 — запись мерчанта
+    """Приглашение написать мерчанту: кому именно и что произойдёт.
+
+    Идентификатор обязателен по той же причине, что и в поддержке: имена
+    совпадают, а номер — нет, и письмо не должно уйти «однофамильцу».
+    """
+    return t(
+        "adm.write.prompt",
+        title=esc(merchant.title or t("adm.merchant.unnamed")),
+        telegram_id=merchant.telegram_id,
+    )
+
+
 def reject_prompt_text(row: PendingRow) -> str:
     """Почему спрашиваем причину, а не отклоняем сразу.
 

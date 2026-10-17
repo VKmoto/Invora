@@ -16,7 +16,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 from aiogram import BaseMiddleware
-from aiogram.types import TelegramObject, Update
+from aiogram.types import InlineKeyboardMarkup, TelegramObject, Update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from invora.bot import keyboards, texts, ui
@@ -28,7 +28,7 @@ from invora.i18n import (
     set_language,
     t,
 )
-from invora.db.models import Merchant, MerchantStatus
+from invora.db.models import MerchantStatus
 from invora.services.merchants import application_of, get_or_create_merchant
 
 logger = logging.getLogger(__name__)
@@ -286,22 +286,43 @@ class MerchantMiddleware(BaseMiddleware):
             # «бот не отвечает»: и «доступ приостановлен», и любой другой
             # отказ не доходили ни до кого.
             target = _explain_to(event)
+            state = data.get("state")
             if merchant.status in (MerchantStatus.PENDING, MerchantStatus.REJECTED):
-                state = data.get("state")
                 if await _application_update(target, state):
                     data["merchant"] = merchant
                     data["merchant_created"] = created
                     return await handler(event, data)
-                await _drop_application_state(state)
-                await _show_application_gate(target, merchant)
+                await _drop_form_state(state, APPLICATION_STATE_GROUP)
+                logger.info(
+                    "экран заявки: мерчант %s в статусе %s",
+                    merchant.id,
+                    merchant.status.value,
+                )
+                await _show_gate(
+                    target,
+                    texts.application_gate_text(merchant),
+                    keyboards.application_entry(
+                        filled=application_of(merchant).complete,
+                        rejected=merchant.status is MerchantStatus.REJECTED,
+                    ),
+                )
                 return None
 
-            answer = getattr(target, "answer", None)
-            if callable(answer):
-                if _is_press(target):
-                    await answer(t("alert.suspended_short"), show_alert=True)
-                else:
-                    await answer(t("alert.suspended"))
+            # ПРИОСТАНОВЛЕННЫЙ МОЖЕТ НАПИСАТЬ. Пауза «до выяснения» без этого
+            # была бы молчанием с обеих сторон: владелец поставил на паузу,
+            # а человек видит замороженного бота и не может даже спросить,
+            # что случилось. Пропускаем ровно поддержку и отмену её сценария.
+            if merchant.status is MerchantStatus.SUSPENDED and await _support_update(
+                target, state
+            ):
+                data["merchant"] = merchant
+                data["merchant_created"] = created
+                return await handler(event, data)
+            await _drop_form_state(state, SUPPORT_STATE_GROUP)
+            logger.info("экран паузы: мерчант %s", merchant.id)
+            await _show_gate(
+                target, texts.access_gate_text(), keyboards.support_button()
+            )
             return None
 
         data["merchant"] = merchant
@@ -312,6 +333,15 @@ class MerchantMiddleware(BaseMiddleware):
 #: Префикс callback-данных формы заявки. Один на все её кнопки, чтобы
 #: middleware решал «пропустить» по одному признаку, а не по списку действий.
 APPLICATION_CALLBACK_PREFIX = "app:"
+
+#: Группы состояний, которые middleware узнаёт по имени. Литералы, а не импорт
+#: классов: проверять нужно ИМЯ, пришедшее строкой из хранилища состояний.
+APPLICATION_STATE_GROUP = "ApplicationForm"
+SUPPORT_STATE_GROUP = "SupportForm"
+
+#: Кнопки, доступные приостановленному: поддержка и отмена её сценария.
+#: Список короткий намеренно — это дверь наружу, а не второй интерфейс.
+SUPPORT_CALLBACKS = frozenset({"menu:support", "nav:cancel"})
 
 
 def _explain_to(event: TelegramObject) -> TelegramObject:
@@ -335,11 +365,11 @@ def _is_press(target: TelegramObject) -> bool:
     return getattr(target, "message", None) is not None and hasattr(target, "data")
 
 
-def _in_application_form(value: object) -> bool:
-    return state_name(value).startswith("ApplicationForm")
+def _in_group(value: object, group: str) -> bool:
+    return state_name(value).startswith(f"{group}:")
 
 
-async def _application_state(state: object) -> str:
+async def _state_of(state: object) -> str:
     """Текущее состояние диалога строкой; пустая строка — состояния нет.
 
     `FSMContext` отдаёт строку, заглушки в проверках — объект `State`;
@@ -351,51 +381,64 @@ async def _application_state(state: object) -> str:
     return state_name(await getter())
 
 
+def _text_passes(target: object) -> bool:
+    """Текст, который относится к сценарию: не команда.
+
+    Команда (`/start`, `/help`) сценарий сбрасывает, а не продолжает: иначе
+    `/start` посреди заполнения уводил бы в меню, которого нет.
+    """
+    text = getattr(target, "text", None)
+    return not (isinstance(text, str) and text.startswith("/"))
+
+
 async def _application_update(target: object, state: object) -> bool:
     """Относится ли апдейт к форме заявки — единственному, что доступно до одобрения.
 
     Два пути, и оба нужны. Нажатие узнаётся по префиксу кнопок. Текст узнаётся
     по состоянию диалога: человек отвечает на вопрос формы, и никакого
-    callback в таком апдейте нет. Команды (`/start`, `/help`) формой не
-    считаются: они сбрасывают сценарий и показывают экран заявки заново —
-    иначе `/start` посреди заполнения уводил бы в меню, которого нет.
+    callback в таком апдейте нет.
     """
     data = getattr(target, "data", None)
     if isinstance(data, str) and data.startswith(APPLICATION_CALLBACK_PREFIX):
         return True
-    if not _in_application_form(await _application_state(state)):
+    if not _in_group(await _state_of(state), APPLICATION_STATE_GROUP):
         return False
-    text = getattr(target, "text", None)
-    return not (isinstance(text, str) and text.startswith("/"))
+    return _text_passes(target)
 
 
-async def _drop_application_state(state: object) -> None:
-    """Сбросить форму, если апдейт её не касается.
+async def _support_update(target: object, state: object) -> bool:
+    """Относится ли апдейт к поддержке — единственному, что доступно на паузе."""
+    data = getattr(target, "data", None)
+    if isinstance(data, str) and data in SUPPORT_CALLBACKS:
+        return True
+    if not _in_group(await _state_of(state), SUPPORT_STATE_GROUP):
+        return False
+    return _text_passes(target)
+
+
+async def _drop_form_state(state: object, group: str) -> None:
+    """Сбросить сценарий, если апдейт его не касается.
 
     Без сброса человек, нажавший `/start` посреди заполнения, оставался бы
     в состоянии вопроса: следующее обычное сообщение молча ушло бы в поле,
     которого он уже не заполняет, а на экране об этом ни слова.
     """
-    if not _in_application_form(await _application_state(state)):
+    if not _in_group(await _state_of(state), group):
         return
     clearer = getattr(state, "clear", None)
     if callable(clearer):
         await clearer()
 
 
-async def _show_application_gate(target: object, merchant: Merchant) -> None:
-    """Экран «заявка на проверке» или «заявка отклонена» с одной кнопкой."""
-    text = texts.application_gate_text(merchant)
-    filled = application_of(merchant).complete
-    markup = keyboards.application_entry(
-        filled=filled, rejected=merchant.status is MerchantStatus.REJECTED
-    )
-    logger.info(
-        "экран заявки: мерчант %s в статусе %s", merchant.id, merchant.status.value
-    )
+async def _show_gate(target: object, text: str, markup: InlineKeyboardMarkup) -> None:
+    """Показать экран состояния: правим нажатое сообщение или отправляем новый.
+
+    Нажатие правит ТО ЖЕ сообщение и гасит «крутилку», а сообщение человека
+    убирается. Экран состояния не должен копиться стопкой: «доступ
+    приостановлен» пять раз подряд читается как поломка.
+    """
     message = getattr(target, "message", None)
     if _is_press(target) and message is not None:
-        # Нажатие: правим тот же экран и гасим «крутилку» на кнопке.
         await ui.safe_edit(message, text, markup)
         answer = getattr(target, "answer", None)
         if callable(answer):

@@ -182,6 +182,10 @@ def merchant_card(*, merchant_id: int, is_active: bool, page: int) -> InlineKeyb
     Показывается только то, что имеет смысл сейчас: у активного мерчанта —
     «приостановить», у приостановленного — «возобновить». Кнопка, которая
     ничего не изменит, только путает.
+
+    «Написать» есть у ЛЮБОГО состояния: при выборочной проверке владелец
+    задаёт вопрос именно тому, кого проверяет, и чаще всего — одобренному
+    или приостановленному, а не тому, кто ждёт решения.
     """
     builder = InlineKeyboardBuilder()
     if is_active:
@@ -192,8 +196,19 @@ def merchant_card(*, merchant_id: int, is_active: bool, page: int) -> InlineKeyb
         builder.button(
             text=t("adm.resume"), callback_data=f"admin:resume:{merchant_id}"
         )
+    builder.button(text=t("adm.write"), callback_data=f"admin:write:{merchant_id}")
     builder.button(text=t("adm.credit"), callback_data=f"admin:credit:{merchant_id}")
     builder.button(text=t("adm.to_list"), callback_data=f"admin:merchants:{page}")
+    builder.adjust(1)
+    return builder.as_markup()
+
+
+def write_prompt(*, merchant_id: int) -> InlineKeyboardMarkup:
+    """Кнопка под приглашением написать: вернуться в карточку, ничего не отправив."""
+    builder = InlineKeyboardBuilder()
+    builder.button(
+        text=t("adm.cancel"), callback_data=f"admin:merchant:{merchant_id}"
+    )
     builder.adjust(1)
     return builder.as_markup()
 

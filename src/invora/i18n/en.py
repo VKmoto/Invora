@@ -438,6 +438,8 @@ MESSAGES: dict[str, str] = {
     "btn.wallet_open": "💳 Open in {wallet}",
     "btn.wallet_redirect": "🔗 {wallet} — follow the link",
     "btn.support": "🆘 Support",
+    "btn.write_owner": "✉️ Message the owner",
+    "btn.write_merchant": "✉️ Message the merchant",
     # --- Поддержка -------------------------------------------------------
     "support.ask": (
         "🆘 <b>Support</b>\n\n"
@@ -465,6 +467,10 @@ MESSAGES: dict[str, str] = {
     ),
     "support.reply_failed": (
         "⚠️ The answer was not delivered: the merchant may have blocked the bot."
+    ),
+    "owner.message": "✉️ <b>Message from the service owner</b>\n\n{text}",
+    "owner.message_hint": (
+        "\n\n<i>You can reply through “Support”: the message reaches a person.</i>"
     ),
     "package.granted": (
         "✅ <b>The “{title}” package is credited</b>\n\n"
@@ -598,6 +604,12 @@ MESSAGES: dict[str, str] = {
     "unm.card": "Transfer <b>#{number}</b>.\n\n{prompt}",
     "unm.retry": "\n\nSend another invoice ID or press “Cancel”.",
     "alert.suspended": "⛔️ Access to the service is suspended.",
+    "alert.suspended_hint": (
+        "Invoices and the panel are closed until the owner lifts the pause. "
+        "The data is kept and the pause is lifted where it was set.\n\n"
+        "If this is unexpected or you need to clarify the reason, write to us: "
+        "the message reaches a person rather than the void."
+    ),
     "alert.pending": (
         "🕓 <b>Your request is under review</b>\n\n"
         "Access is opened by a person: we look at the bot and where the payments "
@@ -745,6 +757,7 @@ MESSAGES: dict[str, str] = {
     "adm.audit.rejected": "the request was rejected: {reason}",
     "adm.audit.application_first": "the request was sent by the merchant",
     "adm.audit.application_updated": "the request was updated by the merchant",
+    "adm.audit.messaged": "messaged the merchant by hand",
     "adm.vault.adapters_failed": "the networks could not be built: {reason}",
     # --- Ошибки доставки вебхука ------------------------------------------
     "hook.error.url": "the URL was rejected: {reason}",
@@ -957,6 +970,22 @@ MESSAGES: dict[str, str] = {
     "adm.merchant.actions_title": "🕓 <b>Actions on this merchant</b>",
     "adm.merchant.action_line": "   • {action} — {moment}",
     "adm.merchant.not_found": "Merchant not found",
+    "adm.write": "✉️ Message the merchant",
+    "adm.write.prompt": (
+        "✉️ <b>Message to the merchant</b>\n\n"
+        "Merchant: <b>{title}</b> (<code>{telegram_id}</code>)\n\n"
+        "Send the text — it goes to their chat from the bot. Markup is not "
+        "carried over: the text is sent as is, so someone else's words cannot "
+        "break the message."
+    ),
+    "adm.write.done": "✅ Sent",
+    "adm.write.failed": (
+        "⚠️ <b>Not delivered</b>\n\n{reason}\n\n"
+        "The text is still in the chat: the merchant may have blocked the bot or "
+        "never written to it. Send the message again once they open the chat."
+    ),
+    "adm.write.too_long": "Too long: up to {limit} characters.",
+    "adm.write.empty": "There is nothing to send. Send the text.",
     # --- Админ-пульт: подтверждение опасного действия -------------------
     "adm.confirm.suspend_question": "Suspend?",
     "adm.confirm.resume_question": "Resume?",

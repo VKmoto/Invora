@@ -34,7 +34,7 @@ from aiogram.types import CallbackQuery, Message
 from invora.bot import keyboards, texts, ui
 from invora.bot.states import SupportForm
 from invora.core.config import Settings
-from invora.db.models import Merchant
+from invora.db.models import Merchant, MerchantStatus
 from invora.i18n import t
 
 logger = logging.getLogger(__name__)
@@ -119,15 +119,28 @@ async def receive_support(
         await ui.finish_scenario(
             message,
             texts.support_unavailable_text(),
-            reply_markup=keyboards.back_to_menu(),
+            reply_markup=_reply_markup_for(merchant),
         )
         return
     logger.info("обращение мерчанта %s доставлено владельцам: %s", merchant.id, delivered)
     await ui.finish_scenario(
         message,
         texts.support_sent_text(),
-        reply_markup=keyboards.back_to_menu(),
+        reply_markup=_reply_markup_for(merchant),
     )
+
+
+def _reply_markup_for(merchant: Merchant):
+    """Куда вернуться после обращения.
+
+    «В меню» — только тому, у кого меню ЕСТЬ. Приостановленному эта кнопка
+    вела бы в отказ: у него нет ни меню, ни доступа, и вместо ответа на своё
+    обращение он получил бы вторую порцию «доступ приостановлен». Кнопки нет
+    вовсе — это честнее, чем кнопка, которая не работает.
+    """
+    if merchant.status is MerchantStatus.ACTIVE:
+        return keyboards.back_to_menu()
+    return None
 
 
 @router.message(F.reply_to_message, F.text)

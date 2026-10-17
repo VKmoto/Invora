@@ -298,6 +298,19 @@ def back_to_menu() -> InlineKeyboardMarkup:
     return builder.as_markup()
 
 
+def support_button() -> InlineKeyboardMarkup:
+    """Кнопка «Поддержка» там, где меню нет: на экране «доступ приостановлен».
+
+    Пока её не было, приостановленный мерчант не мог ничего: middleware
+    отвечал «доступ приостановлен» на любой апдейт, включая кнопку поддержки,
+    и пауза «до выяснения» означала молчание с обеих сторон.
+    """
+    builder = InlineKeyboardBuilder()
+    builder.button(text=t("btn.support"), callback_data="menu:support")
+    builder.adjust(1)
+    return builder.as_markup()
+
+
 def application_entry(*, filled: bool, rejected: bool) -> InlineKeyboardMarkup:
     """Единственная кнопка на экране «заявка на проверке» или «отклонена».
 

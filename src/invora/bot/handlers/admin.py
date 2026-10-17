@@ -27,6 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from invora.bot import admin_keyboards as keyboards
 from invora.bot import admin_texts as texts
 from invora.bot import keyboards as merchant_keyboards
+from invora.bot import texts as merchant_texts
 from invora.bot import ui
 from invora.i18n import language, package_title, recipient, t
 from invora.bot.states import AdminForm
@@ -45,6 +46,12 @@ router = Router(name="invora-admin")
 #: любым. Ограничение сверху — чтобы «admin:merchants:999999» не заставлял
 #: базу считать offset на миллионы строк.
 MAX_PAGE = 10_000
+
+#: Потолок письма мерчанту. Telegram не принимает текст длиннее 4096 знаков,
+#: а рамка сообщения («сообщение от владельца сервиса») забирает часть.
+#: Отказ случается ДО отправки: узнать о пределе после набора — обидно,
+#: а обрезать чужие слова молча нельзя.
+MERCHANT_MESSAGE_LIMIT = 3500
 
 
 def _page_of(value: str) -> int:
@@ -177,6 +184,131 @@ async def show_merchant(
         keyboards.merchant_card(merchant_id=merchant_id, is_active=is_active, page=0),
     )
     await callback.answer()
+
+
+@router.callback_query(F.data.startswith("admin:write:"))
+async def ask_write(
+    callback: CallbackQuery, session: AsyncSession, state: FSMContext, is_admin: bool
+) -> None:
+    """Спросить текст письма мерчанту.
+
+    Сценарий с вводом текста, а не готовые фразы: вопрос при проверке почти
+    всегда конкретный («в заявке VPN, а в боте продаются ключи — что из
+    этого верно?»), и шаблонов на все случаи не бывает.
+    """
+    if not is_admin or callback.message is None:
+        await callback.answer(t("alert.unavailable"), show_alert=True)
+        return
+    merchant = await session.get(Merchant, _id_of(callback.data.rsplit(":", 1)[1]))
+    if merchant is None:
+        await callback.answer(t("adm.merchant.not_found"), show_alert=True)
+        return
+    await state.set_state(AdminForm.write_merchant)
+    # Номер, а не объект: между приглашением и ответом владелец мог открыть
+    # другого мерчанта, а «написать не тому» — это чужая переписка.
+    await state.update_data(write_merchant_id=merchant.id)
+    await ui.safe_edit(
+        callback.message,
+        texts.write_prompt_text(merchant),
+        keyboards.write_prompt(merchant_id=merchant.id),
+    )
+    await callback.answer()
+
+
+@router.message(
+    StateFilter(AdminForm.write_merchant), F.text, ~F.text.startswith("/")
+)
+async def send_write(
+    message: Message, state: FSMContext, session: AsyncSession, is_admin: bool
+) -> None:
+    """Отправить сообщение мерчанту и вернуться в его карточку.
+
+    ПОРЯДОК ВАЖЕН. Текст человека удаляется только ПОСЛЕ успешной отправки:
+    если Telegram отказал (мерчант заблокировал бота), сообщение остаётся
+    в переписке, состояние не сбрасывается, и повторить можно, не набирая
+    заново. Обратный порядок («сначала убрать, потом отправить») уже стоил
+    бы владельцу набранного текста ровно в тот момент, когда он нужен.
+    """
+    if not is_admin:
+        await state.clear()
+        return
+    data = await state.get_data()
+    merchant_id = data.get("write_merchant_id")
+    if merchant_id is None:
+        await state.clear()
+        await ui.finish_scenario(
+            message, t("alert.session_expired"), keyboards.back_to_admin()
+        )
+        return
+    merchant = await session.get(Merchant, int(merchant_id))
+    if merchant is None:
+        await state.clear()
+        await ui.finish_scenario(
+            message, t("adm.merchant.not_found"), keyboards.back_to_admin()
+        )
+        return
+
+    text = (message.text or "").strip()
+    if not text:
+        await ui.say(
+            message,
+            t("adm.write.empty"),
+            reply_markup=keyboards.write_prompt(merchant_id=merchant.id),
+        )
+        return
+    if len(text) > MERCHANT_MESSAGE_LIMIT:
+        await ui.say(
+            message,
+            t("adm.write.too_long", limit=MERCHANT_MESSAGE_LIMIT),
+            reply_markup=keyboards.write_prompt(merchant_id=merchant.id),
+        )
+        return
+
+    # Рамка — на языке мерчанта, текст письма — авторский и без перевода.
+    can_reply = merchant.status in (MerchantStatus.ACTIVE, MerchantStatus.SUSPENDED)
+    with language(recipient(merchant.language)):
+        body = merchant_texts.owner_message_text(text, can_reply=can_reply)
+    try:
+        await message.bot.send_message(
+            merchant.telegram_id,
+            body,
+            reply_markup=merchant_keyboards.support_button() if can_reply else None,
+        )
+    except Exception as exc:  # noqa: BLE001 — доставка не обязана удаться
+        logger.warning("сообщение мерчанту %s не доставлено: %s", merchant.id, exc)
+        await ui.say(
+            message,
+            t("adm.write.failed", reason=texts.esc(str(exc)[:200])),
+            reply_markup=keyboards.write_prompt(merchant_id=merchant.id),
+        )
+        return
+
+    await ui.drop_incoming(message)
+    entry = await service.record_action(
+        session,
+        admin_id=_admin_id(message),
+        action="merchant.messaged",
+        target=f"merchant:{merchant.id}",
+        details=t("adm.audit.messaged"),
+    )
+    entry.merchant_id = merchant.id
+    logger.warning("владелец %s написал мерчанту %s", _admin_id(message), merchant.id)
+    await state.clear()
+    card = await service.merchant_card(session, merchant.id)
+    if card is None:
+        await ui.finish_scenario(
+            message, t("adm.write.done"), keyboards.back_to_admin()
+        )
+        return
+    await ui.finish_scenario(
+        message,
+        t("adm.write.done") + "\n\n" + texts.merchant_card_text(card),
+        keyboards.merchant_card(
+            merchant_id=merchant.id,
+            is_active=merchant.status is MerchantStatus.ACTIVE,
+            page=0,
+        ),
+    )
 
 
 @router.callback_query(F.data.startswith("admin:suspend:") | F.data.startswith("admin:resume:"))
