@@ -1,0 +1,358 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Invora — taking crypto in a Telegram bot, the money is yours right away</title>
+<meta name="description" content="Non-custodial USDT acceptance in a Telegram bot: the payment goes straight to your wallet, there is no fee on turnover and no KYC. Setup in 15 minutes, and there is a test payment.">
+<meta name="theme-color" content="#0e1116">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+
+<header class="hero">
+  <div class="wrap">
+    <p class="logo">Invora</p>
+    <nav class="up" aria-label="Language">
+      <a href="?lang=ru">ru</a>
+      <a href="?lang=en" aria-current="page">en</a>
+    </nav>
+    <h1>Take crypto in&nbsp;your bot.<br>The money goes straight&nbsp;to&nbsp;you.</h1>
+    <p class="lead">
+      Card acquiring is out of reach, but your customers are on Telegram? Set up
+      USDT acceptance in an evening. We <b>do not hold your funds</b>: the payment
+      arrives in your wallet, and we tell the bot when the goods can be released.
+    </p>
+    <p class="cta">
+      <a class="button" href="{{ bot_url }}"{{ bot_attrs }}>Connect the bot</a>
+      <a class="button ghost" href="/docs">API documentation</a>
+    </p>
+    <p class="note">{{ beta_note }}</p>
+  </div>
+</header>
+
+<main>
+
+<section class="wrap">
+  <h2>Sound familiar?</h2>
+  <div class="grid">
+    <div class="card">
+      <h3>“Cards are not accepted”</h3>
+      <p>For VPNs, subscriptions and digital goods, acquiring is either refused
+         or switched off. Stripe and PayPal do not work with Russia, a proper
+         acquiring needs a legal entity — and it is expensive anyway.</p>
+      <p class="answer">Accept USDT: almost every one of your customers has it,
+         and the Tron network costs pennies.</p>
+    </div>
+    <div class="card">
+      <h3>“The money sits with the service”</h3>
+      <p>A processor piles up your revenue on its own balance: freezes, KYC,
+         a percentage of turnover, manual withdrawals and a queue for payouts.</p>
+      <p class="answer">With Invora there is nothing to pile up: the payment
+         goes to your address, and nobody can take it from you — we hold no keys.</p>
+    </div>
+    <div class="card">
+      <h3>“Send me a screenshot of the transfer”</h3>
+      <p>Manual acceptance in a chat: someone did not pay, someone paid to the
+         wrong place, someone paid twice. The goods are delivered and the money
+         is not there.</p>
+      <p class="answer">An invoice is created in code, the payment is found on
+         chain automatically, and unclear transfers are listed — you can match
+         them by hand, so nothing is lost.</p>
+    </div>
+  </div>
+</section>
+
+<section class="wrap alt">
+  <h2>What your customer sees</h2>
+  <p class="sub">Exactly what they get in your bot. Nothing extra
+     and no sign-up.</p>
+
+  <div class="phone">
+    <div class="bubble them">Monthly subscription — 299 ₽</div>
+    <div class="bubble me">Payment: <b>10.004271 USDT</b> (Tron)<br>
+      <span class="mono">TQ5d…8fKa</span><br>
+      <span class="dim">Send exactly this amount — the payment finds your order by its tail</span>
+    </div>
+    <div class="bubble them">Sent</div>
+    <div class="bubble me ok">✅ Payment received, access granted</div>
+  </div>
+
+  <p class="sub">
+    The amount carries a unique “tail” — it ties the payment to the order.
+    If the customer rounds the amount, the transfer is not lost: it lands
+    in “Unmatched”, and you attach it with one button.
+  </p>
+</section>
+
+<section class="wrap">
+  <h2>The customer’s wallet opens already filled in</h2>
+  <p class="sub">The most expensive part of a payment is not the fee but
+     copying the address and the amount by hand. That part is gone here: the
+     customer presses a button and lands in their own wallet with the address
+     and the amount already in place. All that is left is to confirm.</p>
+
+  <div class="grid two">
+    <div class="card">
+      <h3>Supported wallets</h3>
+      <ul class="tick">
+        <li><b>MetaMask</b> — BSC</li>
+        <li><b>Trust Wallet</b> — BSC and Tron</li>
+        <li><b>Tonkeeper</b> — TON</li>
+        <li><b>Phantom</b> via Solana Pay — Solana</li>
+      </ul>
+      <p class="note">Any wallet that supports the standard understands the
+         link: EIP-681 for EVM networks, Solana Pay for Solana, ton:// for TON.
+         So the list is not closed: a wallet we did not mention will open the
+         link too, if it knows the standard.</p>
+    </div>
+
+    <div class="card">
+      <h3>What it gives you</h3>
+      <ul class="tick">
+        <li>Fewer abandoned payments: someone who is already on the
+            confirmation screen pays more often.</li>
+        <li>Fewer “paid to the wrong address”: nobody copies the address,
+            so there are no typos in it either.</li>
+        <li>The links also come back in the API response, in the
+            <span class="mono">links</span> field, if you show payment in your
+            own interface rather than in the bot.</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section class="wrap alt">
+  <h2>Support is a person, not an auto-reply</h2>
+  <p class="sub">The bot has a “Support” button: the message goes to the owner of
+     the service, and the answer comes back to the same chat. We do not open
+     tickets and do not ask for a case number — a question is usually settled
+     by a conversation.</p>
+</section>
+
+<section class="wrap">
+  <h2>Setup takes an evening, not a week</h2>
+  <ol class="steps">
+    <li><strong>Open the bot</strong> and press “Connect”. A Telegram account is
+        all you need: we do not ask for documents.</li>
+    <li><strong>Add a wallet</strong> — the address to receive payments to. The
+        address is checked at once: a typo or a foreign address format is the
+        most common cause of “lost” payments.</li>
+    <li><strong>Check it with a test payment.</strong> The bot will issue an
+        invoice for a minimal amount to yourself. Pay it and you see the whole
+        path end to end, without writing any code.</li>
+    <li><strong>Issue an API key</strong>, set the webhook URL — and call
+        <code>POST /v1/invoices</code> from your bot. The example is in the
+        documentation and can be copied whole.</li>
+  </ol>
+</section>
+
+<section class="wrap alt">
+  <h2>Where the money goes</h2>
+  <div class="flow">
+    <div class="flow-node">
+      <p class="flow-title">Customer</p>
+      <p class="flow-note">sends USDT</p>
+    </div>
+    <div class="flow-arrow" aria-hidden="true">→</div>
+    <div class="flow-node accent">
+      <p class="flow-title">Your wallet</p>
+      <p class="flow-note">the keys are yours alone</p>
+    </div>
+    <div class="flow-arrow" aria-hidden="true">·</div>
+    <div class="flow-node">
+      <p class="flow-title">Invora</p>
+      <p class="flow-note">reads the chain and tells the bot “paid”</p>
+    </div>
+  </div>
+  <p class="honest">
+    The flip side, honestly: <strong>we cannot refund a payment</strong> —
+    you cannot give back what you do not hold. Refunds stay on your side, and
+    that is worth keeping in mind when selling goods that can be returned.
+  </p>
+</section>
+
+<section class="wrap">
+  <h2>What you get</h2>
+  <div class="grid two">
+    <div class="card">
+      <h3>An event on your server</h3>
+      <p><code>payment.confirmed</code> signed with <code>X-Invora-Signature</code>
+         (HMAC-SHA256 over the time and the body). The goods are released only
+         on it.</p>
+    </div>
+    <div class="card">
+      <h3>Retries without duplicates</h3>
+      <p>If your server does not answer, we retry the delivery. The same event
+         does not arrive twice as new — the idempotency key is in the header.</p>
+    </div>
+    <div class="card">
+      <h3>A warning about a rollback</h3>
+      <p>If a block is rewritten and the payment disappears,
+         <code>payment.reverted</code> arrives: the goods have to be recalled.
+         We will not keep quiet about it — most services do not report it at all.</p>
+    </div>
+    <div class="card">
+      <h3>Sorting out unclear payments</h3>
+      <p>A transfer of the wrong amount, a transfer without an invoice, a
+         transfer of the network coin instead of the token — all of it is shown
+         as a list, with a hint about the payer and matching to an invoice in one
+         tap.</p>
+    </div>
+  </div>
+</section>
+
+<section class="wrap alt">
+  <h2>What it costs</h2>
+  <p class="big">
+    {{ free_invoices }} invoices a month are free. After that —
+    {{ price_per_invoice }} USDT per invoice or a package at a discount.
+  </p>
+  <p class="sub">
+    <strong>There is no fee on turnover and there cannot be:</strong> the money
+    goes past us. We take a fixed price for the service, not a share of your
+    sales.
+  </p>
+  <ul class="packages">
+    {{ packages }}
+  </ul>
+  <p class="note">
+    A package is credited to the balance right after payment. While the balance
+    is not used up and free invoices are left, nothing is charged.
+  </p>
+</section>
+
+<section class="wrap">
+  <h2>Networks and assets</h2>
+  <table class="plain responsive">
+    <thead>
+      <tr><th>Network</th><th>Asset</th><th>State</th></tr>
+    </thead>
+    <tbody>
+      {{ networks }}
+    </tbody>
+  </table>
+  <p class="honest">
+    We do not write “supported” where nothing has been done. Tron is proven by
+    live payments. BSC, TON and Solana are written and checked by reading real
+    transfers and balances, but we have not run payments through them yet —
+    and we say so directly.
+  </p>
+</section>
+
+<section class="wrap alt">
+  <h2>Who it is for</h2>
+  <div class="grid two">
+    <ul class="tick">
+      <li>VPNs, proxies, access to AI services</li>
+      <li>Subscriptions and private channels</li>
+      <li>Courses, guides, info products</li>
+      <li>Game currency, accounts, boosts</li>
+    </ul>
+    <ul class="tick">
+      <li>One-off digital goods in a bot</li>
+      <li>SaaS and utilities paid in a bot</li>
+      <li>Sites and services without a bot — through the same API</li>
+      <li>Developers: one key for several clients</li>
+    </ul>
+  </div>
+</section>
+
+<section class="wrap">
+  <h2>What we do not do</h2>
+  <p class="sub">
+    This block matters more than the others: it saves time for both of us.
+  </p>
+  <ul class="cross">
+    <li><strong>We do not hold your funds or keys.</strong> We technically
+        cannot: the address and the keys are yours alone.</li>
+    <li><strong>We do not handle fiat.</strong> No cards, no payouts to a bank
+        account, no conversion. We are not an acquirer, and tax matters are your
+        relationship with the tax office, not our requirement.</li>
+    <li><strong>We do not accept Telegram stars for you.</strong> Your bot
+        accepts them, and we account for them: we show the amounts and send the
+        events. A payment in stars cannot be run through us.</li>
+    <li><strong>We do not do refunds.</strong> A transfer on chain is
+        irreversible.</li>
+    <li><strong>We do not work with networks we have not checked.</strong>
+        A network switched off is better than one switched on and losing
+        payments.</li>
+  </ul>
+</section>
+
+<section class="wrap alt">
+  <h2>Questions people ask first</h2>
+  <details>
+    <summary>What if you shut down?</summary>
+    <p>Nothing is lost. The funds sit in your wallet, not with us: we physically
+       cannot hold them back. The keys and the address are yours, and the invoice
+       history can be exported through the API. Only the panel will stop working
+       — accepting payments to the wallet does not depend on it.</p>
+  </details>
+  <details>
+    <summary>How do I know that this particular customer paid?</summary>
+    <p>The invoice amount carries a random “tail” — for example
+       <code>10.004271</code> instead of <code>10.00</code>. Someone else is
+       unlikely to send exactly that amount. On top of that we read the comment
+       on the transfer, if the customer put the invoice number there. If a match
+       is doubtful, the payment is not guessed but goes to “Unmatched” — you
+       decide.</p>
+  </details>
+  <details>
+    <summary>What if the customer sends the wrong amount or the wrong token?</summary>
+    <p>The transfer is not lost: it goes to “Unmatched” with the amount, the
+       sender address and the comment, and it can be matched to an invoice by
+       hand. A shortfall is counted as a partial payment, an overpayment is
+       recorded separately. If the network coin arrived instead of USDT
+       (TRX, BNB, TON or SOL), we will warn you about it, but we cannot credit
+       it: we do not accept payment in the network coin.</p>
+  </details>
+  <details>
+    <summary>What if the blockchain “rolls back” a payment?</summary>
+    <p>It happens, and we handle it: the <code>payment.reverted</code> event
+       arrives — which means the goods have to be recalled. We do not treat a
+       payment as final before the required number of confirmations, so in most
+       cases the rollback happens before the goods are released.</p>
+  </details>
+  <details>
+    <summary>Do I need a legal entity and documents?</summary>
+    <p>To connect — no: we do not handle fiat and do not act as an acquirer, we
+       do not ask for documents and do not pass data on to third parties.</p>
+  </details>
+  <details>
+    <summary>How much work is the integration?</summary>
+    <p>One call to create an invoice and one webhook handler on your side. The
+       example for <code>httpx</code> and <code>curl</code> is in the bot, in the
+       “Help” section — it can be copied whole. Everything can be checked with a
+       test payment before you write any code.</p>
+  </details>
+</section>
+
+<section class="wrap final">
+  <h2>Try it on your own bot</h2>
+  <p class="big">
+    Connecting is free, and {{ free_invoices }} invoices a month are free too.
+    The first merchants to connect get the “Start” package: 500 invoices.
+  </p>
+  <p class="cta">
+    <a class="button" href="{{ bot_url }}"{{ bot_attrs }}>Connect the bot</a>
+    <a class="button ghost" href="/docs">See the API</a>
+  </p>
+</section>
+
+</main>
+
+<footer class="wrap">
+  <p>
+    <a href="{{ bot_url }}"{{ bot_attrs }}>Bot</a> ·
+    <a href="/docs">API documentation</a> ·
+    <a href="/readyz">Service health</a>
+  </p>
+  <p class="muted">
+    Invora is a non-custodial payment gateway for Telegram bots.
+    We do not hold funds or private keys and we do not handle fiat.
+  </p>
+</footer>
+
+</body>
+</html>

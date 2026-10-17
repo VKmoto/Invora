@@ -217,6 +217,28 @@ def render_landing(template: str, settings: Settings) -> str:
     return render_page(template, settings)
 
 
+def localized_page(path: Path, language: str) -> Path:
+    """Файл страницы для нужного языка.
+
+    ДВА ВАРИАНТА ОДНОЙ СТРАНИЦЫ, а не подстановка строк на лету. Перевод
+    лежит рядом отдельным файлом (`index.en.html`), потому что страницы —
+    это разметка с текстом, а не набор ключей: машинная подстановка сделала бы
+    шаблон нечитаемым, а перевод — хрупким. Если английского файла нет,
+    отдаём русский: страница обязана открыться в любом случае.
+    """
+    if language != "en":
+        return path
+    candidate = path.with_suffix(".en.html")
+    return candidate if candidate.is_file() else path
+
+
+def request_language(request: Request | None) -> str:
+    """Язык страницы из адреса: `?lang=en`. По умолчанию русский."""
+    if request is None:
+        return "ru"
+    return "en" if request.query_params.get("lang") == "en" else "ru"
+
+
 def register_landing(app: FastAPI) -> bool:
     """Подключить страницы: лендинг, документацию API, учебник и статику.
 
@@ -235,8 +257,9 @@ def register_landing(app: FastAPI) -> bool:
         async def handler(request: Request) -> HTMLResponse:
             from invora.core.config import get_settings
 
+            source = localized_page(path, request_language(request))
             return HTMLResponse(
-                render_page(path.read_text(encoding="utf-8"), get_settings(), request)
+                render_page(source.read_text(encoding="utf-8"), get_settings(), request)
             )
 
         return handler
