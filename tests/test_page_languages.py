@@ -75,7 +75,40 @@ class TestLanguageChoice:
         assert request_language(None) == "ru"
 
 
-class TestTranslationsMatch:
+class TestRenderedPages:
+    """Проверка ПОСЛЕ подстановки: в английской странице не должно остаться
+    русских кусков, которые рождает Python (пакеты, таблица сетей).
+
+    Именно этот случай прозевали: файл переведён, а `{{ packages }}` и
+    `{{ networks }}` приходили из кода на русском, и английская страница
+    показывала «500 счетов ... за счёт».
+    """
+
+    def test_english_render_has_no_cyrillic(self) -> None:
+        from types import SimpleNamespace
+
+        from invora.api.landing import render_page
+        from invora.core.config import Settings
+
+        for name in ("index", "api", "manual"):
+            ru_path = static_dir() / f"{name}.html"
+            en_path = static_dir() / f"{name}.en.html"
+            if not en_path.is_file():
+                continue
+            request = SimpleNamespace(
+                query_params={"lang": "en"},
+                url=SimpleNamespace(scheme="https", netloc="invora.example"),
+                headers={},
+                base_url="https://invora.example/",
+            )
+            rendered = render_page(
+                read(en_path), Settings(secret_key=""), request  # type: ignore[arg-type]
+            )
+            leftover = CYRILLIC.findall(rendered)
+            assert not leftover, (
+                f"{en_path.name}: после подстановки осталась кириллица "
+                f"({len(leftover)} букв) — значит часть текста рождается в Python"
+            )
     def test_there_is_at_least_one_pair(self) -> None:
         assert pairs(), "ни одной английской версии страницы нет"
 

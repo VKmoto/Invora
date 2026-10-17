@@ -60,22 +60,26 @@ def render_packages(price: Decimal | None = None) -> str:
     о расхождении уже при оплате.
     """
     from invora.core.tariffs import format_price, packages
+    from invora.i18n import package_title, t
 
     cards = []
     for package in packages(price):
         stars = (
-            f'<span class="package-alt">или {package.stars} ⭐</span>'
+            f'<span class="package-alt">'
+            f'{escape(t("landing.pkg_stars", stars=package.stars))}</span>'
             if package.stars
             else ""
         )
         cards.append(
             '<li class="package">'
-            f'<p class="package-name">{escape(package.title)}</p>'
-            f'<p class="package-size">{package.invoices} счетов</p>'
+            f'<p class="package-name">'
+            f"{escape(package_title(package.id, package.title))}</p>"
+            f'<p class="package-size">'
+            f'{escape(t("landing.pkg_size", invoices=package.invoices))}</p>'
             f'<p class="package-price">{escape(format_price(package.price_minor))} '
             f"USDT {stars}</p>"
             f'<p class="package-note">'
-            f"{escape(format_price(package.per_invoice_minor))} USDT за счёт</p>"
+            f'{escape(t("landing.pkg_per_invoice", price=format_price(package.per_invoice_minor)))}</p>'
             "</li>"
         )
     return "\n".join(cards)
@@ -90,13 +94,14 @@ def render_package_rows(price: Decimal | None = None) -> str:
     считаются от цены за счёт, и любая правка цены обязана дойти сюда сама.
     """
     from invora.core.tariffs import format_price, packages
+    from invora.i18n import package_title
 
     rows = []
     for package in packages(price):
         invoices = f"{package.invoices:,}".replace(",", " ")
         stars = f"{package.stars} ⭐" if package.stars else "—"
         rows.append(
-            f"<tr><th>{escape(package.title)}</th>"
+            f"<tr><th>{escape(package_title(package.id, package.title))}</th>"
             f"<td>{invoices}</td>"
             f"<td>{escape(format_price(package.price_minor))} USDT</td>"
             f"<td>{stars}</td>"
@@ -113,43 +118,32 @@ def render_networks(settings: Settings) -> str:
     обещать поддержку сети, которая у нас выключена, значит обещать чужую
     работу.
     """
+    from invora.i18n import t
+
     rows = [
-        ("Tron", "USDT (TRC20)", True, "проверена живыми платежами"),
-        (
-            "BSC",
-            "USDT (BEP20)",
-            bool(settings.bsc_rpc_urls),
-            "код готов, живых платежей не проводили",
-        ),
-        (
-            "TON",
-            "USDT (jetton)",
-            bool(settings.ton_api_url),
-            "код готов, живых платежей не проводили",
-        ),
+        ("Tron", "USDT (TRC20)", True, "landing.net_live"),
+        ("BSC", "USDT (BEP20)", bool(settings.bsc_rpc_urls), "landing.net_ready"),
+        ("TON", "USDT (jetton)", bool(settings.ton_api_url), "landing.net_ready"),
         (
             "Solana",
             "USDT, USDC (SPL)",
             bool(settings.solana_rpc_urls),
-            "код готов, живых платежей не проводили",
+            "landing.net_ready",
         ),
     ]
     lines = []
-    for network, asset, enabled, note in rows:
-        if enabled:
-            lines.append(
-                f"<tr><th>{escape(network)}</th><td>{escape(asset)}</td>"
-                f'<td class="ok">включена <span class="muted">— {escape(note)}</span></td></tr>'
-            )
-        else:
-            lines.append(
-                f"<tr><th>{escape(network)}</th><td>{escape(asset)}</td>"
-                f'<td class="off">выключена <span class="muted">— {escape(note)}</span></td></tr>'
-            )
+    for network, asset, enabled, note_key in rows:
+        state = t("landing.net_enabled") if enabled else t("landing.net_disabled")
+        css = "ok" if enabled else "off"
+        lines.append(
+            f"<tr><th>{escape(network)}</th><td>{escape(asset)}</td>"
+            f'<td class="{css}">{escape(state)} '
+            f'<span class="muted">— {escape(t(note_key))}</span></td></tr>'
+        )
     lines.append(
         "<tr><th>Telegram</th><td>Stars</td>"
-        '<td class="off">не проводим <span class="muted">— звёзды принимает ваш бот, '
-        "а мы их учитываем</span></td></tr>"
+        f'<td class="off">{escape(t("landing.net_stars_off"))} '
+        f'<span class="muted">— {escape(t("landing.net_stars_note"))}</span></td></tr>'
     )
     return "\n".join(lines)
 
@@ -176,7 +170,25 @@ def api_base_url(settings: Settings, request: Request | None = None) -> str:
 def render_page(
     template: str, settings: Settings, request: Request | None = None
 ) -> str:
-    """Подставить значения в страницу: лендинг или документацию API."""
+    """Подставить значения в страницу: лендинг или документация API.
+
+    ЯЗЫК РЕНДЕРА. Часть текста страницы рождается здесь — карточки пакетов,
+    таблица сетей, — и берётся из каталога сообщений. Поэтому весь рендер идёт
+    внутри `language(...)`: без этого английская вёрстка показывала бы русские
+    «счетов» и «за счёт», потому что эти строки приходят не из файла страницы,
+    а из кода. Язык определяется один раз, по адресу запроса.
+    """
+    from invora.i18n import language
+
+    with language(request_language(request)):
+        return _render_page(template, settings, request)
+
+
+def _render_page(
+    template: str, settings: Settings, request: Request | None = None
+) -> str:
+    from invora.i18n import t
+
     from invora.core.tariffs import (
         FREE_INVOICES_PER_MONTH,
         format_price,
@@ -192,7 +204,7 @@ def render_page(
         bot_url = "/docs"
         bot_attrs = ""
 
-    note = settings.landing_note.strip() or DEFAULT_NOTE
+    note = settings.landing_note.strip() or t("landing.beta")
 
     rendered = template
     for placeholder, value in (

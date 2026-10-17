@@ -422,6 +422,19 @@ MESSAGES: dict[str, str] = {
         "the address and amount are in this message above, copy them manually. "
         "The payment is matched by the amount."
     ),
+    "landing.beta": (
+        "The first merchants to connect get the Start package free: "
+        "500 invoices. We ask one thing in return: tell us what is broken."
+    ),
+    "landing.pkg_size": "{invoices} invoices",
+    "landing.pkg_per_invoice": "{price} USDT per invoice",
+    "landing.pkg_stars": "or {stars} ⭐",
+    "landing.net_enabled": "enabled",
+    "landing.net_disabled": "disabled",
+    "landing.net_live": "verified with live payments",
+    "landing.net_ready": "code ready, no live payments yet",
+    "landing.net_stars_off": "not processed",
+    "landing.net_stars_note": "your bot accepts the stars, we account for them",
     "btn.wallet_open": "💳 Open in {wallet}",
     "btn.wallet_redirect": "🔗 {wallet} — follow the link",
     "btn.support": "🆘 Support",
