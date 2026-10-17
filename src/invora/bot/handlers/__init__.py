@@ -6,6 +6,7 @@ from aiogram import Router
 
 from invora.bot.handlers import (
     admin,
+    backup,
     keys,
     menu,
     payments,
@@ -33,6 +34,7 @@ def build_router() -> Router:
     """
     root = Router(name="invora")
     root.include_router(admin.router)
+    root.include_router(backup.router)
     root.include_router(menu.router)
     root.include_router(wallets.router)
     root.include_router(keys.router)

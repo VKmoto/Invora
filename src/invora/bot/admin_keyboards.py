@@ -32,6 +32,8 @@ def admin_menu(*, has_merchants: bool = True) -> InlineKeyboardMarkup:
     builder.button(text=t("adm.queue"), callback_data="admin:queue")
     builder.button(text=t("adm.vault"), callback_data="admin:vault")
     builder.button(text=t("adm.networks"), callback_data="admin:networks")
+    # Копия по запросу: не ждать двух ночи, чтобы проверить, что механизм жив.
+    builder.button(text=t("adm.backup"), callback_data="admin:backup")
     builder.button(text=t("adm.refresh"), callback_data="admin:main")
     builder.button(text=t("adm.journal"), callback_data="admin:journal")
     builder.button(text=t("adm.to_menu"), callback_data="menu:main")
