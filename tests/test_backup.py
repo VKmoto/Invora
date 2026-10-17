@@ -91,3 +91,75 @@ class TestEncryption:
     def test_empty_phrase_is_refused(self) -> None:
         with pytest.raises(BackupError):
             encrypt_env({"secret_key": "s"}, passphrase="   ")
+
+
+class TestArchive:
+    async def test_archive_contains_everything(self, session_factory) -> None:
+        import io
+        import zipfile
+
+        from invora.core.config import Settings
+        from invora.services.backup import build_backup
+
+        settings = Settings(secret_key='k', backup_passphrase=PHRASE)
+        name, payload = await build_backup(session_factory, settings)
+
+        assert name.startswith('invora-backup-') and name.endswith('.zip')
+        with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+            names = set(archive.namelist())
+        assert {'dump.json', 'env.enc', 'RESTORE.md'} <= names
+
+    async def test_env_file_decrypts_with_the_same_phrase(self, session_factory) -> None:
+        import io
+        import zipfile
+
+        from invora.core.config import Settings
+        from invora.services.backup import build_backup
+
+        settings = Settings(secret_key='k', backup_passphrase=PHRASE, telegram_bot_token='1:a')
+        _, payload = await build_backup(session_factory, settings)
+
+        with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+            token = archive.read('env.enc').decode('ascii')
+        assert decrypt_env(token, passphrase=PHRASE)['telegram_bot_token'] == '1:a'
+
+    async def test_without_passphrase_the_archive_says_so(self, session_factory) -> None:
+        import io
+        import zipfile
+
+        from invora.core.config import Settings
+        from invora.services.backup import build_backup
+
+        _, payload = await build_backup(session_factory, Settings(secret_key='k'))
+
+        with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+            names = set(archive.namelist())
+            note = archive.read('ПЕРЕМЕННЫХ-НЕТ.txt').decode('utf-8')
+        assert 'env.enc' not in names
+        assert 'INVORA_BACKUP_PASSPHRASE' in note
+
+    async def test_delivery_counts_successful_sends(self) -> None:
+        from invora.services.backup import send_backup
+
+        class Bot:
+            def __init__(self, fail: bool = False) -> None:
+                self.sent: list[int] = []
+                self.fail = fail
+
+            async def send_document(self, chat_id, document, caption=None):  # noqa: ANN001, ANN202, ARG002
+                if self.fail:
+                    raise RuntimeError('бот закрыт')
+                self.sent.append(chat_id)
+
+        bot = Bot()
+        assert await send_backup(bot, [1, 2], 'f.zip', b'x') == 2
+        assert bot.sent == [1, 2]
+
+    async def test_delivery_failure_is_not_silent(self) -> None:
+        from invora.services.backup import send_backup
+
+        class Bot:
+            async def send_document(self, chat_id, document, caption=None):  # noqa: ANN001, ANN202, ARG002
+                raise RuntimeError('бот закрыт')
+
+        assert await send_backup(Bot(), [1], 'f.zip', b'x') == 0

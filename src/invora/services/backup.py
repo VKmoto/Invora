@@ -141,3 +141,111 @@ def decrypt_env(token: str, *, passphrase: str) -> dict[str, str]:
             "неверная парольная фраза или файл повреждён"
         ) from exc
     return json.loads(raw.decode("utf-8"))
+
+
+#: Что сказать владельцу, если парольная фраза не задана. Копия при этом
+#: соберётся: база важнее переменных, и терять её из-за незаданной настройки
+#: нельзя. Но в архиве будет честный файл с объяснением, а не тишина.
+NO_PASSPHRASE = (
+    "Список переменных в эту копию НЕ вошёл: не задана INVORA_BACKUP_PASSPHRASE.\n"
+    "Без переменных восстановить сервис с этого архива нельзя — будет только\n"
+    "база. Задайте фразу в настройках и сделайте копию заново.\n"
+)
+
+
+def restore_text(hour: int) -> str:
+    """Инструкция по восстановлению, которая едет ВНУТРИ архива.
+
+    ЗАЧЕМ ВНУТРИ: файл восстановления бесполезен там, где его не найти.
+    Владелец получит архив в Telegram — рядом с базой должна лежать и
+    инструкция, а не ссылка на документацию, до которой может не быть доступа.
+    """
+    return (
+        "# Восстановление Invora из этой копии\n\n"
+        f"Копия снимается ежедневно в {hour:02d}:00 по Москве.\n\n"
+        "## 1. Парольная фраза — сначала\n\n"
+        "Файл `env.enc` зашифрован ПАРОЛЬНОЙ ФРАЗОЙ ВЛАДЕЛЬЦА, а не ключом\n"
+        "сервиса. Поэтому она должна быть у вас отдельно от сервера\n"
+        "(менеджер паролей, бумага). Без неё переменные не восстановить.\n\n"
+        "## 2. Новый сервер\n\n"
+        "1. Поднимите хостинг и базу (PostgreSQL).\n"
+        "2. Разверните код проекта.\n"
+        "3. Восстановите базу из `dump.json` (скрипт `scripts/restore_dump.py`).\n"
+        "4. Расшифруйте переменные: `scripts/decrypt_env.py env.enc` — введите фразу,\n"
+        "   полученные пары внесите в переменные окружения хостинга.\n"
+        "5. Примените миграции: `alembic upgrade head`.\n"
+        "6. Запустите сервис и проверьте: `/healthz`, `/readyz`, `/version`.\n\n"
+        "## 3. Что проверить после старта\n\n"
+        "- бот отвечает на `/start` и показывает меню одним сообщением;\n"
+        "- в пульте видны мерчанты и счета (значит база восстановлена);\n"
+        "- тестовый платёж проходит до подтверждения;\n"
+        "- вебхук уходит на тестовый адрес и подпись проверяется.\n\n"
+        "## 4. Ориентир по времени\n\n"
+        "Полдня — это с запасом: развёртывание и восстановление базы в наших\n"
+        "объёмах занимают минуты, остальное — проверки.\n"
+    )
+
+
+async def build_backup(
+    session_factory: Any,  # noqa: ANN401 — фабрика сессий SQLAlchemy
+    settings: Any,  # noqa: ANN401 — Settings
+    *,
+    now: Any = None,  # noqa: ANN401 — datetime, подменяется в проверках
+) -> tuple[str, bytes]:
+    """Собрать архив копии: имя файла и содержимое.
+
+    Состав: `dump.json` (вся база), `env.enc` (переменные, шифрованные),
+    `RESTORE.md` (инструкция). Если парольной фразы нет — архив собирается
+    БЕЗ переменных и с файлом-предупреждением: база важнее настройки.
+    """
+    import io
+    import zipfile
+    from datetime import datetime, timedelta, timezone
+
+    stamp = (now or datetime.now(timezone.utc)).astimezone(
+        timezone(timedelta(hours=3))
+    )  # московское время: по нему владелец и ориентируется
+    name = f"invora-backup-{stamp:%Y-%m-%d-%H%M}.zip"
+    data = await dump_tables(session_factory)
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("dump.json", render_dump(data))
+        passphrase = getattr(settings, "backup_passphrase", "").strip()
+        if passphrase:
+            archive.writestr(
+                "env.enc",
+                encrypt_env(env_document(settings), passphrase=passphrase),
+            )
+        else:
+            archive.writestr("ПЕРЕМЕННЫХ-НЕТ.txt", NO_PASSPHRASE)
+        archive.writestr(
+            "RESTORE.md", restore_text(int(getattr(settings, "backup_hour_msk", 2)))
+        )
+    logger.info("копия собрана: %s (%s байт)", name, len(buffer.getvalue()))
+    return name, buffer.getvalue()
+
+
+async def send_backup(bot: Any, admin_ids: list[int], name: str, payload: bytes) -> int:  # noqa: ANN401
+    """Отправить архив владельцам в Telegram. Возвращает число доставок.
+
+    ПОЧЕМУ TELEGRAM, А НЕ ДИСК ХОСТИНГА: сервер в облаке не может писать
+    на домашний ноутбук, а открывать порт наружу ради копий — дыра. Файл,
+    который лежит в переписке с ботом, доступен с телефона и ноутбука
+    и не требует ни одного входящего соединения.
+    """
+    from aiogram.types import BufferedInputFile
+
+    delivered = 0
+    for admin_id in admin_ids:
+        try:
+            await bot.send_document(
+                admin_id,
+                BufferedInputFile(payload, filename=name),
+                caption=f"Резервная копия Invora: {name}",
+            )
+        except Exception as exc:  # noqa: BLE001 — владелец мог закрыть бота
+            logger.error("копия не доставлена %s: %s", admin_id, exc)
+            continue
+        delivered += 1
+    return delivered
