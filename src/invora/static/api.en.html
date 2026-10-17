@@ -1,0 +1,405 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Invora API — integration and reference</title>
+<meta name="description" content="How to connect Invora to your Telegram bot: issuing a key, creating an invoice, signed webhooks, Telegram Stars. With request examples.">
+<meta name="theme-color" content="#0e1116">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+
+<header class="hero">
+  <div class="wrap">
+    <p class="logo">Invora</p>
+    <nav class="up" aria-label="Language">
+      <a href="?lang=ru">ru</a>
+      <a href="?lang=en" aria-current="page">en</a>
+    </nav>
+    <h1>Integration and API</h1>
+    <p class="lead">
+      Everything you need to accept crypto in your bot: how to get connected
+      in one evening, where to send requests, what a webhook delivers and what
+      to do when things do not add up.
+    </p>
+    <p class="cta">
+      <a class="button" href="{{ bot_url }}"{{ bot_attrs }}>Connect bot</a>
+      <a class="button ghost" href="/swagger">Request sandbox</a>
+      <a class="button ghost" href="/">Home</a>
+    </p>
+    <p class="note">
+      For humans — this page. To try a request live, use the <a href="/swagger">sandbox</a>
+      (it loads its interface from an external network; if it does not open, the schema
+      lives at <a href="/openapi.json">/openapi.json</a> — that is JSON for programs,
+      not for reading).
+    </p>
+  </div>
+</header>
+
+<main>
+
+<section class="wrap">
+  <h2>How it works</h2>
+  <p>
+    Four steps. The key point: <b>the money goes past us</b> — to the address
+    you added. We hold neither keys nor funds.
+  </p>
+  <div class="flow">
+    <div class="flow-node">
+      <p class="flow-title">1. Your bot</p>
+      <p class="flow-note">Calls <code>POST /v1/invoices</code> with its key
+         and gets an address and an exact amount.</p>
+    </div>
+    <div class="flow-arrow">→</div>
+    <div class="flow-node">
+      <p class="flow-title">2. The customer pays</p>
+      <p class="flow-note">Sends exactly that amount to the address
+         <b>from your wallet</b>.</p>
+    </div>
+    <div class="flow-arrow">→</div>
+    <div class="flow-node accent">
+      <p class="flow-title">3. Invora reads the chain</p>
+      <p class="flow-note">Finds the payment by amount and waits for the
+         required number of confirmations.</p>
+    </div>
+    <div class="flow-arrow">→</div>
+    <div class="flow-node">
+      <p class="flow-title">4. A webhook to you</p>
+      <p class="flow-note"><code>payment.confirmed</code> arrives
+         with a signature. That is your cue to deliver.</p>
+    </div>
+  </div>
+</section>
+
+<section class="wrap alt">
+  <h2>Connected in one evening</h2>
+  <ol class="steps">
+    <li><b>Open the bot</b> <a href="{{ bot_url }}"{{ bot_attrs }}>{{ bot_url }}</a>
+        and press "Connect". A Telegram account is all you need:
+        we do not ask for documents.</li>
+    <li><b>Add a wallet</b> — the address where you receive payments. The address
+        is checked immediately: a typo or a foreign address format is the most
+        common cause of "lost" payments.</li>
+    <li><b>Verify with a test payment.</b> The bot will invoice the minimum
+        amount to yourself. Pay it — and you will see the whole path end to end.</li>
+    <li><b>Issue an API key</b> and set the webhook URL in the same bot section.</li>
+    <li><b>Create your first invoice</b> with the request below and pay it.</li>
+  </ol>
+  <p class="honest">
+    A test payment is not a formality. It checks three things at once, each of
+    which would otherwise surface with a live customer: the wallet accepts
+    transfers, the network is readable, your bot receives the webhook.
+  </p>
+</section>
+
+<section class="wrap">
+  <h2>Authentication</h2>
+  <p>The key is passed one of two ways — whichever is easier:</p>
+  <pre><code>X-API-Key: inv_live_…
+Authorization: Bearer inv_live_…</code></pre>
+  <p class="muted">
+    The key is shown in the bot once, at issue time. Keep it on the server, not
+    in the bot code that ships to customers.
+  </p>
+</section>
+
+<section class="wrap alt">
+  <h2>Creating an invoice</h2>
+  <div class="card">
+    <h3><code>POST /v1/invoices</code></h3>
+    <pre><code>curl -X POST {{ api_base }}/v1/invoices \
+  -H "X-API-Key: inv_live_…" \
+  -H "Content-Type: application/json" \
+  -H "Idempotency-Key: order-1042" \
+  -d '{
+    "network": "tron",
+    "asset": "USDT",
+    "amount": "10.00",
+    "ttl_seconds": 1800,
+    "description": "Monthly subscription"
+  }'</code></pre>
+    <p class="muted">
+      <code>Idempotency-Key</code> is optional, but with it a retry after
+      a dropped connection returns <b>the same</b> invoice instead of creating
+      a second one.
+    </p>
+  </div>
+
+  <p>The response is <code>201</code> with the amount to pay:</p>
+  <pre><code>{
+  "public_id": "C8Ow-aj5TyVpUtg1IqoB4Q",
+  "status": "pending",
+  "network": "tron",
+  "asset": "USDT",
+  "address": "TQ5d…8fKa",
+  "amount": "10.004271",
+  "amount_raw": 10004271,
+  "decimals": 6,
+  "amount_base": "10.000000",
+  "received": "0.000000",
+  "overpaid": "0.000000",
+  "confirmations_required": 19,
+  "tolerance_bps": 100,
+  "expires_at": "2026-10-15T11:30:00+00:00",
+  "paid_at": null,
+  "created_at": "2026-10-15T11:00:00+00:00"
+}</code></pre>
+
+  <p>
+    <b>Show the customer <code>amount</code> in full, not
+    <code>amount_base</code>.</b> The amount carries a unique tail: it is what
+    ties the payment to this exact order. If the customer rounds the amount,
+    the transfer is not lost — it lands in "Unmatched", and you attach it with
+    one button. But it will no longer be found automatically.
+  </p>
+  <p class="muted">
+    <code>amount_raw</code> is the amount in the smallest unit (an integer),
+    for databases and calculations without losing precision. All money fields
+    in the response are <b>strings</b>: a JSON floating-point number loses
+    precision on large amounts.
+  </p>
+
+  <h3>Request fields</h3>
+  <table class="plain responsive">
+    <thead><tr><th>Field</th><th>Value</th></tr></thead>
+    <tbody>
+      <tr><th>network</th><td>Network: <code>tron</code>, <code>bsc</code>,
+          <code>ton</code>, <code>solana</code>. Defaults to <code>tron</code>.</td></tr>
+      <tr><th>asset</th><td>Asset: <code>USDT</code> (on Solana also
+          <code>USDC</code>). Defaults to <code>USDT</code>.</td></tr>
+      <tr><th>amount</th><td>Amount <b>in units of the asset</b>, as a string or
+          a number: <code>"10.50"</code>. Not in the smallest unit.</td></tr>
+      <tr><th>ttl_seconds</th><td>Invoice lifetime, from 60 to 86,400.
+          Defaults to 1800 (30 minutes).</td></tr>
+      <tr><th>tolerance_bps</th><td>Underpayment tolerance in basis points,
+          0…1000. Defaults to 100 (1%).</td></tr>
+      <tr><th>description</th><td>Your own note, up to 255 characters. Never
+          reaches the chain.</td></tr>
+      <tr><th>currency_fiat, amount_fiat</th><td>Reserved for "at rate"
+          payments. Not working yet: the request returns
+          <code>fx_not_supported</code>.</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<section class="wrap">
+  <h2>Invoice statuses</h2>
+  <table class="plain responsive">
+    <thead><tr><th>Status</th><th>Meaning</th></tr></thead>
+    <tbody>
+      <tr><th>pending</th><td>The invoice is issued, no payment yet.</td></tr>
+      <tr><th>partial</th><td>Less than expected arrived: waiting for the
+          rest.</td></tr>
+      <tr><th>confirming</th><td>Payment found, confirmations are
+          accumulating. Do not deliver yet.</td></tr>
+      <tr><th>paid</th><td>Enough confirmations. You can deliver —
+          <b>this is</b> <code>payment.confirmed</code>.</td></tr>
+      <tr><th>expired</th><td>The lifetime elapsed, no payment arrived.</td></tr>
+      <tr><th>cancelled</th><td>Cancelled by you: it no longer needs to be
+          paid, and the reserved amount is back in circulation.</td></tr>
+    </tbody>
+  </table>
+  <p class="muted">
+    Check an invoice at any time:
+    <code>GET /v1/invoices/{public_id}</code>. List:
+    <code>GET /v1/invoices?limit=50</code>.
+  </p>
+
+  <h3><code>POST /v1/invoices/{public_id}/cancel</code></h3>
+  <p>
+    Cancel an invoice that is still awaiting payment. You need this when the
+    order amount turned out wrong: the invoice holds a unique tail until it
+    expires, and without cancelling you cannot issue a new invoice with the
+    same amount.
+  </p>
+  <pre><code>POST /v1/invoices/inv_live_7f3a/cancel
+Authorization: Bearer inv_live_…
+
+{ "public_id": "inv_live_7f3a", "status": "cancelled", … }</code></pre>
+  <p class="muted">
+    A <code>409</code> response with code <code>invoice_not_cancellable</code>
+    means it is too late to cancel: money is already visible on the invoice
+    (<code>partial</code>, <code>confirming</code>) or it is closed. Cancelling
+    after a transfer arrived would break the link between the money and the
+    order, so it is not allowed. Cancelling twice returns <code>200</code>:
+    the state is already reached.
+  </p>
+</section>
+
+<section class="wrap alt">
+  <h2>Webhooks</h2>
+  <p>
+    An event arrives as a POST request to the URL set in the bot. Two events:
+    <code>payment.confirmed</code> and <code>payment.reverted</code>
+    (the block was reorged and the payment vanished — revoke the goods).
+  </p>
+  <h3>Headers</h3>
+  <pre><code>X-Invora-Signature: t=1760000000,v1=6f1c…
+X-Invora-Event: payment.confirmed
+X-Invora-Delivery: dlv_4821</code></pre>
+  <p>
+    The signature works like Stripe's:
+    <code>v1 = HMAC-SHA256(secret, "{t}.{raw request body}")</code>.
+    The time inside the signature blocks replays: a captured request cannot be
+    sent again an hour later — a signature older than 5 minutes is rejected.
+  </p>
+  <h3>Verifying the signature</h3>
+  <pre><code>import hashlib, hmac, time
+
+TOLERANCE = 300  # seconds
+
+def verify(secret: str, header: str, raw_body: bytes) -> bool:
+    parts = dict(item.split("=", 1) for item in header.split(","))
+    timestamp, mac = int(parts["t"]), parts["v1"]
+    if abs(time.time() - timestamp) &gt; TOLERANCE:
+        return False
+    expected = hmac.new(
+        secret.encode(), f"{timestamp}.".encode() + raw_body, hashlib.sha256
+    ).hexdigest()
+    return hmac.compare_digest(expected, mac)</code></pre>
+  <ul class="cross">
+    <li><strong>The raw body is signed.</strong> Parse the JSON into an object
+        and serialize it again — the signature will stop matching.</li>
+    <li><strong>Compare with <code>compare_digest</code></strong>, not
+        <code>==</code>: a plain string comparison leaks the secret through
+        execution time.</li>
+    <li><strong>Answer fast</strong> and do the work after the response:
+        we wait for a limited time, and a slow response counts as a failure.</li>
+  </ul>
+  <p>
+    If your server did not answer, delivery is retried (up to three attempts).
+    The same event will not arrive twice as new: it carries
+    <code>X-Invora-Delivery</code>, an idempotency key. Store the processed
+    values and skip the repeats.
+  </p>
+  <p class="muted">
+    Delivery history: <code>GET /v1/webhooks/deliveries</code>.
+    Resend a failed one manually:
+    <code>POST /v1/webhooks/deliveries/{id}/resend</code>.
+  </p>
+</section>
+
+<section class="wrap">
+  <h2>Telegram Stars</h2>
+  <p>
+    Your bot accepts Stars, not us: a payment cannot be run through us.
+    What we do is account for them — so that revenue, refunds and stats
+    reconcile in one place.
+  </p>
+  <table class="plain responsive">
+    <thead><tr><th>Request</th><th>What it does</th></tr></thead>
+    <tbody>
+      <tr><th><code>POST /v1/stars/payments</code></th>
+          <td>Record a <code>successful_payment</code> from your bot.
+              Idempotent on <code>telegram_payment_charge_id</code>:
+              sending it again does not double the revenue.</td></tr>
+      <tr><th><code>POST /v1/stars/refunds</code></th>
+          <td>Mark a Stars refund. Without it, revenue in the report would stay
+              overstated.</td></tr>
+      <tr><th><code>GET /v1/stars/payments</code></th>
+          <td>List of recorded payments and refunds.</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<section class="wrap alt">
+  <h2>Errors</h2>
+  <p>One format for every case:</p>
+  <pre><code>{
+  "detail": {
+    "code": "wallet_not_found",
+    "message": "the merchant has no active wallet for tron:USDT. Add a wallet in the bot."
+  }
+}</code></pre>
+  <table class="plain responsive">
+    <thead><tr><th>Code</th><th>HTTP status</th><th>What happened</th></tr></thead>
+    <tbody>
+      <tr><th>unauthorized</th><td>401</td><td>The key is missing or wrong.</td></tr>
+      <tr><th>wallet_not_found</th><td>404</td><td>You have no active wallet
+          for this network and asset.</td></tr>
+      <tr><th>unknown_asset</th><td>400</td><td>We do not know this
+          network+asset pair.</td></tr>
+      <tr><th>asset_not_verified</th><td>400</td><td>The asset has not been
+          verified with a live payment and cannot be used.</td></tr>
+      <tr><th>invalid_amount</th><td>400</td><td>The amount could not be parsed
+          (for example, more than 18 decimal places).</td></tr>
+      <tr><th>amount_too_small</th><td>400</td><td>The amount is below the
+          smallest unit of the asset.</td></tr>
+      <tr><th>fx_not_supported</th><td>400</td><td>Fiat was passed: conversion
+          is not implemented yet.</td></tr>
+      <tr><th>validation_error</th><td>422</td><td>The request failed validation.
+          The response lists the fields with reasons.</td></tr>
+      <tr><th>quota_exhausted</th><td>402</td><td>The free invoices are used up
+          and the balance is empty. A package is bought in the bot.</td></tr>
+      <tr><th>rate_limited</th><td>429</td><td>Too many requests.</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<section class="wrap">
+  <h2>Limits and rules</h2>
+  <ul class="tick">
+    <li>Up to 120 requests per minute per key.</li>
+    <li>Invoice lifetime is from 60 seconds to 24 hours, 30 minutes by default.</li>
+    <li>Underpayment tolerance is 1% by default. Overpayment is credited
+        and visible in the <code>overpaid</code> field.</li>
+    <li>Tron needs 19 blocks of confirmations (about a minute). Until then the
+        invoice stays in <code>confirming</code>.</li>
+    <li>{{ free_invoices }} invoices per month free, then
+        {{ price_per_invoice }} USDT per invoice or a discounted package.</li>
+    <li>We cannot refund a payment: you cannot return what you do not hold.
+        Refunds stay on your side.</li>
+  </ul>
+</section>
+
+<section class="wrap alt">
+  <h2>Service endpoints</h2>
+  <table class="plain responsive">
+    <thead><tr><th>Endpoint</th><th>Purpose</th></tr></thead>
+    <tbody>
+      <tr><th><a href="/healthz"><code>/healthz</code></a></th><td>The process is
+          alive. For automated availability checks.</td></tr>
+      <tr><th><a href="/readyz"><code>/readyz</code></a></th><td>Ready for
+          traffic: also checks the database connection. This is the one for
+          humans.</td></tr>
+      <tr><th><a href="/version"><code>/version</code></a></th><td>Fingerprint of
+          the running code and the build number.</td></tr>
+      <tr><th><a href="/openapi.json"><code>/openapi.json</code></a></th>
+          <td>Machine-readable API schema: for client generators and checks.
+          JSON, nothing for a human to read.</td></tr>
+      <tr><th><a href="/swagger"><code>/swagger</code></a></th><td>Sandbox:
+          send a request straight from the browser.</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<section class="wrap final">
+  <h2>Something does not add up?</h2>
+  <p class="big">
+    Write to the bot — a human answers, not an auto-reply. Describe what you
+    sent and what came back: that is the fastest way to sort it out.
+  </p>
+  <p class="cta">
+    <a class="button" href="{{ bot_url }}"{{ bot_attrs }}>Open bot</a>
+    <a class="button ghost" href="/">Home</a>
+  </p>
+</section>
+
+</main>
+
+<footer class="wrap">
+  <p>
+    <a href="/">Home</a> ·
+    <a href="{{ bot_url }}"{{ bot_attrs }}>Bot</a> ·
+    <a href="/swagger">Sandbox</a> ·
+    <a href="/readyz">Service status</a>
+  </p>
+  <p class="muted">
+    Invora is a non-custodial payment gateway for Telegram bots.
+    We do not store funds or private keys and we do not process fiat.
+  </p>
+</footer>
+
+</body>
+</html>

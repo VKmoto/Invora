@@ -1,0 +1,1625 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The manual: how Invora works</title>
+<meta name="description" content="Internal manual on Invora: how cryptocurrency payments are accepted, how the four blockchains are read, how the API, the panels, security and hosting work.">
+<meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#0e1116">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+
+<header class="hero">
+  <div class="wrap">
+    <p class="logo">Invora</p>
+    <nav class="up" aria-label="Language">
+      <a href="?lang=ru">ru</a>
+      <a href="?lang=en" aria-current="page">en</a>
+    </nav>
+    <h1>The manual: how it works</h1>
+    <p class="lead">
+      A detailed breakdown of the whole application: how a payment in a blockchain
+      becomes a delivered product, how the four networks differ from each other,
+      what the API is for, what the panels can do, and how all of it lives on a server.
+    </p>
+    <p class="note">
+      <b>Internal document.</b> This is the service knowledge base, not material for
+      clients: no public page links to it, and search engines do not index it.
+      It can be read at <code>/manual</code>.
+    </p>
+    <p class="note">
+      It is arranged like a help file: the table of contents is on the left, and the links
+      lead inside the page. You do not have to read it in order — you can open the chapter you need.
+    </p>
+    <p class="cta">
+      <a class="button ghost" href="/">Home</a>
+      <a class="button ghost" href="/docs">API documentation</a>
+    </p>
+  </div>
+</header>
+
+<div class="help wrap">
+
+<nav class="toc" id="toc">
+  <p class="toc-title">Contents</p>
+  <ol>
+    <li><a href="#about">1. What this manual covers</a></li>
+    <li><a href="#picture">2. The big picture</a></li>
+    <li><a href="#chains">3. Four networks: the blockchain kitchen</a>
+      <ol>
+        <li><a href="#chain-basics">3.1. Common concepts</a></li>
+        <li><a href="#chain-tron">3.2. Tron</a></li>
+        <li><a href="#chain-bsc">3.3. BSC</a></li>
+        <li><a href="#chain-ton">3.4. TON</a></li>
+        <li><a href="#chain-solana">3.5. Solana</a></li>
+        <li><a href="#chain-common">3.6. How the networks differ</a></li>
+      </ol>
+    </li>
+    <li><a href="#payment">4. The path of a payment: from invoice to product</a>
+      <ol>
+        <li><a href="#invoice">4.1. The invoice and the unique amount</a></li>
+        <li><a href="#attribution">4.2. How a payment finds its invoice</a></li>
+        <li><a href="#confirmations">4.3. Confirmations and rollbacks</a></li>
+        <li><a href="#unmatched">4.4. Unmatched transfers</a></li>
+      </ol>
+    </li>
+    <li><a href="#api">5. API: why and how</a></li>
+    <li><a href="#panels">6. Panels: the merchant bot and the admin console</a></li>
+    <li><a href="#security">7. Security</a></li>
+    <li><a href="#ops">8. Operations: server, database, versions</a></li>
+    <li><a href="#code">9. Code map: what lives where</a></li>
+    <li><a href="#glossary">10. Glossary</a></li>
+  </ol>
+</nav>
+
+<div class="help-body">
+
+<section class="chapter" id="about">
+  <h2>1. What this manual covers</h2>
+  <p>
+    Invora is a <span class="term">non-custodial</span> way to accept cryptocurrency
+    for Telegram bots. The word "non-custodial" means a simple thing:
+    <b>only the bot owner holds the wallet keys</b>. We cannot dispose of
+    the money — we cannot transfer it, hold it or return it.
+    This is not a promise but a consequence of the design: the application holds no
+    private key that could sign a transfer.
+  </p>
+  <p>
+    What does the application do, then? It <b>looks into the blockchain</b> and tells
+    the bot that the product can be delivered. The client pays directly into the
+    seller's wallet; Invora notices that transfer, links it to the order
+    and sends a notification to the seller's server.
+  </p>
+  <div class="why">
+    <p class="why-title">Why this way and not "let the money sit with us"</p>
+    <p>
+      A scheme where the service holds other people's money requires licences, reporting,
+      a refunds department and — above all — trust: the client trusts the service,
+      the service is answerable for safekeeping. The non-custodial scheme removes
+      both: the money goes past us, so we need neither the clients' keys
+      nor permission to store them. It is cheaper and faster
+      to launch, and the risk of losing other people's funds is zero by design.
+    </p>
+  </div>
+  <p class="up"><a href="#toc">↑ back to contents</a></p>
+</section>
+
+<section class="chapter" id="picture">
+  <h2>2. The big picture</h2>
+  <p>
+    The application has three independent "workers" that start as a single
+    process and talk to each other through the database:
+  </p>
+  <table class="plain responsive">
+    <thead><tr><th>Role</th><th>What it does</th></tr></thead>
+    <tbody>
+      <tr><th>api</th><td>Answers HTTP requests: creates invoices at the bot's
+          request (this is the <span class="term">API</span>), accepts events
+          about stars, serves pages — the landing page, the documentation, this manual.
+          It also answers checks of the "service is alive" kind.</td></tr>
+      <tr><th>worker</th><td>Background work: nine (and eleven with BSC)
+          independent loops that constantly read blockchains, check
+          confirmations, deliver notifications, watch invoice deadlines
+          and keep records.</td></tr>
+      <tr><th>bot</th><td>The Telegram bot itself: the merchant panel and the admin
+          console. It takes no part in accepting money — it only shows and configures.</td></tr>
+    </tbody>
+  </table>
+  <p>
+    Everything else rests on one principle: <b>state lives in the database,
+    not in process memory</b>. That is why a restart loses
+    nothing: chain read cursors, queues, invoices and journals are stored
+    in PostgreSQL. That is also why a restart without "rescanning
+    everything" is possible — see chapter 3.
+  </p>
+  <div class="why">
+    <p class="why-title">Why one process and not several services</p>
+    <p>
+      Splitting into separate services (queue, database, workers, API) requires
+      its own household: a message broker, an orchestrator, monitoring for every
+      piece. At the first stage that is extra money and extra breakage. So
+      the workers are loops inside one process, and the role is
+      distributed by an environment variable: you can bring up only the API
+      to deal with an incident without touching chain reading.
+    </p>
+  </div>
+  <p>
+    The money flow in one line: <b>client → seller's wallet → (Invora
+    sees the transfer) → notification to the seller's server → product delivered</b>.
+    Invora is not in this flow as a recipient — only as an observer.
+  </p>
+  <p class="up"><a href="#toc">↑ back to contents</a></p>
+</section>
+
+<section class="chapter" id="chains">
+  <h2>3. Four networks: the blockchain kitchen</h2>
+  <p>
+    The application accepts payments in four different networks: Tron, BSC, TON
+    and Solana. From the outside they do the same thing — they keep a list of transfers —
+    but inside they are built so differently that shared code for them is almost
+    non-existent. This chapter explains what a blockchain is from the point of view of
+    our code, and why each network has its own separate module.
+  </p>
+
+  <h3 id="chain-basics">3.1. Common concepts</h3>
+  <p>
+    <b>Blockchain</b> is a journal of operations split into <span class="term">blocks</span>.
+    Each block contains a set of transfers and a link to the previous block. The links
+    form a chain, hence the name. The point of the links is that you cannot rewrite
+    an old block without redoing all the work after it — and that costs
+    computation that nobody has. So records in the chain are considered
+    immutable.
+  </p>
+  <p>
+    <b>Address</b> is a string like <code>TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t</code>,
+    where money is sent. A <span class="term">private
+    key</span> is bound to the address — the secret that confirms the right to dispose of money.
+    <b>Invora does not have that key and cannot have it</b>: the application only reads
+    the chain, it does not sign transfers.
+  </p>
+  <p>
+    <b>Block and confirmation.</b> A new block appears every few
+    seconds. A transfer that lands in block number 100 is considered
+    <span class="term">confirmed</span> by N blocks when the tip of the chain
+    reaches block 100+N−1: the block with the transfer itself counts as the first
+    confirmation. So "19 confirmations" occur after 18 further blocks
+    on top — about 54 seconds with three-second blocks. The deeper a block lies,
+    the more expensive it is to rewrite, so depth is a measure of confidence.
+    Each network has its own block speed, so "N blocks" in different networks
+    means a different amount of time.
+  </p>
+  <p>
+    <b>Reorg</b> (reorganisation) is the reverse side: the network sometimes builds a different
+    branch of the chain, and a block we have already read disappears together
+    with its transfers. Shallow blocks roll back easily, so you cannot count
+    money by the first block alone.
+  </p>
+  <p>
+    <b>Contract</b> is a program living inside the network. A <span class="term">token</span>
+    (USDT, for example) has its own contract: it is the contract that keeps track of who has how many
+    coins. A <span class="term">native coin</span> — the network's own money
+    (TRX, BNB, TON, SOL) — has no contract, it is built into the network. For our
+    code this is a fundamental difference: a token transfer and a native coin
+    transfer have different fields and different ways of being read.
+  </p>
+  <p>
+    <b>Event (log).</b> When a token is transferred, its contract writes
+    <span class="term">an event</span> — a record saying "this much went from address X to address Y".
+    We read the event, not the transaction itself: a token transfer transaction
+    has no "to whom and how much" fields — it is a call to somebody else's program,
+    and the numbers we need sit in that program's record.
+  </p>
+  <p>
+    <b>Decimals.</b> Each coin has its own number of decimal places, and it
+    <b>does not match even for the same coin in different
+    networks</b>: USDT on Tron has 6 decimals, while USDT on BSC has 18. The same
+    "10 USDT" is stored on the network as an integer: 10 000 000 on Tron and
+    10 000 000 000 000 000 000 on BSC. The difference is a factor of 10<sup>12</sup>.
+  </p>
+  <div class="why">
+    <p class="why-title">Why this is a trap, not a detail</p>
+    <p>
+      Mixing up decimals means getting the amount wrong by exactly a trillion times.
+      That is why in the code amounts are <b>always</b> stored as integers in the smallest
+      units together with the number of decimals from the asset registry, and the amount to display
+      is assembled from those two values.
+    </p>
+  </div>
+  <p>
+    <b>Fake tokens.</b> Anyone can issue their own token and call it "USDT" — on Tron
+    such tokens are mass-mailed around. That is why a coin is identified
+    <b>by the contract address, not by its name</b>: the asset registry
+    (<code>core/assets.py</code>) lists the verified contracts, and everything
+    else is rejected before any attempt to attach it to an invoice.
+  </p>
+  <p>
+    <b>Address poisoning</b> is a kind of fraud in which
+    the payer is slipped an address that differs from the right one by a couple of characters.
+    That is why the recipient is checked against the address in its canonical form.
+  </p>
+  <p>
+    <b>Cursor</b> is a bookmark saying "how far we have read the chain". Each network has it
+    in its own units: on Tron and BSC these are block numbers, on TON it is time, on Solana
+    slots. The cursor is stored in the database, so restarting the application does not force
+    reading everything again.
+  </p>
+  <p class="up"><a href="#toc">↑ back to contents</a></p>
+</section>
+
+<section class="chapter" id="chain-tron">
+  <h3>3.2. Tron</h3>
+  <p>
+    The project's main network: blocks come out roughly every 3 seconds, fees are
+    low, and USDT (TRC20) is held by almost everyone who deals with
+    crypto at all. The real USDT contract is <code>TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t</code>.
+  </p>
+  <p>
+    <b>How the chain is read.</b> There are two ways: <b>by address</b> —
+    ask the node "show the transfers to this address over this period" —
+    and <b>by blocks</b> — go through blocks in order and look at what is in them.
+    The default mode is by address:
+  </p>
+  <pre><code>GET /v1/accounts/{address}/transactions/trc20
+    ?only_to=true        # incoming only
+    &only_confirmed=true # confirmed only
+    &min_timestamp=…&max_timestamp=…   # time window
+    &limit=200</code></pre>
+  <div class="why">
+    <p class="why-title">Why by address and not by blocks</p>
+    <p>
+      TronGrid counts requests: a key has a daily quota and a rate limit.
+      Polling "by address" costs about <b>three requests per pass plus two
+      per address</b> (token transfers and the network coin's history). With
+      a 15-second interval that is 5760 passes a day, that is
+      <code>17 280 + 11 520 × addresses</code> requests — around 29 thousand
+      on one wallet and around 98 thousand on seven. How many exactly your
+      plan allows, see the TronGrid panel: a free key has a lower quota than
+      a paid one, and it is shared across all Tron networks.
+    </p>
+    <p>
+      Hence two levers if the quota is not enough: poll less often
+      (<code>INVORA_MATCHER_INTERVAL_SECONDS</code> — half as often, half
+      as many requests, paid for with detection latency) and switch Tron
+      to reading by blocks (<code>INVORA_TRON_SCAN_MODE=block</code>): then
+      the TronGrid quota is not spent at all, because blocks are read
+      from public nodes. But reading by blocks requires a request for <b>every
+      block</b> — 3 seconds per block, and you have to read faster than the chain grows.
+      On a live run this already led to a transfer lying
+      unfound for nine minutes, so blocks are a fallback mode: the adapter switches
+      to it by itself if the node does not support the address method, and no longer
+      tries to go back.
+    </p>
+  </div>
+  <p>
+    <b>The request window is derived from block numbers.</b> The Tron cursor is a block
+    number, so the window boundaries are translated into timestamps by a request
+    "give me block number N". A margin of 200 blocks (about
+    ten minutes) is added to the start of the window:
+  </p>
+  <pre><code>window_start = max(0, from_block - self._address_overlap)</code></pre>
+  <p>
+    The margin is needed because the index of transfers by address fills up
+    <b>with a delay</b>: the node returns a block at once, but the list of transfers by address
+    later. Without the margin a transfer that appeared in the index after the cursor
+    had passed its block would never be found.
+  </p>
+  <p>
+    <b>Pages.</b> In one request the node returns no more than 200 records and
+    a continuation in the <code>meta.fingerprint</code> field. The continuation must be
+    requested: otherwise everything that did not fit into the first page disappears
+    silently. Up to ten pages are read (two thousand transfers per address
+    per pass), and when the ceiling is reached a warning is written to the log:
+  </p>
+  <pre><code>if not fingerprint or not page_rows:
+    return rows          # no continuation — reading finished
+…
+logger.warning("read %s pages for address (%s records) and there is more — "
+               "part of the transfers in the window were not read. …")</code></pre>
+  <p>
+    <b>What is checked before a transfer counts as a payment.</b> The contract
+    must match the registry; only the <code>Transfer</code> event is taken;
+    the transaction execution result, <b>if the node reports it</b>, must be
+    <code>SUCCESS</code> — <code>FAILED</code> and <code>REVERT</code> do not count as
+    payments. A missing result field is not treated as a refusal: public
+    nodes do not always return it, and the transfer itself still has to be confirmed
+    by a <code>Transfer</code> event log for our contract — that is, "no
+    result" alone is not enough for crediting. The recipient
+    address is reduced to its canonical form. The latter is not a formality:
+    Tron nodes sometimes return an address in 20 bytes without the service prefix, and without
+    normalisation not a single payment was recognised — this was verified
+    on the live mainnet.
+  </p>
+  <p>
+    <b>The access key</b> is passed in the <code>TRON-PRO-API-KEY</code> header,
+    and when one address fails the next node from the list is used.
+  </p>
+  <p>
+    <b>Native transfers (TRX)</b> are tracked separately and <b>are not counted
+    as payment</b>: you cannot pay a USDT invoice with them. But keeping quiet about them
+    is not an option either — the payer may send the network coin instead of the token by mistake,
+    and such a transfer lands in the unmatched list with an explanation. Before,
+    it landed nowhere: the money arrived and not a line appeared
+    in the interface. One caveat: the search for the network coin works in address mode,
+    and in block mode (the fallback for a node without <code>/v1/…</code>) it is not run
+    at all — there it would cost a request per block. This is a deliberate trade-off:
+    block mode is switched on when the address methods hit the limit.
+  </p>
+  <p>
+    <b>Confirmations for Tron are 19 blocks</b>, which is about a minute.
+  </p>
+  <p class="muted">
+    <b>What to do when the node answers "too many requests" (429).</b> A node limit
+    is not a breakdown: the application reasons correctly and <b>does not move the cursor</b>
+    if a block could not be read. Payments from unread blocks are not
+    lost in that case — the pass is simply repeated later. But the limit must be respected,
+    otherwise it extends itself:
+    set a TronGrid key (<code>INVORA_TRONGRID_API_KEY</code> — without it
+    the limits are several times lower) and slow down (<code>INVORA_MATCHER_INTERVAL_SECONDS</code>,
+    <code>INVORA_CONFIRMER_INTERVAL_SECONDS</code>). And take out of service the networks
+    you are not testing right now: every extra network goes to its own node
+    for the chain tip even when there are no wallets in it.
+  </p>
+  <p class="muted">
+    <b>Tron nodes are NOT interchangeable, and this cost us an hour of analysis.</b>
+    Address reading goes through TronGrid methods (<code>/v1/accounts/…</code>),
+    and a plain JSON-RPC node (for example <code>tron-rpc.publicnode.com</code>)
+    does not support them and answers <code>404</code>. It handles
+    the chain tip and reading by blocks perfectly well, but it must not be put into the node list for address reading:
+    the code will try it when the TronGrid limit is hit, get
+    <code>404</code>, decide that "the address method is unavailable" and go read
+    by blocks — that is, one limit turns into hundreds of requests and lasts longer.
+    That is why the node lists are SEPARATE: address reading is served by
+    <code>INVORA_TRON_RPC_URLS</code> (only nodes with <code>/v1/…</code> there),
+    block reading by <code>INVORA_TRON_BLOCK_RPC_URLS</code>; an empty second list
+    means "as before". In block mode the address node is not polled
+    at all, otherwise the limit that caused the mode to be switched on would be extended
+    by the same reading. And a limit is recognised by the error type, not by its text:
+    <code>429</code> arrives for an address request too, and before it looked like
+    an ordinary failure — the pass went off to read blocks.
+  </p>
+  <p class="up"><a href="#toc">↑ back to contents</a></p>
+</section>
+
+<section class="chapter" id="chain-bsc">
+  <h3>3.3. BSC</h3>
+  <p>
+    BNB Smart Chain is a network of the same family as Ethereum (they are called
+    EVM networks, because programs in them are executed by the same
+    virtual machine). Blocks also come roughly every 3 seconds. The
+    USDT (BEP20) contract is <code>0x55d398326f99059ff775485246999027b3197955</code>,
+    and here there are <b>18 decimals instead of six</b>, as on Tron.
+  </p>
+  <p>
+    <b>How the chain is read.</b> With one request per block range —
+    <code>eth_getLogs</code>. It names both the contract and the recipient at once:
+  </p>
+  <pre><code>"address": list of our contracts,
+"topics": [TRANSFER_TOPIC, None, [recipient addresses]]</code></pre>
+  <div class="why">
+    <p class="why-title">Why the recipient filter is a condition of work, not an optimisation</p>
+    <p>
+      Public nodes have a ceiling on response size: without a filter a range
+      of 30 blocks yields thousands of USDT transfers, and a wide request is rejected
+      with "query exceeds max results". With a recipient filter only transfers to our
+      addresses get into the response — a handful of them. Verified on a live node:
+      2000 blocks with such a filter are accepted in tenths of a second.
+    </p>
+    <p>
+      And the reverse side: a request <b>without a list of contracts is forbidden right
+      in the code</b> — it would return the whole network.
+    </p>
+  </div>
+  <p>
+    The range is split into parts: no more than 2000 blocks and 100 addresses per request,
+    because public nodes reject requests that are too wide. A range
+    is considered read only after <b>all</b> parts succeed — otherwise
+    the matcher would move the cursor past something unread.
+  </p>
+  <p>
+    A separate subtlety: if a block was cancelled by a reorg, the node marks such a log
+    with the <code>removed</code> flag. Such records are skipped even at the detection
+    stage: cancelled things must not be accepted.
+  </p>
+  <p>
+    <b>Confirmations for BSC are 15 blocks</b>, that is about 45 seconds.
+    The value comes from its own setting (<code>bsc_confirmations</code>),
+    not from the Tron settings: units differ between networks, and "19" on BSC would mean
+    a different time than "19" on Tron.
+  </p>
+  <p class="up"><a href="#toc">↑ back to contents</a></p>
+</section>
+
+<section class="chapter" id="chain-ton">
+  <h3>3.4. TON</h3>
+  <p>
+    TON is built differently, and that is visible from the first line of code: <b>the "block
+    number" here is time</b>. In our adapter's coordinates the chain height is
+    <code>gen_utime</code>, the masterchain block time <b>in seconds</b>.
+    That is why confirmations for TON are also measured in seconds (20 by default),
+    not in blocks.
+  </p>
+  <div class="why">
+    <p class="why-title">Why block numbers could not be used</p>
+    <p>
+      On TON blocks come out very often and after finalisation <b>are never
+      replaced</b> — there are simply no reorgs there. So the check "did the block
+      hash change" always answers "there is no hash, nothing to check" for TON.
+      This is not a simplification but a property of the network: writing the same rollback logic
+      for it as for Tron would mean writing code that never runs.
+    </p>
+  </div>
+  <p>
+    <b>How the chain is read.</b> Through the TON Center indexer — a request
+    <code>/jetton/transfers</code> with the recipient address, the coin contract
+    address (<span class="term">jetton</span> is what a token is called on TON)
+    and a time window. The indexer returns outgoing transfers as well, so
+    the recipient is checked separately; cancelled transactions are filtered out
+    by the <code>transaction_aborted</code> flag; the coin is checked against the expected
+    master address. The real USDT on TON:
+    <code>0:b113a994b5024a16719f69139328eb759596c38a25f59028b146fecdc3621dfe</code>
+    (on the chain it is called Tether USD, decimals — 6).
+  </p>
+  <p>
+    <b>Transfers here do carry a comment</b>, unlike Tron and BSC: it
+    sits in <code>decoded_forward_payload.comment</code>. That means
+    the payer can put the invoice number straight into the transfer, and matching the amount
+    with a unique tail is not mandatory — although the mechanism works here too.
+  </p>
+  <p>
+    <b>TON addresses</b> exist in several notations (raw and friendly,
+    plus different encoding variants), so our code can parse them
+    and reduce them to a single canonical form, checking the checksum.
+  </p>
+  <p class="muted">
+    A trap found on a live node: in a <code>/jetton/wallets</code> request
+    the coin filter is <b>silently ignored</b> — the node answers as if
+    there were no filter at all. The working parameter there is different
+    (<code>jetton_address</code>), and the result is re-checked
+    against the client anyway. That is exactly why there is a comment about it in the code: a silently
+    ignored filter would give wrong balances.
+  </p>
+  <p class="up"><a href="#toc">↑ back to contents</a></p>
+</section>
+
+<section class="chapter" id="chain-solana">
+  <h3>3.5. Solana</h3>
+  <p>
+    Solana has its own unit of height — the <span class="term">slot</span>. A slot
+    appears roughly every 400 milliseconds, that is on the order of two hundred thousand
+    slots a day: going through them one by one is pointless even in theory.
+    So reading here is only "by address": first the list of transaction
+    signatures for the address (<code>getSignaturesForAddress</code>), then the
+    transactions themselves (<code>getTransaction</code>).
+  </p>
+  <p>
+    <b>The amount is taken from the balance change</b>, not from parsing the
+    transaction instructions:
+  </p>
+  <pre><code># what it became minus what it was — for each token account
+delta = postTokenBalances − preTokenBalances</code></pre>
+  <div class="why">
+    <p class="why-title">Why not parse the instructions</p>
+    <p>
+      A token can be transferred on Solana in several different ways, and the list
+      of those ways changes. Parsing instructions would miss some of them —
+      that is, it would lose payments without saying anything. The balance delta catches
+      them all at once, because the balance is the result, not the method.
+    </p>
+    <p>
+      A subtlety that is easy to miss: if the recipient has <b>no</b>
+      balance record before the transfer (this is its first transfer), then "before" is
+      zero, not missing data. And if the account is
+      closed in the same transaction, the delta goes negative, and that must be taken into account too.
+    </p>
+  </div>
+  <p>
+    <b>The transfer carries a comment</b> — it is passed through the memo
+    program, and our code recognises it. Failed transactions
+    are skipped: both in the signature list and by the error flag in the
+    transaction itself. One unreadable transaction does not bring down the whole pass — otherwise
+    the cursor would not move and the matcher would stall forever.
+  </p>
+  <p>
+    <b>Coins:</b> USDC (<code>EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v</code>)
+    and USDT (<code>Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB</code>).
+    Honestly about the risk: both coins have the right to freeze funds, that is,
+    in theory they can be frozen at the issuance level. This is a counterparty
+    risk — the coin issuer's — not a risk of the acceptance scheme.
+  </p>
+  <p class="muted">
+    Two traps found on a live node. First:
+    <code>getBalance</code> answers not with a number but with an object
+    <code>{context, value}</code>, and until that was taken into account, <b>the native
+    coin balance was read as zero</b> — "zero" was silently accepted as truth.
+    Second: the chain contains version 1 transactions, and without explicitly stating
+    the supported version the node answers with an error.
+  </p>
+  <p>
+    <b>Confirmations for Solana are 32 slots.</b>
+  </p>
+  <p class="up"><a href="#toc">↑ back to contents</a></p>
+</section>
+
+<section class="chapter" id="chain-common">
+  <h3>3.6. How the networks differ</h3>
+  <table class="plain responsive">
+    <thead><tr><th>Network</th><th>Chain "height"</th><th>How we read it</th><th>Transfer comment</th><th>Confirmations</th></tr></thead>
+    <tbody>
+      <tr><th>Tron</th><td>block number (3 s)</td>
+          <td>request by address, fallback mode — by blocks</td>
+          <td>no</td><td>19 blocks (~1 minute)</td></tr>
+      <tr><th>BSC</th><td>block number (3 s)</td>
+          <td>one request per block range</td>
+          <td>no</td><td>15 blocks (~45 seconds)</td></tr>
+      <tr><th>TON</th><td><b>time</b>, in seconds</td>
+          <td>request to the indexer</td>
+          <td><b>yes</b></td><td>20 seconds</td></tr>
+      <tr><th>Solana</th><td>slot (~400 ms)</td>
+          <td>address signatures, then transactions</td>
+          <td><b>yes</b></td><td>32 slots</td></tr>
+    </tbody>
+  </table>
+  <p>
+    Hence the main conclusion: <b>a single piece of code for the four networks cannot be
+    written</b>. Not only the node addresses differ, but also the unit in which
+    time is measured, the way transfers are obtained, the presence of a comment and the very nature
+    of a "confirmation". Only the "top" is shared: the matcher, the attribution,
+    confirmations and notifications work with any adapter in the same way.
+  </p>
+  <p>
+    And the last thing worth knowing about our acceptance: <b>transfers of the network coins
+    (TRX, BNB, TON, SOL) are tracked in all four networks</b>, but
+    they cannot be credited — we cannot accept the network coin as payment. Such a transfer
+    lands in "Unmatched" with an explanation: the payer may have mixed it up
+    and sent the coin instead of the token, and it cannot be returned, we hold no keys.
+    Saying nothing about it is the worst thing to do: the person would see
+    "the money did not arrive" although the money did arrive. The only exception is Tron
+    in block mode: there the network coin is not searched for (see 3.2).
+  </p>
+  <p class="muted">
+    Each network has its own way of reading, because a coin transfer has no
+    event logs: on Tron it is an address history request, on TON the history
+    of transfers, on Solana the balance delta ("what it became minus what it was"), and on BSC
+    the blocks have to be read in full, and there only the tail of the
+    range is scanned: otherwise the search would cost a request per block. Solana has
+    a subtlety of its own: when a token arrives at an address for the first time, the network puts
+    a little SOL on that account (rent), and that is not counted as an erroneous payment.
+  </p>
+  <p class="up"><a href="#toc">↑ back to contents</a></p>
+</section>
+<section class="chapter" id="payment">
+  <h2>4. The path of a payment: from invoice to product</h2>
+  <p>
+    The blockchain has no notion of an "order". A transfer is just "this much went from
+    this address to that address". It contains neither an order number nor a client
+    name. So money can be linked to an order only
+    through what we control in advance: <b>by address and by amount</b>.
+    This whole chapter is about how that produces a reliable link.
+  </p>
+
+  <h3 id="invoice">4.1. The invoice and the unique amount</h3>
+  <p>
+    The bot server calls the API and asks for an invoice for 10 USDT. The application picks
+    the seller's active wallet for the required network and coin and assigns the amount
+    to pay: <b>10.004271 USDT</b> instead of a round 10.
+  </p>
+  <p>
+    The extra 0.004271 is not a fee but a <span class="term">unique
+    tail</span>: a random addition to the amount so that two identical amounts
+    never exist at the same time. That way a payment of 10.004271 can belong
+    to one order only, and to no other.
+  </p>
+  <div class="why">
+    <p class="why-title">Why round amounts are not enough</p>
+    <p>
+      If two clients pay 10 USDT at the same time, the incoming transfer
+      cannot be attributed to one of them: there is nothing in the blockchain
+      that would distinguish those two payments. It would mean guessing — and a wrong
+      attribution credits the money to the wrong order. The tail turns the amount
+      into <b>the order's signature</b>, which cannot be mixed up.
+    </p>
+  </div>
+  <p>
+    The invoice response contains not only the amount but also the "raw" value
+    in the smallest units:
+  </p>
+  <pre><code>"amount": "10.004271",     // what to show the client and ask to transfer
+"amount_raw": 10004271,    // the same amount as an integer: 10.004271 × 10^6
+"decimals": 6,             // how many decimals this coin has
+"amount_base": "10.000000" // the original order amount, without the tail</code></pre>
+  <p>
+    <b>The client must be shown <code>amount</code> in full.</b> If they
+    round the amount, the payment is not lost, but it is found automatically only
+    when the merchant has exactly one active invoice: then the amount is attributed
+    to it (step 7 of the ladder in 4.2), and an underpayment becomes <code>partial</code>.
+    If there are several invoices, no attribution is made at random — the transfer goes
+    into the manual attribution queue (section 4.4).
+  </p>
+  <div class="why">
+    <p class="why-title">Why money is counted in integers</p>
+    <p>
+      In the code amounts are stored as an integer number of "smallest units":
+      10.004271 USDT is 10004271. The reason is the arithmetic of fractional numbers
+      in a computer: <code>0.1 + 0.2</code> there is not equal to <code>0.3</code>,
+      and along a long chain of calculations the last digits start to drift. For money
+      that is unacceptable, so there are no fractions in calculations at all — only integers.
+    </p>
+  </div>
+  <p>
+    An invoice has a lifetime (30 minutes by default) and a <span class="term">status</span>:
+  </p>
+  <table class="plain responsive">
+    <thead><tr><th>Status</th><th>What it means</th></tr></thead>
+    <tbody>
+      <tr><th>pending</th><td>The invoice is issued, there is no payment yet.</td></tr>
+      <tr><th>partial</th><td>Part of the amount has arrived: waiting for the rest.</td></tr>
+      <tr><th>confirming</th><td>The payment is visible in the chain, confirmations are being
+          collected. <b>Do not deliver the product yet.</b></td></tr>
+      <tr><th>paid</th><td>There are enough confirmations — the product can be delivered.</td></tr>
+      <tr><th>expired</th><td>The lifetime is over. An invoice with a partial
+          payment is closed the same way — but not at once, after a day of waiting: the money
+          has already arrived, and the link to it cannot be lost instantly.</td></tr>
+      <tr><th>cancelled</th><td>The invoice was cancelled by the merchant. Only an invoice
+          that is still waiting for payment can be cancelled: as soon as money is visible on it, cancellation
+          would break the link between the transfer and the order. Cancellation frees
+          the reserved amount tail — a new invoice may get the same one.</td></tr>
+    </tbody>
+  </table>
+  <p class="up"><a href="#toc">↑ back to contents</a></p>
+</section>
+
+<section class="chapter" id="attribution">
+  <h3>4.2. How a payment finds its invoice</h3>
+  <p>
+    When chain reading notices a transfer to our address, it goes through
+    a <span class="term">ladder of decisions</span> — from strict checks
+    to lenient ones. The order matters: first we cut off what is not a payment,
+    then we look for the most reliable signs.
+  </p>
+  <pre><code>1. contract not in the allowed list   → reject
+2. recipient is not our address       → reject
+3. this transfer was already processed → duplicate, exit
+4. invoice number named in the comment → attribute
+5. amount matched exactly             → attribute
+6. comment and amount contradict      → manual attribution queue
+7. exactly one active invoice         → attribute (an underpayment becomes partial)
+8. otherwise                          → manual attribution queue</code></pre>
+  <p>Let us go through each step, because each one has a real reason behind it.</p>
+
+  <p>
+    <b>Step 1. The list of allowed contracts.</b> Every coin on a network has
+    its own <span class="term">contract</span> — the program that keeps track of
+    that coin. Tron is full of fakes: anyone can issue a token
+    and call it "USDT". We accept only the contract that is listed
+    in the asset registry, and reject everything else.
+  </p>
+  <pre><code>if expected_contract and event.contract.lower() != expected_contract.lower():
+    return MatchOutcome(kind=MatchKind.REJECTED, reason="contract … does not match the expected one")</code></pre>
+
+  <p>
+    <b>Step 2. The recipient is exactly our address.</b> The comparison is made against the address
+    in canonical form: the same address string can be written
+    in different ways, and a "similar but not the same" address is a known kind of fraud
+    (<span class="term">address poisoning</span>): the attacker slips in an
+    address that differs by a couple of characters, hoping the payment goes to them.
+  </p>
+  <p>
+    <b>Step 3. Idempotency.</b> Every transfer is identified by a pair
+    "transaction hash + index of the record in it". If the same transfer arrives
+    again — because of a restart, because a block was read twice, because of
+    a reorg — it is discarded as a duplicate instead of being credited a second time.
+    This is <span class="term">idempotency</span>: repeating an operation does not change
+    the result.
+  </p>
+
+  <p>
+    <b>Step 4. The invoice number in the comment.</b> The payer may name the
+    order themselves: "10.004271, order C8Ow-aj5…". The number is looked up as a simple substring
+    in the text — people write it in different ways ("Ref#C8Ow…", "order C8Ow…",
+    "C8Ow…"), and demanding a single format would mean failing to understand a person
+    where they did everything right:
+  </p>
+  <pre><code>text = comment.lower()
+for invoice in invoices:
+    public_id = (invoice.public_id or "").lower()
+    if public_id and public_id in text:
+        return invoice</code></pre>
+  <p class="muted">
+    Not every network has a transfer comment: on TON and Solana it
+    is attached to the payment and arrives, while Tron and BSC token
+    transfers have none at all. So this is an addition to amount matching, not a replacement.
+  </p>
+
+  <p>
+    <b>Step 5. Exact amount match.</b> The main path: the unique tail
+    matches down to the last digit.
+  </p>
+  <pre><code>exact = next((inv for inv in invoices if inv.amount_raw == event.amount_raw), None)</code></pre>
+
+  <p>
+    <b>Step 6. A contradiction is not resolved in favour of one of the signs.</b>
+    If the comment names one invoice while the amount matched another, one
+    of the two is wrong. Guessing is not allowed: wrong attribution credits
+    the money to the wrong order, and that is worse than asking the seller to confirm.
+  </p>
+  <pre><code>if referenced is not None and exact is not None and referenced.id != exact.id:
+    return await _queue_unmatched(…, reason="contradiction: the comment names invoice #…")</code></pre>
+
+  <p>
+    <b>Step 7. The lenient path: exactly one active invoice.</b> Then there is no ambiguity
+    by definition, and any positive amount is attributed. This is how
+    an underpayment becomes the status <code>partial</code> ("waiting for the rest")
+    instead of settling among unclear transfers.
+  </p>
+
+  <p>
+    <b>Step 8. Everything else goes to the manual attribution queue.</b> The payment is not
+    credited at random and not thrown away: it goes into a separate list
+    together with a hint — the payer's comment, if they left one.
+  </p>
+  <p class="up"><a href="#toc">↑ back to contents</a></p>
+</section>
+
+<section class="chapter" id="confirmations">
+  <h3>4.3. Confirmations and rollbacks</h3>
+  <p>
+    A payment that has been found is not money yet. The block it landed in may
+    be rewritten: networks sometimes build a different branch of the chain, and the "old"
+    block disappears together with its transfers. This is called a
+    <span class="term">reorg</span> (reorganisation), and it happens on any
+    network — the only question is how deep.
+  </p>
+  <p>
+    So a payment goes through two stages. First it is <b>detected</b>
+    and the invoice moves to <code>confirming</code>. Then the <span class="term">confirmer</span>
+    (a separate background loop) counts how many blocks have been placed on top of the one
+    where the payment was found. When the required number is reached, the invoice
+    becomes <code>paid</code> — and only then does the notification
+    "the product can be delivered" go out.
+  </p>
+  <div class="why">
+    <p class="why-title">Why the confirmation threshold is a time, not a "checkmark"</p>
+    <p>
+      The deeper a block, the more expensive it is to rewrite, so depth is a measure
+      of confidence. On Tron a block comes out roughly every 3 seconds, and 19 blocks
+      is about a minute. But requiring "19 blocks" of every network is impossible:
+      on TON and Solana blocks come out differently, and "19" there would mean a completely
+      different time. That is why each network has its own threshold and its own units —
+      details in chapter 3.
+    </p>
+  </div>
+  <p>
+    A rollback is caught in two places, and both are needed.
+  </p>
+  <p>
+    <b>Before confirmation.</b> Confirmations are counted by chain HEIGHT
+    ("tip minus the transfer's block"), so a transfer from a block the network
+    has already discarded will reach the threshold by height — as if nothing had happened.
+    To keep "the product can be delivered" from going out for money that is not in the chain, the block
+    hash is checked BEFORE confirmation: it costs one request to the node. The hash
+    has changed — the transfer is rolled back, and the seller receives only
+    <code>payment.reverted</code>, without a false "paid".
+  </p>
+  <p class="muted">
+    If the node did not return the hash (a limit, a network failure), the confirmation is
+    <b>held back</b>: rolling back out of ignorance is not allowed — that is how real
+    money gets lost. But waiting forever is not allowed either: after a margin of ten blocks
+    (about thirty seconds) the transfer is confirmed, and the journal gets an entry
+    "confirmed without a reorg check". Silence from a node must not stop
+    confirmations unnoticed.
+  </p>
+  <p>
+    <b>After confirmation.</b> Confirmed transfers of the most recent checked
+    heights (twenty by default) are compared against the block hash once more. If the hash
+    has changed, the transfer is gone — the application tells the seller
+    <code>payment.reverted</code>, which means the product must be revoked, and alerts
+    the service owner. Staying silent is not an option: silence would mean "the product
+    delivered, the money gone".
+  </p>
+  <p class="muted">
+    The residual risk is named honestly: a rollback deeper than the checked window that happens
+    after confirmation is not caught by a separate check. Networks without a block
+    hash are not checked at all, and that is deliberate: on TON blocks are not replaced
+    after finalisation, there is nothing to check there.
+  </p>
+  <p>
+    Underpayment is taken into account too: the status <code>paid</code> is set only if
+    the amount received covers the invoice within the tolerance
+    (<span class="term">tolerance</span>, 1 % by default). An amount below
+    the tolerance counts as an underpayment, and the invoice keeps waiting for the rest.
+  </p>
+  <p class="up"><a href="#toc">↑ back to contents</a></p>
+</section>
+
+<section class="chapter" id="unmatched">
+  <h3>4.4. Unmatched transfers</h3>
+  <p>
+    This is the list of "the money arrived, but it is unclear what for". Four
+    cases land there: the client rounded the amount (and there is more than one active invoice),
+    transferred the network's own coin instead of the token (<code>TRX</code> instead of
+    <code>USDT</code> and so on), paid against an expired invoice, or wrote
+    one thing in the comment while the amount matched another.
+  </p>
+  <p>
+    Such a transfer is <b>neither thrown away nor credited at random</b>: it is
+    stored with every detail, including the payer's comment —
+    that comment is usually what makes it clear which order the money belongs to.
+  </p>
+  <div class="why">
+    <p class="why-title">Why this matters more than it seems</p>
+    <p>
+      The most unpleasant situation in payment acceptance is not losing money
+      but <b>silence</b>: the client paid, the service noticed nothing,
+      and the seller learns about it from an angry client. The list of unmatched
+      transfers turns silence into a solvable task: the money is visible,
+      the hint is there, all that is left is to press the attribution button.
+    </p>
+  </div>
+  <p class="up"><a href="#toc">↑ back to contents</a></p>
+</section>
+
+<section class="chapter" id="api">
+  <h2>5. API: why and how</h2>
+  <p>
+    An <span class="term">API</span> (programmatic interface) is a way
+    to talk to the application not with your eyes through a screen, but with code. Why it is needed
+    here: <b>an invoice must be issued at the moment the client presses
+    "buy"</b>, not when the seller pressed something manually. That is done by the bot
+    server — the code the bot owner writes anyway. Instead of
+    drawing buttons and waiting for a human, their program calls one function
+    and gets the address and the exact amount.
+  </p>
+  <p>
+    There is a manual panel in the bot too, but it is for the seller, not for the client:
+    look at statistics, add a wallet, sort out an unclear transfer.
+    You cannot sell through it — that is not automation.
+  </p>
+
+  <h3>5.1. Connecting, step by step</h3>
+  <p>
+    The order is exactly the one the bot itself names on first entry —
+    <code>/start</code>. There is no separate "Connect" button in the bot: the bot
+    is opened by a link from the storefront (or at <code>t.me/&lt;bot&gt;</code>),
+    and owning the Telegram account already serves as proof of identity.
+    We do not ask for documents.
+  </p>
+  <ol class="steps">
+    <li><b>Add a wallet</b> — the address where payment is accepted. The address
+        is checked immediately: a typo or a foreign notation is the most common
+        cause of "lost" payments.</li>
+    <li><b>Issue an API key.</b> It is shown <b>once</b>: only its fingerprint
+        is stored in the database, and the key cannot be restored.</li>
+    <li><b>Specify the webhook URL</b> — an address on your server where
+        payment notifications will arrive.</li>
+    <li><b>Check with a test payment.</b> The bot will issue an invoice for the minimum
+        amount to yourself. This checks the whole path end to end: the wallet accepts
+        transfers, the network is read, the invoice closes and the event reaches the webhook.
+        If there are several networks, the bot first asks which one to check.</li>
+  </ol>
+  <p class="muted">
+    The test payment is last for a reason: before step 3 there is nowhere
+    to send a notification, and the "check" would show only half the path.
+  </p>
+
+  <h3>5.2. Authorisation</h3>
+  <p>The key is passed in a header — in either of two ways:</p>
+  <pre><code>X-API-Key: inv_live_…
+Authorization: Bearer inv_live_…</code></pre>
+  <p>
+    The key is 32 bytes of randomness (256 bits) encoded into a string.
+    It is stored as a fingerprint (SHA-256), not in the clear, so
+    a database leak does not give anyone the ability to use the keys. The key is looked up
+    by fingerprint: the request selects the row by index, and an outsider learns
+    nothing about the key from the response time. Constant-time
+    comparison is needed where secrets are compared in code — when checking
+    the webhook signature (chapter 7).
+  </p>
+  <div class="why">
+    <p class="why-title">Why a fast hash is enough for a key</p>
+    <p>
+      Passwords are hashed slowly (with special algorithms such as Argon2),
+      so that brute-forcing a stolen database is not worthwhile. Here it is different: the key is
+      256 bits of randomness, not a word invented by a human. Brute-forcing
+      that space is impossible with any hardware, so a slow hash
+      would add nothing — it would only slow down every request.
+    </p>
+  </div>
+
+  <h3>5.3. Creating an invoice</h3>
+  <pre><code>POST /v1/invoices
+X-API-Key: inv_live_…
+Idempotency-Key: order-1042
+
+{ "network": "tron", "asset": "USDT", "amount": "10.00",
+  "ttl_seconds": 1800, "description": "Monthly subscription" }</code></pre>
+  <p>
+    The <code>Idempotency-Key</code> header is optional but useful: if
+    the response did not arrive because the connection dropped and the bot repeats the request,
+    <b>the very same invoice</b> comes back, and no second one appears. Otherwise the client would see
+    two invoices for one order.
+  </p>
+  <p>
+    The response contains the address, the amount to pay, the "raw" amount, the number of decimals, the lifetime,
+    the required number of confirmations and the status. The full reference
+    for all requests and fields is on the <a href="/docs">API documentation</a> page,
+    and a request can be tried live in the <a href="/swagger">sandbox</a>.
+  </p>
+
+  <h3>5.4. Notifications (webhooks)</h3>
+  <p>
+    A <span class="term">webhook</span> is when it is not we who ask "is there
+    a payment?", but the service that knocks on your door and reports. This way events arrive
+    immediately, without polling: your server is freed from constant checks.
+  </p>
+  <p>
+    Three events: <code>payment.confirmed</code> (the product can be delivered),
+    <code>payment.reverted</code> (a block rolled back, the product must be revoked)
+    and <code>invoice.expired</code> (the invoice expired). Every request carries
+    a signature by which you make sure we sent it and not somebody
+    else. The order of the signature check and the safe comparison are described
+    in the security chapter.
+  </p>
+  <p>
+    If your server does not answer, delivery is retried: up to three attempts
+    with pauses (about 2 and 10 seconds, with a little random jitter
+    so that retries do not hit the server simultaneously). <b>Only what makes sense
+    to repeat</b> is repeated: a network error, a timeout, a 5xx
+    or 429 response. A 4xx response means a configuration error, and repeating it
+    is pointless.
+  </p>
+  <p>
+    The same event will not arrive twice as new: every delivery has an
+    idempotency key <code>X-Invora-Delivery</code>. If the attempts
+    run out, the seller gets a message in the bot — staying silent about it is not allowed,
+    otherwise they would simply stop receiving payment notifications without
+    knowing about it.
+  </p>
+  <p class="up"><a href="#toc">↑ back to contents</a></p>
+</section>
+
+<section class="chapter" id="panels">
+  <h2>6. Panels: the merchant bot and the admin console</h2>
+  <p>
+    The same bot serves two different people. To an ordinary seller it
+    shows their own household. To the service administrator, the overall
+    picture. The separation rests on a list of administrator Telegram IDs:
+    an outsider gets <b>silence</b> from an admin command, not an answer.
+  </p>
+  <div class="why">
+    <p class="why-title">Why silence and not "access denied"</p>
+    <p>
+      The words "not allowed" themselves report that the door exists, and invite you
+      to look for it. Silence reports nothing.
+    </p>
+  </div>
+
+  <h3>6.1. What the seller sees</h3>
+  <table class="plain responsive">
+    <thead><tr><th>Section</th><th>What is there</th></tr></thead>
+    <tbody>
+      <tr><th>Statistics</th><td>How many invoices have been issued and in what
+          states, how much was paid over the week, volumes by coin,
+          accounted stars, the number of wallets and keys, whether there are unmatched
+          transfers.</td></tr>
+      <tr><th>Payments</th><td>A paginated list of invoices, a card for each
+          invoice, search by number and cancellation of an invoice that is still waiting for payment.
+          The card shows the status, the amounts, the address and a hint about what to do
+          next.</td></tr>
+      <tr><th>Create an invoice</th><td>Issue an invoice manually without writing a line
+          of code: choose a network, send the amount — and the usual
+          invoice card opens. This is an introduction tool: it is used to check acceptance
+          on a specific network before the integration is ready. Such invoices are limited to
+          <b>ten</b> (the <code>INVORA_MANUAL_INVOICE_LIMIT</code> setting,
+          zero removes the limit), invoices from the API are not limited. A test payment
+          does not count towards that limit: it is for the minimum amount and has
+          a place of its own.</td></tr>
+      <tr><th>Wallets</th><td>Adding and disabling wallets. A wallet
+          with active invoices cannot be disabled — otherwise the payment would go
+          nowhere.</td></tr>
+      <tr><th>API keys</th><td>Issuing and revoking. The full key is shown once.</td></tr>
+      <tr><th>Webhook</th><td>The notification address, the signature secret, the number
+          of delivered events and a list of the latest <b>failed</b> deliveries
+          (up to five) with a retry button. The number delivered is shown next to
+          the failures, not instead of them: "a hundred delivered" without the number of failures
+          would read as "everything is fine", and an empty list cannot be told apart
+          from a disabled webhook.</td></tr>
+      <tr><th>Unmatched</th><td>Transfers that could not be linked
+          to an invoice, with a hint and an attribution button.</td></tr>
+      <tr><th>Plan and balance</th><td>The consumed free quota, the balance,
+          buying a package with crypto or with stars.</td></tr>
+      <tr><th>Test payment</th><td>An invoice for the minimum amount to yourself —
+          a check of the whole path end to end. The network is named right on the screen. If
+          there are several active wallets, the bot first asks <b>on which
+          network to check</b> and shows a button per wallet; if there is one
+          wallet, it issues the invoice at once. The wallet for the test is looked up only among
+          your own: the identifier comes from a button and can be anything, so
+          somebody else's is rejected instead of being substituted into the invoice.
+          <span class="muted">Previously the test silently took the first added
+          wallet, and a merchant who wanted to check TON paid on Tron.</span></td></tr>
+      <tr><th>Help</th><td>The connection procedure, the signature description, code
+          examples for the bot.</td></tr>
+    </tbody>
+  </table>
+  <p class="muted">
+    A wallet can be added on any of the four networks: Tron, BSC, TON, Solana.
+    Assets come from the registry of verified ones, so on Tron it is USDT (TRC20),
+    on BSC USDT (BEP20), on TON USDT (jetton), and on Solana USDC and USDT.
+    The address is checked when it is added: each network has its own format, and an address
+    from another network is rejected with an explanation instead of being accepted silently.
+  </p>
+
+  <h3>6.2. What the administrator sees</h3>
+  <p>
+    The admin console is a hidden branch of the same bot. It is opened by the
+    <b>"🛠 Console"</b> button in the menu or by the <code>/admin</code> command. The button is
+    seen only by the owner: it is not shown to outsiders, and the command answers them
+    with silence.
+  </p>
+  <p class="muted">
+    The button appeared not for convenience but because without it the setup could not be
+    checked: the command answers outsiders with silence, and "nothing
+    happened" looks the same both when the owner list is correct
+    and when it is empty. Now the absence of the button immediately means the bot
+    does not consider you the owner, that is, the matter is in the ID list. On startup the bot
+    writes to the journal whom it considers the owner: "admin console: N owners".
+  </p>
+  <p>
+    In the console: a list of merchants with suspend and resume, all invoices,
+    unmatched transfers, the delivery queue with retry, a <b>live check of
+    networks</b> (cursor, lag behind the tip, node availability), an action
+    journal and the "Our addresses" section.
+  </p>
+  <p>
+    The "Our addresses" section is about the service's own money: the addresses that
+    receive payments for packages, their balances in real time and the accounted revenue.
+    Addresses can be remembered (with a note), and transfers can be credited to revenue
+    with one button. A credit is identified by the pair "transaction hash + record
+    index", so pressing again does not double the revenue.
+  </p>
+  <p>
+    In the balances the first line is <b>what we accept</b> — USDT (on Solana also
+    USDC), and it is visible even when the account holds zero: that is the money we expect.
+    The network coin (TRX, BNB, TON, SOL) is shown as a separate line marked
+    "for fees only": it is not used for payment, only for fees,
+    so its zero is no reason to consider the address unprepared. Previously the token line
+    with a zero was hidden, and a fresh address showed exactly "0 TRX" — that
+    looked as if the service accepts something other than what was promised.
+  </p>
+  <p>
+    Dangerous actions require confirmation, and the confirmation states
+    <b>what exactly will happen</b>, not just "are you sure?".
+  </p>
+
+  <h3>6.3. Interface languages</h3>
+  <p>
+    The bot speaks two languages: <b>Russian and English</b>. The language is chosen
+    automatically by the client's Telegram language: Russian — Russian, anything else —
+    English. There is no separate setting, deliberately: the person has already chosen a language
+    on their phone, and asking again would mean offering work
+    that can be avoided.
+  </p>
+  <p>
+    Text lives separately from logic: messages and button labels sit
+    in "key → string" catalogs — one file per language
+    (<code>src/invora/i18n/ru.py</code> and <code>en.py</code>). The code
+    asks for a string by key, so <b>a third language is just another file
+    next to them</b>. It has to be added in two places: create <code>de.py</code>
+    with the same set of keys and add the language to <code>CATALOGS</code>. The checks
+    pick up the new language by themselves: they iterate over all declared languages and make sure
+    that the key sets match and that the substitutions in templates do not diverge.
+  </p>
+  <p>
+    Language selection has two subtleties, both unavoidable. First: the language
+    is remembered for the merchant in the database, because some messages are sent by
+    <b>workers</b> — they have no Telegram update, and there is nowhere to take the client's language from.
+    Second: an empty language value means "unknown", and then English is used —
+    showing Russian on a guess is not allowed.
+  </p>
+  <p>
+    <b>The whole interface</b> has been translated, including the admin console: it is an interface
+    too, just for one person. To keep this from drifting over time, a check
+    makes sure that <b>no Russian text is left</b> in the interface files — except
+    docstrings (they are for the developer) and log messages (they are read by
+    the service owner, and they are in Russian deliberately). It was exactly this check that found
+    the last untranslated callback answers, which the merchant would otherwise have
+    seen.
+  </p>
+
+  <h3>6.4. Plans and balance</h3>
+  <p>
+    Free — {{ free_invoices }} invoices per month. Beyond that,
+    {{ price_per_invoice }} USDT per invoice or a discounted package:
+  </p>
+  <table class="plain responsive">
+    <thead><tr><th>Package</th><th>Invoices</th><th>Price</th><th>Or in stars</th><th>Per invoice</th></tr></thead>
+    <tbody>
+      {{ package_rows }}
+    </tbody>
+  </table>
+  <p>
+    THE PACKAGE PRICE IS NOT RECORDED, IT IS COMPUTED: package size × price per invoice × discount.
+    The discounts are 0.5, 0.375 and 0.25 of the price per invoice, and they also explain why
+    to buy a larger package. The price per invoice is set by one variable
+    (<code>INVORA_PRICE_PER_INVOICE</code>, 0.02 USDT by default), so
+    the table above and the charge from the balance cannot diverge: both figures come
+    from one place. The number of stars is set for a package separately — it is a price in a different
+    currency, not the same price in different units.
+  </p>
+  <p>
+    <b>All issued invoices</b> are counted, including expired and unpaid ones:
+    otherwise invoices could be "piled up" for free. If the free quota is
+    exhausted and there is no balance, an invoice can no longer be issued. A three-day grace period
+    is given to those who have had charges: the period is counted from the last charge,
+    and only a new charge extends it. A top-up does not move the period —
+    it lifts the block, because the balance again covers the invoice price.
+    For a merchant who has never spent balance there is nothing to count from,
+    so they are refused at once.
+  </p>
+  <div class="why">
+    <p class="why-title">Why the balance is computed, not stored</p>
+    <p>
+      The balance is the sum of all movements in the journal
+      (the <span class="term">ledger</span>). There is no separate "balance" field,
+      deliberately: sooner or later it would diverge from the journal, and nobody would
+      understand which of the two values is correct.
+    </p>
+  </div>
+  <p>
+    A package is credited <b>after the payment is confirmed</b>, not at the moment
+    the button is pressed. Usually the background confirmation loop does it: the buyer
+    may pay the invoice and close the bot, and then there is nobody to press the button.
+    The "I paid — check" button remains as a quick way: it credits
+    the package immediately if the invoice is already confirmed. Both paths are idempotent — crediting
+    is bound to the invoice, so "press and wait" does not double the package.
+  </p>
+  <p>
+    We do not accept the stars of <b>your clients</b>: a payment in stars is made by
+    the seller's own bot, and we account for it — we show the amounts, count
+    refunds and include them in statistics. It is a different matter with <b>our packages</b>:
+    they can be paid with stars, and the invoice is issued by our bot. The price in stars
+    is checked against the fact: if the wrong number of stars was paid, the package is not
+    credited.
+  </p>
+  <div class="why">
+    <p class="why-title">Before the first sale in stars: enable payments for the bot</p>
+    <p>
+      The star invoice is issued by Telegram itself, so "no invoice went out" is
+      a bot setting, not a service failure. In <b>@BotFather → Bot Settings →
+      Payments</b> payments must be enabled; without it Telegram answers
+      with a refusal to an attempt to issue an invoice. The refusal is now visible right in the chat:
+      the message names Telegram's reason and what to check. Payment in
+      crypto does not depend on this setting and always works.
+    </p>
+  </div>
+  <p class="up"><a href="#toc">↑ back to contents</a></p>
+</section>
+
+<section class="chapter" id="security">
+  <h2>7. Security</h2>
+  <p>
+    Security here comes down to one question: <b>what happens if
+    any of this breaks or is forged</b>. Let us go through it part by part.
+  </p>
+
+  <h3>7.1. Money and keys</h3>
+  <p>
+    The application does not store private keys and does not sign transfers — so
+    there is nothing to steal from it: money physically does not pass through the service.
+    The only secrets stored <b>encrypted in the database</b> are
+    the webhook signature secret and (if configured) the public key of the address
+    extension: the cipher is symmetric, and the encryption key lives in an environment
+    variable, not in the database. The remaining secrets are arranged differently and are named
+    so that "the only" is not read more broadly than it is: the bot token
+    lives only in the environment, and merchant API keys are stored as a SHA-256
+    fingerprint and are never kept in the clear anywhere.
+  </p>
+
+  <h3>7.2. Notification signature</h3>
+  <p>
+    Every webhook is signed the same way Stripe does it — a scheme
+    familiar to developers:
+  </p>
+  <pre><code>X-Invora-Signature: t=1760000000,v1=6f1c…
+
+v1 = HMAC-SHA256(secret, "{t}.{raw request body}")</code></pre>
+  <ul class="cross">
+    <li><strong>The raw body is signed.</strong> If you parse it into an object
+        and serialise it again, the field order may change and the signature
+        will stop matching. That is why the body is assembled deterministically
+        (fields sorted, no extra spaces) and verified "as is".</li>
+    <li><strong>Comparison must be safe.</strong> An ordinary string comparison
+        leaks the secret through response time: the more matched at the start, the
+        longer the comparison. Constant-time comparison is used.</li>
+    <li><strong>The time inside the signature closes replay.</strong> A signature older than
+        five minutes is rejected, so an intercepted request cannot be sent
+        again an hour later. For the same reason the signature is computed afresh
+        for every delivery attempt.</li>
+  </ul>
+
+  <h3>7.3. Idempotency: why one action does not happen twice</h3>
+  <table class="plain responsive">
+    <thead><tr><th>What</th><th>What protects it</th></tr></thead>
+    <tbody>
+      <tr><th>A transfer in the chain</th><td>The pair "transaction hash + record index":
+          the same transfer will not be credited twice, even if the block is read
+          again.</td></tr>
+      <tr><th>An invoice on request</th><td>The <code>Idempotency-Key</code> header:
+          a repeated request returns the same invoice.</td></tr>
+      <tr><th>A notification</th><td>A unique delivery key
+          (<code>X-Invora-Delivery</code>): the recipient can recognise
+          a repeat.</td></tr>
+      <tr><th>Crediting a package</th><td>A unique external reference
+          (<code>external_ref</code>): a payment is not credited twice, even
+          if you press the button and wait for the automatic credit.</td></tr>
+    </tbody>
+  </table>
+  <p>
+    Where two processes could credit the same thing at once,
+    the row is locked for the duration of the check. Idempotency rests
+    <b>on unique indexes in the database, not on a check before insert</b>:
+    a check and an insert are two operations with a gap always found
+    between them, while a unique index is one.
+  </p>
+
+  <h3>7.4. Protection against reaching inside the network (SSRF)</h3>
+  <p>
+    The webhook address is set by the user, and the request to it is made by our server.
+    This is a classic vulnerability: an attacker specifies an address like
+    "an internal service" and makes the server reach somewhere that is not reachable
+    from outside. What is forbidden:
+  </p>
+  <ul class="tick">
+    <li>only <code>https</code> is allowed (in development mode also http);</li>
+    <li><b>all</b> addresses the name resolves to are checked: if even
+        one is private, the request is rejected;</li>
+    <li>the names of cloud service endpoints are forbidden:
+        <code>metadata.google.internal</code> and the zones <code>.internal</code>,
+        <code>.home.arpa</code> are closed even in development mode, there is no legitimate
+        reason to contact them. The caveat is honest: in development mode
+        address checks are disabled entirely, so the same metadata service
+        specified <b>by IP</b> is reachable. That is exactly why such a mode is forbidden
+        in production by a separate settings check;</li>
+    <li>redirects are forbidden: otherwise the check is bypassed with a 302 response;</li>
+    <li>a login and password inside the address are forbidden;</li>
+    <li>the address length is limited.</li>
+  </ul>
+  <p class="muted">
+    The residual risk is stated plainly in the code: between the check and the connection
+    the name may resolve to a different address. Closing it completely requires
+    connecting to the checked address while substituting the name — that goes
+    beyond the current version.
+  </p>
+
+  <h3>7.5. Other measures</h3>
+  <ul class="tick">
+    <li>Request rate limiting and a separate counter of failed authorisation
+        attempts.</li>
+    <li>Fake tokens are rejected by the contract list, and the recipient
+        is checked against the canonical address form.</li>
+    <li>The admin console is available only to the listed Telegram IDs; to others it
+        does not answer.</li>
+    <li>Dangerous settings prevent the application from starting: better not to work
+        than to work incorrectly (more in the operations chapter).</li>
+  </ul>
+  <p class="up"><a href="#toc">↑ back to contents</a></p>
+</section>
+
+<section class="chapter" id="ops">
+  <h2>8. Operations: server, database, versions</h2>
+  <p>
+    The application lives on the host as <b>one process</b> inside which
+    three roles run: <code>api</code> (answers requests),
+    <code>worker</code> (reads networks and delivers notifications),
+    <code>bot</code> (the Telegram bot). Which roles to start is set by
+    configuration, so you can bring up only the API to deal
+    with an incident without touching chain reading.
+  </p>
+  <p>
+    The roles are started by a supervisor of their own: if one of the processes crashes, it
+    is restarted after three seconds. Separate processes were chosen deliberately —
+    otherwise a process crash takes all roles down at once, and there is no way left
+    to understand what exactly died.
+  </p>
+  <p>
+    The supervisor watches not only for crashes but also for <b>hangs</b>.
+    These are different things, and the second is more dangerous: a crashed process is visible, while a hung one
+    is alive as far as the operating system is concerned — the hosting panel shows a running
+    application, there is nothing to restart, and the complaint "the bot does not answer" stays
+    unanswered. That is why each role regularly leaves a mark in its own file,
+    and the supervisor checks its age: if it has not been updated for more than a minute and a half,
+    the role is considered hung, killed and brought up again, and the journal
+    gets a line with its name.
+  </p>
+  <div class="why">
+    <p class="why-title">Why a mark in a file and not "answer me"</p>
+    <p>
+      If a role hangs on the network, an "answer me" check hangs with it,
+      and the watchdog becomes useless. A mark in a file is an action on its own
+      side: the file stopped updating, so the role is not working, and that is visible
+      from the outside. In addition, every access to the database and to the network has
+      a time ceiling: an error in the journal is better than silence forever.
+    </p>
+  </div>
+
+  <h3>8.1. Checking the settings before startup</h3>
+  <p>
+    Before starting, the application checks its own configuration and on
+    <b>an error refuses to start</b>. The errors are:
+  </p>
+  <ul class="tick">
+    <li>no <code>INVORA_SECRET_KEY</code> or the encryption key is unusable —
+        without it merchant secrets cannot be decrypted;</li>
+    <li><code>INVORA_ENV=production</code> together with the Tron testnet:
+        payments would go to the sandbox, while it would look like a working service;</li>
+    <li><code>production</code> together with a local SQLite database: amounts of large
+        coins are corrupted silently, because there is no fixed-precision
+        type there;</li>
+    <li><code>production</code> together with allowed local webhook
+        addresses — that is SSRF protection switched off;</li>
+    <li>a network is enabled but there is no verified asset for it in the registry: a wallet
+        could be added, but nobody would look for payments on it.</li>
+  </ul>
+  <p>
+    Everything else is a warning, not a refusal: no enabled network at all,
+    TON without a key, an empty service owner list, a testnet without
+    a test token contract.
+  </p>
+  <div class="why">
+    <p class="why-title">Why a refusal and not a warning</p>
+    <p>
+      A worker with dangerous settings would exit with an error — and the supervisor
+      would restart it every three seconds. Endlessly. A refusal at startup
+      is visible at once and does not turn into an invisible loop.
+    </p>
+  </div>
+
+  <h3>8.2. The rhythm of background work</h3>
+  <table class="plain responsive">
+    <thead><tr><th>Loop</th><th>How often</th><th>What it does</th></tr></thead>
+    <tbody>
+      <tr><th>chain reading</th><td>15 seconds</td><td>Reads new transfers
+          on every enabled network.</td></tr>
+      <tr><th>confirmations</th><td>30 seconds</td><td>Counts confirmation
+          depth, moves invoices to "paid", catches rollbacks.</td></tr>
+      <tr><th>delivery</th><td>5 seconds</td><td>Sends notifications
+          and retries the failed ones.</td></tr>
+      <tr><th>invoice deadlines</th><td>60 seconds</td><td>Closes overdue
+          invoices.</td></tr>
+      <tr><th>messages to the bot</th><td>30 seconds</td><td>Sends event
+          notifications to the seller.</td></tr>
+    </tbody>
+  </table>
+  <p>
+    When chain reading falls behind, the pause between passes shrinks to one second:
+    you have to catch up faster than the chain grows.
+  </p>
+
+  <h3>8.3. A queue without a separate program</h3>
+  <p>
+    The notification queue is <b>a table in the database</b>. A worker takes a row
+    "on lease": it moves the next attempt time forward so that a second worker
+    does not take the same task, and it skips busy rows without waiting
+    for them to be released.
+  </p>
+  <pre><code>if dialect_name(session) == "postgresql":
+    statement = statement.with_for_update(skip_locked=True)</code></pre>
+  <div class="why">
+    <p class="why-title">Why there is no Redis in the project</p>
+    <p>
+      A separate queue program is another service you have to pay
+      for, have to update, and which can fall over separately
+      from everything else. PostgreSQL is already there, and locking busy rows
+      (<code>SKIP LOCKED</code>) gives exactly the same behaviour. If a process
+      dies holding a leased row, the lease expires and the task returns
+      to work.
+    </p>
+  </div>
+
+  <h3>8.4. Database and migrations</h3>
+  <p>
+    The production database is PostgreSQL. Locally and in the checks SQLite is used,
+    but it has a different design, so some checks run only against
+    real PostgreSQL. <b>Money amounts are integers</b>, and in the database
+    they are stored in a special fixed-precision type; on SQLite —
+    as a string. There are no floating-point fractions in money fields anywhere.
+  </p>
+  <p>
+    Schema changes are made through <span class="term">migrations</span> —
+    files that describe the transition from one schema version to the next.
+    They are applied with the command <code>alembic upgrade head</code> from a machine that
+    has access to the database: <b>the hosting does not run them automatically</b>, but the
+    database itself is reachable from outside, so they can be applied from anywhere — a developer's
+    laptop, a working copy, an automation job. What has already been applied
+    is shown by <code>alembic current</code>.
+  </p>
+  <p class="muted">
+    The order at rollout is <b>migration first, code second</b>: a column that
+    the new code writes on insert must exist before it starts. Adding
+    an optional column does not break running code (it simply does not fill it),
+    so the migration can be applied in advance, without downtime.
+  </p>
+  <div class="why">
+    <p class="why-title">Why migrations are not applied by themselves</p>
+    <p>
+      The schema must not change on every container restart. Automation
+      here would mean that a restart is a change to the database, and there would be nobody
+      to roll back a failed migration at one in the morning.
+    </p>
+  </div>
+  <p>
+    In total the schema has fourteen tables: sellers, keys, wallets, invoices,
+    transfers, unmatched, invoice events, the notification queue, the table of
+    messages to the seller, accounted stars, the movement journal (ledger), the administrator
+    action journal, observed addresses and network cursors. Plus
+    a single service one — <code>alembic_version</code>: it holds the number of the
+    applied migration, and that is exactly what <code>alembic current</code> shows.
+  </p>
+
+  <h3>8.5. How to tell which version of the code is running</h3>
+  <p>
+    The hosting panel knows about the <b>build status</b>, not about its contents,
+    so the application identifies itself: the address <code>/version</code> returns
+    a <span class="term">code fingerprint</span> — a short value computed
+    from the contents of all application files (modules, markup and styles).
+    The same fingerprint can be computed in your working copy and compared:
+    if it matches, the server runs exactly this code.
+  </p>
+  <p>
+    This skill settles a question that is otherwise resolved by argument: "the server took
+    the wrong version". A fingerprint is a number, not an opinion.
+  </p>
+  <p>
+    For health there are two different addresses: one answers
+    "the process is alive", the second — "ready to accept requests" and checks the
+    database connection while doing so. The difference matters: a live process without a database
+    cannot work.
+  </p>
+
+  <h3>8.6. What to look at in the logs</h3>
+  <ul class="tick">
+    <li><b>Chain reading lag.</b> If the gap grows, payments will stop being
+        found — and everything will still look as if it works.</li>
+    <li><b>Cursor catch-up.</b> It means reading has fallen hopelessly behind
+        and part of the history was skipped — the cursor was pulled up to the tip. This
+        event sends <b>an alert to the bot</b>: the journal is not always read,
+        and learning about a missed payment from a client costs more than from the bot.
+        Incoming payments against unpaid invoices still have to be checked
+        manually: we do not know whether there was a payment in the skipped window — we only know
+        that we might not have seen it.</li>
+    <li><b>Unpaid invoices after a catch-up.</b> A payment against such an invoice
+        may have fallen into the skipped window — incoming payments must be checked
+        manually.</li>
+    <li><b>Deliveries that finally failed.</b> The seller has stopped receiving
+        notifications.</li>
+    <li><b>A block rollback.</b> The payment is gone, the product must be revoked.</li>
+  </ul>
+  <p class="up"><a href="#toc">↑ back to contents</a></p>
+</section>
+
+<section class="chapter" id="code">
+  <h2>9. Code map: what lives where</h2>
+  <p>
+    The code is split by meaning, not by file type. If you need to understand how the
+    system behaves, start with the "services": the decisions about money live there,
+    while the network adapters do only chain reading.
+  </p>
+  <table class="plain responsive">
+    <thead><tr><th>Directory</th><th>What is there</th></tr></thead>
+    <tbody>
+      <tr><th><code>core/</code></th><td>Settings, money arithmetic,
+          the asset registry (which coins are real), encryption and signatures,
+          plans, configuration checks before startup, rate limiting,
+          the version fingerprint.</td></tr>
+      <tr><th><code>chains/</code></th><td>Reading blockchains. A shared set of
+          concepts and four adapters: Tron, EVM (BSC), TON, Solana.</td></tr>
+      <tr><th><code>db/</code></th><td>The description of the tables and the database
+          connection.</td></tr>
+      <tr><th><code>services/</code></th><td>The decisions about money: issuing
+          invoices, matching transfers, sellers and wallets, plans
+          and balance, notifications, stars, observed addresses, admin
+          actions.</td></tr>
+      <tr><th><code>workers/</code></th><td>Background loops: chain reading,
+          confirmations, delivery, invoice deadlines, messages to the bot, cursor,
+          supervisor.</td></tr>
+      <tr><th><code>api/</code></th><td>The HTTP layer: accepting requests, checking
+          keys, response schemas, pages (the landing page, the documentation,
+          the manual).</td></tr>
+      <tr><th><code>bot/</code></th><td>The Telegram bot: the seller panel
+          and the admin console, texts, keyboards.</td></tr>
+      <tr><th><code>webhooks/</code></th><td>Sending notifications and protection
+          against reaching inside the network.</td></tr>
+      <tr><th><code>sdk/</code></th><td>Ready-made pieces for somebody else's code:
+          signature verification and star accounting. They do not depend on the rest of
+          the project — they can be copied whole.</td></tr>
+      <tr><th><code>alembic/</code></th><td>Database schema migrations.</td></tr>
+      <tr><th><code>scripts/</code></th><td>Auxiliary launchers
+          and checks: running the whole application, the version fingerprint, checking
+          the database and the networks.</td></tr>
+      <tr><th><code>tests/</code></th><td>The checks. Most run
+          without a network, some against a real database.</td></tr>
+    </tbody>
+  </table>
+  <p class="up"><a href="#toc">↑ back to contents</a></p>
+</section>
+
+<section class="chapter" id="glossary">
+  <h2>10. Glossary</h2>
+  <table class="plain responsive">
+    <thead><tr><th>Word</th><th>Meaning</th></tr></thead>
+    <tbody>
+      <tr><th>Address</th><td>A string denoting an "account" in a blockchain where
+          coins are sent.</td></tr>
+      <tr><th>Block</th><td>A set of transfers linked to the previous block.
+          A new block appears at regular intervals.</td></tr>
+      <tr><th>Confirmation</th><td>The number of blocks that have appeared on top of the one
+          where a transfer was found. The more, the more reliable.</td></tr>
+      <tr><th>Reorg</th><td>A reorganisation of the chain: a recent block is replaced
+          by another one, and a transfer from it may disappear.</td></tr>
+      <tr><th>Contract</th><td>A program inside a network. For a token the contract
+          keeps the coin accounting.</td></tr>
+      <tr><th>Token</th><td>A coin issued inside a network under a contract:
+          USDT, USDC.</td></tr>
+      <tr><th>Native coin</th><td>The network's own money: TRX, BNB, TON, SOL.
+          A USDT invoice cannot be paid with it.</td></tr>
+      <tr><th>Jetton</th><td>What a token is called on TON.</td></tr>
+      <tr><th>Decimals</th><td>How many smallest units one coin contains.
+          It differs even for the same coin on different
+          networks.</td></tr>
+      <tr><th>Slot</th><td>The unit of height on Solana, about 400 ms.</td></tr>
+      <tr><th>Masterchain</th><td>The main chain on TON; its time in seconds
+          serves as our unit of height.</td></tr>
+      <tr><th>Memo</th><td>A note attached to a transfer on Solana; the invoice
+          number is passed through it.</td></tr>
+      <tr><th>Webhook</th><td>A notification the service sends itself
+          to the recipient's address when an event occurs.</td></tr>
+      <tr><th>Idempotency</th><td>A property of an operation: a repeat does not change
+          the result.</td></tr>
+      <tr><th>Cursor</th><td>A bookmark saying "how far the chain has been read"; stored
+          in the database, it survives a restart.</td></tr>
+      <tr><th>Row lease</th><td>A way to hand tasks out to several
+          workers: a busy row is marked so that another one does not
+          take it.</td></tr>
+      <tr><th>SSRF</th><td>An attack in which the server is made to reach
+          inside its own network at an address set by the attacker.</td></tr>
+      <tr><th>HMAC</th><td>A way to sign data with a secret key: the signature
+          cannot be forged without knowing the key.</td></tr>
+      <tr><th>Secret encryption</th><td>Storing a secret in encrypted
+          form; the encryption key lives in the server settings, not in the database.</td></tr>
+      <tr><th>Migration</th><td>A file describing a change to the database schema
+          and the order in which it is applied.</td></tr>
+      <tr><th>Ledger</th><td>The journal of money movements: top-ups, charges,
+          credits. The balance is the sum over the journal.</td></tr>
+      <tr><th>Pre-start check</th><td>A settings check before startup;
+          with a dangerous combination the application refuses to start.</td></tr>
+      <tr><th>Amount tail</th><td>A random addition to an invoice amount that makes
+          it unique. It is what finds the payment automatically.</td></tr>
+      <tr><th>Unmatched transfer</th><td>A transfer that could not be
+          linked to an invoice. It is not credited at random and not thrown away:
+          it waits for manual attribution.</td></tr>
+      <tr><th>API key</th><td>The secret with which the seller's bot confirms
+          the right to issue invoices. Stored as a fingerprint.</td></tr>
+    </tbody>
+  </table>
+  <p class="up"><a href="#toc">↑ back to contents</a></p>
+</section>
+
+</div>
+</div>
+
+<footer class="wrap">
+  <p>
+    <a href="/">Home</a> ·
+    <a href="/docs">API documentation</a> ·
+    <a href="/swagger">Sandbox</a> ·
+    <a href="/readyz">Service status</a>
+  </p>
+  <p class="muted">
+    Invora is a non-custodial payment gateway for Telegram bots.
+    We do not store funds or private keys and we do not handle fiat.
+  </p>
+</footer>
+
+</body>
+</html>
