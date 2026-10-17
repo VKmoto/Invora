@@ -139,6 +139,19 @@ async def get_merchant(
         _record_auth_failure(request)
         raise UNAUTHORIZED
     if merchant.status is not MerchantStatus.ACTIVE:
+        # «Ожидает проверки» — отдельный ответ, а не общий «неактивен».
+        # Мерчант должен понимать разницу: его не отвергли и не заблокировали,
+        # а ещё не проверили. Иначе он полезет читать документацию про
+        # подписку и статусы вместо того, чтобы просто подождать.
+        if merchant.status is MerchantStatus.PENDING:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail={
+                    "code": "merchant_pending",
+                    "message": "заявка на проверке: доступ к счетам откроется "
+                    "после одобрения владельцем сервиса",
+                },
+            )
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail={
