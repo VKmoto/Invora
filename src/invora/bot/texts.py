@@ -682,13 +682,21 @@ def wallet_links_text(links) -> str:  # noqa: ANN001 — список PaymentLin
     """
     from invora.core.payment_links import scheme_links, wallet_title
 
+    links = list(links) if links else []
+    if not links:
+        return ""
     items = [
         t("link.item", url=esc(link.url), title=esc(wallet_title(link.wallet)))
-        for link in scheme_links(list(links))
+        for link in scheme_links(links)
     ]
-    if not items:
-        return ""
-    return t("link.block", links="\n".join(items))
+    block = t("link.block", links="\n".join(items)) if items else ""
+    # СТРАХОВКА ОБЯЗАТЕЛЬНА ВЕЗДЕ, ГДЕ ЕСТЬ КНОПКИ ИЛИ ССЫЛКИ. Кнопка может
+    # не сработать: приложение не установлено, Universal Link не доехал,
+    # браузер отказался открывать схему (проверено на живых телефонах).
+    # Поэтому рядом всегда стоит напоминание, что адрес и сумма — в самом
+    # сообщении, и скопировать их руками достаточно. Без этой строки человек
+    # с несработавшей кнопкой решает, что заплатить нельзя, и уходит.
+    return block + t("link.fallback")
 
 
 def package_granted_text(package, *, balance_minor: int) -> str:  # noqa: ANN001

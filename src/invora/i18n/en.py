@@ -417,6 +417,11 @@ MESSAGES: dict[str, str] = {
         "<i>Package: {invoices} invoices for {price} {currency}.</i>"
     ),
     "topup.address": "Address: <code>{address}</code>",
+    "link.fallback": (
+        "\n\n⚠️ <b>If the transfer screen did not open</b>, copy the address "
+        "and amount from this message manually: they are real, and the payment "
+        "is matched by the amount. The buttons only save two steps."
+    ),
     "link.block": (
         "\n\n<b>Wallet link</b>\n"
         "{links}\n"
