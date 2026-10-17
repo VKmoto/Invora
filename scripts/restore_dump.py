@@ -33,38 +33,42 @@ from invora.db.models import Base  # noqa: E402
 
 
 def _coerce(table, row: dict) -> dict:  # noqa: ANN001
-    """Привести значения к типам колонок.
+    """Привести значения к типам, понятным моделям.
 
-    ЗАЧЕМ. Дамп пишется в JSON, а JSON не знает ни дат, ни Decimal: всё это
-    сохраняется строками. При вставке драйвер ждёт объект своего типа,
-    и восстановление падало с `'str' object has no attribute 'tzinfo'` —
-    то есть копия была, а развернуть её было нельзя. Нашлось это проверкой
-    «дамп → новая база», а не на живом сервисе.
+    ЗАЧЕМ. В JSON нет дат: дамп пишет их строками, а модель принимает только
+    `datetime` — обёртка дат обращается к `tzinfo` и падает на строке. Первые
+    две попытки приводить «по типу колонки» не сработали: даты объявлены
+    типом-обёрткой, и проверки класса его не узнавали. Поэтому решаем по
+    ВИДУ значения: ISO-подобная строка — это дата, и её надо разобрать.
+    Вид значения надёжнее, чем догадки о классе колонки.
     """
     from datetime import date, datetime
     from decimal import Decimal
 
     result = dict(row)
-    for column in table.columns:
-        value = result.get(column.name)
-        if value is None or isinstance(value, (int, float, bool)):
+    for name, value in result.items():
+        if not isinstance(value, str):
             continue
-        # Тип берём через python_type, а не через isinstance(column.type, ...):
-        # в моделях даты объявлены своим типом-обёрткой, и проверка по классу
-        # DateTime её не узнавала — падение оставалось.
-        try:
-            python_type = column.type.python_type
-        except NotImplementedError:
-            continue
-        if isinstance(value, str):
-            if python_type is datetime:
-                result[column.name] = datetime.fromisoformat(value)
-            elif python_type is date:
-                result[column.name] = date.fromisoformat(value[:10])
-            elif python_type is Decimal:
-                result[column.name] = Decimal(value)
-            elif python_type is bool:
-                result[column.name] = value.strip().lower() in {"1", "true", "t"}
+        text = value.strip()
+        # Дата или дата-время: «2026-10-18T02:00:00+00:00» или «2026-10-18».
+        if len(text) >= 19 and text[4] == "-" and text[10] in "T ":
+            try:
+                result[name] = datetime.fromisoformat(text)
+                continue
+            except ValueError:
+                pass
+        elif len(text) == 10 and text[4] == "-" and text[7] == "-":
+            try:
+                result[name] = date.fromisoformat(text)
+                continue
+            except ValueError:
+                pass
+        # Число, которое в модели объявлено Decimal: строка «123.4500».
+        if text and (text[0] in "-0123456789") and any(ch in text for ch in ".eE"):
+            try:
+                result[name] = Decimal(text)
+            except Exception:  # noqa: BLE001 — оставляем строкой
+                pass
     return result
 
 

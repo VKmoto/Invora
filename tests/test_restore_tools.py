@@ -89,7 +89,6 @@ class TestRestoreRoundTrip:
     Без неё «восстановление за полдня» — обещание, а не факт.
     """
 
-    @pytest.mark.skip(reason="ИЗВЕСТНАЯ ОШИБКА: даты в моделях объявлены типом-обёрткой, приведение не срабатывает, вставка падает. Разобрать отдельно — до этого копию нельзя считать восстанавливаемой.")
     async def test_rows_land_in_a_fresh_database(self, scratch_dir) -> None:
         from sqlalchemy import select
         from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
