@@ -43,15 +43,26 @@ async def make_backup(
     if callback.message is not None:
         await ui.alert(callback, t("adm.backup_running"))
 
-    bind = session.get_bind()
-    factory = async_sessionmaker(bind, expire_on_commit=False)
+    # Движок берём по АДРЕСУ базы, а не у сессии: `session.get_bind()`
+    # возвращает синхронную обёртку (`Engine`), а `async_sessionmaker` ждёт
+    # `AsyncEngine` — на живой кнопке это и вылезло: «AsyncEngine expected».
+    # Копия редкая, поэтому отдельный движок, который сразу закрываем,
+    # дешевле, чем тащить сюда фабрику из middleware.
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+    url = session.get_bind().url
+    engine = create_async_engine(url)
+    factory = async_sessionmaker(engine, expire_on_commit=False)
     path = state_path(str(getattr(settings, "backup_dir", "") or "."))
 
     # Файл состояния читаем ДО запуска: после него там уже новые id.
     previous = load_state(path)
-    delivered, summary = await run_backup(
-        factory, settings, callback.bot, previous=previous
-    )
+    try:
+        delivered, summary = await run_backup(
+            factory, settings, callback.bot, previous=previous
+        )
+    finally:
+        await engine.dispose()
     save_state(path, delivered)
 
     logger.info("копия по кнопке: %s", summary)

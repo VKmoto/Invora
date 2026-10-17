@@ -55,6 +55,22 @@ SECRET_FIELDS: frozenset[str] = frozenset(
 )
 
 
+def safe_reason(error: object) -> str:
+    """Текст ошибки без секретов — только то, что можно показать владельцу.
+
+    ЗАЧЕМ. Первый живой запуск кнопки показал: сообщение драйвера содержит
+    строку подключения целиком — хост, порт, имя базы, логин. Такому тексту
+    не место в Telegram, даже если пароль в нём маскируется звёздочками.
+    Поэтому вырезаем всё, что похоже на адрес подключения, и укорачиваем.
+    """
+    import re
+
+    text = str(error)
+    text = re.sub(r"[a-zA-Z0-9+.\-]+://\S+", "<адрес базы скрыт>", text)
+    text = re.sub(r"\b\d{1,3}(\.\d{1,3}){3}(:\d+)?\b", "<адрес скрыт>", text)
+    return text[:300]
+
+
 class BackupError(RuntimeError):
     """Копию нельзя собрать или прочитать."""
 
@@ -318,9 +334,9 @@ async def run_backup(
     except Exception as exc:  # noqa: BLE001 — причину покажем владельцу
         logger.error("копия не собрана: %s", exc)
         await send_alert(
-            bot, admin_ids, f"⚠️ Резервная копия НЕ сделана: {exc}"
+            bot, admin_ids, f"⚠️ Резервная копия НЕ сделана: {safe_reason(exc)}"
         )
-        return [], f"копия не собрана: {exc}"
+        return [], f"копия не собрана: {safe_reason(exc)}"
 
     delivered = await send_backup(bot, admin_ids, name, payload)
     if not delivered:
