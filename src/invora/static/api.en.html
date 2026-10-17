@@ -143,8 +143,53 @@ Authorization: Bearer inv_live_…</code></pre>
   "tolerance_bps": 100,
   "expires_at": "2026-10-15T11:30:00+00:00",
   "paid_at": null,
-  "created_at": "2026-10-15T11:00:00+00:00"
+  "created_at": "2026-10-15T11:00:00+00:00",
+  "links": {
+    "eip681": "ethereum:0x55d398326f99059ff775485246999027b3197955@56/transfer?address=0x650b…&uint256=5000348000000000000",
+    "trust": "trust://send?asset=c20000714_t0x55d398326f99059ff775485246999027b3197955&address=0x650b…&amount=5.000348",
+    "metamask": "https://link.metamask.io/send/0x55d3…@56/transfer?address=0x650b…&uint256=5000348000000000000"
+  },
+  "links_go": {
+    "eip681": "https://invora.example/go/dEVDaGV0dW06…",
+    "trust": "https://invora.example/go/dHJ1c3Q6Ly9zZW5k…"
+  }
 }</code></pre>
+
+  <h3>Wallet links: <code>links</code> and <code>links_go</code></h3>
+  <p>
+    Both fields carry the address and the amount already filled in, so the
+    customer does not have to type them. The keys are the same in both, so you
+    can read either field by one name: <code>eip681</code>, <code>trust</code>,
+    <code>metamask</code>, <code>trust_web</code>, <code>solana_pay</code>,
+    <code>tonkeeper</code>, <code>ton</code>. The set depends on the network, so
+    read the dictionary by key, never by order, and assume a key may be absent.
+  </p>
+  <table class="plain responsive">
+    <thead><tr><th>Field</th><th>What to do with it</th></tr></thead>
+    <tbody>
+      <tr><th><code>links</code></th><td>Raw values. Anything starting with
+          <code>https://</code> can go into a Telegram button. Schemes
+          (<code>ethereum:</code>, <code>solana:</code>, <code>ton://</code>,
+          <code>trust://</code>) are for QR codes or plain text only.</td></tr>
+      <tr><th><code>links_go</code></th><td>The same schemes as https addresses
+          of our redirect: they fit into a button and open the wallet. Built
+          from the address you used to call the API, so it works through your
+          own domain or proxy. An empty field means the service address is
+          unknown or local: compose the button yourself or show the address and
+          amount as text.</td></tr>
+    </tbody>
+  </table>
+  <p class="muted">
+    Verified on real phones on 2026-10-17: <code>tonkeeper</code> opens the send
+    screen with the address and amount; <code>trust</code> through
+    <code>links_go</code> does too, but the amount has to be entered manually in
+    the app. And <code>https://link.metamask.io/…</code> as well as the https
+    form of <code>link.trustwallet.com</code> <b>do not</b> reach the send
+    screen — they open the wallet home screen. Do not build UI on them: use
+    <code>links_go</code>, or show the address and amount as text. The address
+    and amount are always present in the other response fields, so payment
+    remains possible even when no link works.
+  </p>
 
   <p>
     <b>Show the customer <code>amount</code> in full, not

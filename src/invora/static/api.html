@@ -142,8 +142,53 @@ Authorization: Bearer inv_live_…</code></pre>
   "tolerance_bps": 100,
   "expires_at": "2026-10-15T11:30:00+00:00",
   "paid_at": null,
-  "created_at": "2026-10-15T11:00:00+00:00"
+  "created_at": "2026-10-15T11:00:00+00:00",
+  "links": {
+    "eip681": "ethereum:0x55d398326f99059ff775485246999027b3197955@56/transfer?address=0x650b…&uint256=5000348000000000000",
+    "trust": "trust://send?asset=c20000714_t0x55d398326f99059ff775485246999027b3197955&address=0x650b…&amount=5.000348",
+    "metamask": "https://link.metamask.io/send/0x55d3…@56/transfer?address=0x650b…&uint256=5000348000000000000"
+  },
+  "links_go": {
+    "eip681": "https://invora.example/go/dEVDaGV0dW06…",
+    "trust": "https://invora.example/go/dHJ1c3Q6Ly9zZW5k…"
+  }
 }</code></pre>
+
+  <h3>Ссылки на кошелёк: <code>links</code> и <code>links_go</code></h3>
+  <p>
+    Оба поля содержат адрес и сумму уже подставленными: клиенту не нужно
+    вводить их руками. Ключи одинаковые, чтобы можно было взять любое поле
+    одним именем: <code>eip681</code>, <code>trust</code>, <code>metamask</code>,
+    <code>trust_web</code>, <code>solana_pay</code>, <code>tonkeeper</code>,
+    <code>ton</code>. Состав зависит от сети, поэтому читайте словарь по ключу,
+    а не по порядку, и считайте, что ключа может не быть.
+  </p>
+  <table class="plain responsive">
+    <thead><tr><th>Поле</th><th>Что с ним делать</th></tr></thead>
+    <tbody>
+      <tr><th><code>links</code></th><td>Значения как есть. Всё, что начинается
+          с <code>https://</code>, можно ставить кнопкой в Telegram. Схемы
+          (<code>ethereum:</code>, <code>solana:</code>, <code>ton://</code>,
+          <code>trust://</code>) — только для QR или для текста.</td></tr>
+      <tr><th><code>links_go</code></th><td>Те же схемы, но https-адресами
+          нашего редиректа: ставится кнопкой и уводит в кошелёк. Строится
+          от того адреса, по которому вы вызвали API, поэтому работает и через
+          ваш домен или прокси. Пустое поле означает, что адрес сервиса
+          неизвестен или локальный — тогда соберите кнопку сами или покажите
+          адрес и сумму.</td></tr>
+    </tbody>
+  </table>
+  <p class="muted">
+    Проверено на живых телефонах 17.10.2026: <code>tonkeeper</code> открывает
+    экран отправки с адресом и суммой; <code>trust</code> через
+    <code>links_go</code> тоже, но сумму в приложении приходится вводить
+    вручную. А <code>https://link.metamask.io/…</code> и https-форма
+    <code>link.trustwallet.com</code> до экрана отправки <b>не доводят</b> —
+    открывают главный экран приложения. Не стройте на них интерфейс: берите
+    <code>links_go</code> либо показывайте адрес и сумму текстом. Адрес и
+    сумма всегда есть в остальных полях ответа, поэтому оплата возможна даже
+    когда ни одна ссылка не сработала.
+  </p>
 
   <p>
     <b>Показывайте клиенту <code>amount</code> целиком, а не
