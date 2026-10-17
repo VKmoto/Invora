@@ -191,8 +191,18 @@ async def safe_edit(
         remember_screen(message.chat.id, message.message_id)
     try:
         await message.edit_text(text, reply_markup=reply_markup)
+        logger.info("экран обновлён: сообщение %s", message.message_id)
     except TelegramBadRequest as exc:
         if "message is not modified" in str(exc):
+            # Самый коварный исход: обработчик отработал, ошибки нет, а человек
+            # не видит НИЧЕГО, потому что текст оказался тем же. Без этой
+            # строки в журнале такой случай неотличим от «бот завис» —
+            # и владелец, и я смотрим на молчащий экран и не понимаем, где
+            # искать. Теперь видно: правка была, менять было нечего.
+            logger.info(
+                "экран не изменился (текст тот же): сообщение %s",
+                message.message_id,
+            )
             return
         # Сообщение могло быть слишком старым для правки — тогда шлём новое.
         if "message can't be edited" in str(exc) or "message to edit not found" in str(exc):
@@ -201,8 +211,13 @@ async def safe_edit(
             # править — с тем же отказом и лишним запросом.
             if message.chat is not None:
                 _screen.pop(message.chat.id, None)
+            logger.info(
+                "экран не отредактировать (%s) — отправляю новым сообщением",
+                str(exc)[:80],
+            )
             await show_screen(message, text, reply_markup)
             return
+        logger.warning("правка экрана не удалась: %s", exc)
         raise
 
 
