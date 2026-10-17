@@ -413,8 +413,14 @@ MESSAGES: dict[str, str] = {
         "<i>Package: {invoices} invoices for {price} {currency}.</i>"
     ),
     "topup.address": "Address: <code>{address}</code>",
-    "link.block": "\n\n<b>Open in a wallet</b>\n{links}",
-    "link.item": "• <a href=\"{url}\">{title}</a>",
+    "link.block": (
+        "\n\n<b>Wallet link</b>\n"
+        "{links}\n"
+        "<i>Telegram does not turn such schemes into links — select the line "
+        "and paste it into the wallet app. The buttons above work with "
+        "a single tap.</i>"
+    ),
+    "link.item": "• <code>{url}</code> — {title}",
     "btn.wallet_open": "💳 Open in {wallet}",
     "btn.support": "🆘 Support",
     # --- Поддержка -------------------------------------------------------

@@ -357,7 +357,13 @@ class TestApiResponse:
 class TestTextLinks:
     """Схемы уходят ТЕКСТОМ сообщения: кнопкой Telegram их не примет."""
 
-    def test_bsc_text_carries_the_scheme_anchor(self) -> None:
+    def test_bsc_text_shows_the_scheme_as_code(self) -> None:
+        """Схема печатается КОДОМ, а не ссылкой — так решила живая проверка.
+
+        Telegram принимает `<a href="ethereum:…">`, но адрес выбрасывает:
+        покупатель видит подпись без ссылки. Поэтому схема идёт в `code`,
+        откуда её выделяют и копируют, и никакой `<a>` со схемой не остаётся.
+        """
         from invora.bot import texts
         from invora.core.payment_links import invoice_links
 
@@ -370,10 +376,11 @@ class TestTextLinks:
         )
         text = texts.wallet_links_text(links)
 
-        assert 'href="ethereum:' in text
+        assert "<code>ethereum:" in text
+        assert 'href="ethereum:' not in text, "схема в <a> бесполезна: Telegram её выбрасывает"
         assert "MetaMask" in text
-        # Схема Trust теперь тоже в тексте: она ведёт на экран отправки,
-        # а https-ссылка — на страницу загрузки. В тексте её быть не должно.
+        # Схема Trust тоже в тексте: она ведёт на экран отправки,
+        # а https-ссылка — на страницу загрузки.
         assert "trust://send" in text
         assert "link.trustwallet.com" not in text
 

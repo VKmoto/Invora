@@ -417,8 +417,14 @@ MESSAGES: dict[str, str] = {
         "<i>Пакет: {invoices} инвойсов за {price} {currency}.</i>"
     ),
     "topup.address": "Адрес: <code>{address}</code>",
-    "link.block": "\n\n<b>Открыть в кошельке</b>\n{links}",
-    "link.item": "• <a href=\"{url}\">{title}</a>",
+    "link.block": (
+        "\n\n<b>Ссылка для кошелька</b>\n"
+        "{links}\n"
+        "<i>Telegram не делает такие схемы ссылками — выделите строку "
+        "и скопируйте её в приложение кошелька. Кнопки выше работают "
+        "одним нажатием.</i>"
+    ),
+    "link.item": "• <code>{url}</code> — {title}",
     "btn.wallet_open": "💳 Открыть в {wallet}",
     "btn.support": "🆘 Поддержка",
     # --- Поддержка -------------------------------------------------------
