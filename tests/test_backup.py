@@ -163,3 +163,67 @@ class TestArchive:
                 raise RuntimeError('бот закрыт')
 
         assert await send_backup(Bot(), [1], 'f.zip', b'x') == 0
+
+
+class TestRunBackup:
+    class Bot:
+        def __init__(self, fail_document: bool = False, fail_nothing: bool = False) -> None:
+            self.documents = 0
+            self.messages: list[str] = []
+            self.deleted: list[tuple[int, int]] = []
+            self.fail_document = fail_document
+
+        async def send_document(self, chat_id, document, caption=None):  # noqa: ANN001, ANN202, ARG002
+            if self.fail_document:
+                raise RuntimeError('бот закрыт')
+            self.documents += 1
+
+        async def send_message(self, chat_id, text):  # noqa: ANN001, ANN202
+            self.messages.append(text)
+
+        async def delete_message(self, chat_id, message_id):  # noqa: ANN001, ANN202
+            self.deleted.append((chat_id, message_id))
+
+    async def test_successful_backup_removes_previous(self, session_factory) -> None:
+        from invora.core.config import Settings
+        from invora.services.backup import run_backup
+
+        bot = self.Bot()
+        settings = Settings(secret_key='k', admin_telegram_ids=[900])
+
+        state, summary = await run_backup(
+            session_factory, settings, bot, previous=[(900, 41)]
+        )
+
+        assert bot.documents == 1
+        assert (900, 41) in bot.deleted, 'прошлая копия не убрана'
+        assert 'доставлена' in summary
+        assert state == []
+
+    async def test_failed_build_notifies_admin(self, session_factory) -> None:
+        from invora.core.config import Settings
+        from invora.services.backup import run_backup
+
+        class Broken:
+            def __call__(self):  # noqa: ANN202
+                raise RuntimeError('база недоступна')
+
+        bot = self.Bot()
+        settings = Settings(secret_key='k', admin_telegram_ids=[900])
+
+        _, summary = await run_backup(Broken(), settings, bot)
+
+        assert 'не собрана' in summary
+        assert bot.messages and 'НЕ сделана' in bot.messages[0]
+
+    async def test_undelivered_backup_is_a_failure(self, session_factory) -> None:
+        from invora.core.config import Settings
+        from invora.services.backup import run_backup
+
+        bot = self.Bot(fail_document=True)
+        settings = Settings(secret_key='k', admin_telegram_ids=[900])
+
+        _, summary = await run_backup(session_factory, settings, bot)
+
+        assert 'не доставлена' in summary
+        assert any('не доставлена' in text for text in bot.messages)

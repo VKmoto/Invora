@@ -226,6 +226,74 @@ async def build_backup(
     return name, buffer.getvalue()
 
 
+async def send_alert(bot: Any, admin_ids: list[int], text: str) -> int:  # noqa: ANN401
+    """Сообщить админам, что копия не сделана.
+
+    Молчаливый провал копии — самый опасный вид: всё выглядит нормально
+    直到 момента, когда копия понадобится. Поэтому любая неудача обязана
+    дойти до владельца, а не остаться строкой в журнале.
+    """
+    delivered = 0
+    for admin_id in admin_ids:
+        try:
+            await bot.send_message(admin_id, text)
+        except Exception as exc:  # noqa: BLE001
+            logger.error("уведомление о неудаче копии не доставлено %s: %s", admin_id, exc)
+            continue
+        delivered += 1
+    return delivered
+
+
+async def run_backup(
+    session_factory: Any,  # noqa: ANN401
+    settings: Any,  # noqa: ANN401
+    bot: Any,  # noqa: ANN401
+    *,
+    previous: list[tuple[int, int]] | None = None,
+    now: Any = None,  # noqa: ANN401
+) -> tuple[list[tuple[int, int]], str]:
+    """Сделать копию, доставить и убрать предыдущую.
+
+    Возвращает: список сообщений с текущей копией и человеческий итог для
+    журнала и для ответа в пульте. Предыдущие сообщения удаляются — «храним
+    пару копий, не больше» касается и переписки: иначе там копится стена
+    архивов, и нужный не найти.
+
+    Если копия не удалась ИЛИ не дошла ни до кого — это провал: владельцу
+    уходит уведомление, а итог так и говорит, что копии нет.
+    """
+    admin_ids = list(getattr(settings, "admin_telegram_ids", []) or [])
+    try:
+        name, payload = await build_backup(session_factory, settings, now=now)
+    except Exception as exc:  # noqa: BLE001 — причину покажем владельцу
+        logger.error("копия не собрана: %s", exc)
+        await send_alert(
+            bot, admin_ids, f"⚠️ Резервная копия НЕ сделана: {exc}"
+        )
+        return [], f"копия не собрана: {exc}"
+
+    delivered = await send_backup(bot, admin_ids, name, payload)
+    if not delivered:
+        await send_alert(
+            bot,
+            admin_ids,
+            f"⚠️ Копия {name} собрана, но не доставлена ни одному адресату. "
+            "Проверьте, что бот не заблокирован.",
+        )
+        return [], f"копия {name} не доставлена"
+
+    # Убираем прошлые копии из переписки. Ошибки удаления не считаем провалом
+    # копии: новая уже у владельца, а старое сообщение могло быть удалено вручную.
+    for chat_id, message_id in previous or []:
+        try:
+            await bot.delete_message(chat_id=chat_id, message_id=message_id)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("прошлая копия %s не удалена: %s", message_id, exc)
+
+    logger.info("копия доставлена: %s (%s адресатам)", name, delivered)
+    return [], f"копия {name} доставлена ({delivered})"
+
+
 async def send_backup(bot: Any, admin_ids: list[int], name: str, payload: bytes) -> int:  # noqa: ANN401
     """Отправить архив владельцам в Telegram. Возвращает число доставок.
 
