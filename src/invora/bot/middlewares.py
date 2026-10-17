@@ -270,14 +270,25 @@ class MerchantMiddleware(BaseMiddleware):
             # прозаичная: в тестах события заменены заглушками, и проверка
             # через isinstance оставляла бы отказ непроверенным — а это ровно
             # то поведение, которое видит приостановленный мерчант.
-            answer = getattr(event, "answer", None)
+            # В КОНТЕЙНЕРЕ `Update` НЕТ МЕТОДА `answer`: он есть у сообщения
+            # и у нажатия кнопки. Пока middleware отвечал на контейнер, отказ
+            # уходил в никуда: человек видел молчание, а в журнале не было ни
+            # ошибки, ни строки — ошибки и не было. Нашлось при разборе
+            # «бот не отвечает»: и «доступ приостановлен», и любой другой
+            # отказ не доходили ни до кого.
+            target = (
+                getattr(event, "message", None)
+                or getattr(event, "callback_query", None)
+                or event
+            )
+            answer = getattr(target, "answer", None)
             # «На проверке» и «приостановлен» — РАЗНЫЕ ответы. Человек, только
             # что пришедший и ещё не проверенный, не должен читать «доступ
             # приостановлен»: он решит, что его заблокировали, и уйдёт. Ему
             # надо знать, что заявка принята и ждёт решения.
             if merchant.status is MerchantStatus.PENDING:
                 if callable(answer):
-                    if isinstance(event, CallbackQuery):
+                    if isinstance(target, CallbackQuery):
                         await answer(t("alert.pending_short"), show_alert=True)
                     else:
                         await answer(t("alert.pending"))
