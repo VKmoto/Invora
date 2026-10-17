@@ -412,6 +412,10 @@ MESSAGES: dict[str, str] = {
         "your invoice. If it is rounded, the money arrives but is credited by hand.\n\n"
         "<i>Package: {invoices} invoices for {price} {currency}.</i>"
     ),
+    "topup.address": "Address: <code>{address}</code>",
+    "link.block": "\n\n<b>Open in a wallet</b>\n{links}",
+    "link.item": "• <a href=\"{url}\">{title}</a>",
+    "btn.wallet_open": "💳 Open in {wallet}",
     "package.granted": (
         "✅ <b>The “{title}” package is credited</b>\n\n"
         "Invoices in the package: <b>{invoices}</b>\n"

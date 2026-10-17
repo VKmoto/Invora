@@ -114,8 +114,20 @@ def demo_wallets_menu(wallets) -> InlineKeyboardMarkup:  # noqa: ANN001
     return builder.as_markup()
 
 
-def demo_menu(*, invoice_id: int) -> InlineKeyboardMarkup:
+def demo_menu(*, invoice_id: int, links=()) -> InlineKeyboardMarkup:  # noqa: ANN001
+    """Кнопки тестового платежа: ссылки кошельков и проверка.
+
+    Ссылки идут кнопкой, если это https-ссылка кошелька; сxeмы
+    (`ethereum:`, `solana:`) уходят текстом сообщения — см.
+    `texts.wallet_links_text`.
+    """
+    from invora.core.payment_links import button_links, wallet_title
+
     builder = InlineKeyboardBuilder()
+    for link in button_links(list(links)):
+        builder.button(
+            text=t("btn.wallet_open", wallet=wallet_title(link.wallet)), url=link.url
+        )
     builder.button(
         text=t("btn.check"), callback_data=f"demo:check:{invoice_id}"
     )
@@ -176,8 +188,21 @@ def tariff_networks(*, package_id: str, networks: Sequence[str]) -> InlineKeyboa
     return builder.as_markup()
 
 
-def topup_menu(*, package_id: str) -> InlineKeyboardMarkup:
+def topup_menu(*, package_id: str, links=()) -> InlineKeyboardMarkup:  # noqa: ANN001
+    """Кнопки счёта на оплату пакета.
+
+    Кроме «я оплатил» здесь ссылки на кошельки — те, что помещаются в кнопку,
+    то есть https-ссылки кошельков (Trust Wallet, Tonkeeper). Схемы
+    (`ethereum:`, `solana:`) в кнопку Telegram не влезают и уходят текстом
+    сообщения: см. `texts.wallet_links_text`.
+    """
     builder = InlineKeyboardBuilder()
+    from invora.core.payment_links import button_links, wallet_title
+
+    for link in button_links(list(links)):
+        builder.button(
+            text=t("btn.wallet_open", wallet=wallet_title(link.wallet)), url=link.url
+        )
     builder.button(
         text=t("btn.i_paid"), callback_data=f"tariff:check:{package_id}"
     )

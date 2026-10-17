@@ -53,6 +53,7 @@ from dataclasses import dataclass
 from urllib.parse import quote
 
 from invora.chains.base import NATIVE_CONTRACT
+from invora.core.assets import get_asset
 from invora.core.money import format_raw
 
 #: Сеть → chain_id для EIP-681. Без него кошелёк возьмёт свою текущую сеть.
@@ -71,6 +72,22 @@ TRUST_COINS: dict[str, str] = {
 #: Сеть → адрес мастер-контракта жетона в TON и Solana берётся из реестра
 #: активов, здесь только то, что нужно формату ссылки.
 TONKEEPER_TRANSFER = "https://app.tonkeeper.com/transfer/"
+
+#: Подписи кошельков. Названия торговые, поэтому НЕ переводятся и лежат
+#: в коде, а не в каталогах текста: «MetaMask» одинаково на обоих языках.
+WALLET_TITLES: dict[str, str] = {
+    "metamask": "MetaMask",
+    "eip681": "MetaMask / Trust",
+    "trust": "Trust Wallet",
+    "solana_pay": "Phantom (Solana Pay)",
+    "tonkeeper": "Tonkeeper",
+    "ton": "Tonkeeper / MyTonWallet",
+}
+
+
+def wallet_title(wallet: str) -> str:
+    """Подпись кошелька для кнопки или ссылки."""
+    return WALLET_TITLES.get(wallet, wallet)
 
 
 @dataclass(frozen=True, slots=True)
@@ -249,6 +266,42 @@ def links_as_dict(links: list[PaymentLink]) -> dict[str, str]:
     return {link.wallet: link.url for link in links}
 
 
+def invoice_links(
+    *,
+    network: str,
+    asset_symbol: str,
+    address: str,
+    amount_raw: int,
+    decimals: int,
+) -> list[PaymentLink]:
+    """Ссылки для счёта: контракт актива берётся из реестра.
+
+    Неизвестный актив — пустой список, а не исключение: счёт и его адрес
+    важнее ссылок, и показать счёт без ссылок лучше, чем не показать вовсе.
+    """
+    try:
+        asset = get_asset(network, asset_symbol)
+    except Exception:  # noqa: BLE001 — реестр не знает такой пары
+        return []
+    return payment_links(
+        network=network,
+        contract=asset.contract,
+        address=address,
+        amount_raw=amount_raw,
+        decimals=decimals,
+    )
+
+
 def button_links(links: list[PaymentLink]) -> list[PaymentLink]:
     """Только те ссылки, которые можно поставить кнопкой в Telegram."""
     return [link for link in links if link.is_button_ready]
+
+
+def scheme_links(links: list[PaymentLink]) -> list[PaymentLink]:
+    """Только «чистые» схемы: их место — текст сообщения или QR-код.
+
+    В кнопку Telegram такая ссылка не помещается (он принимает лишь http(s)
+    и tg), но в тексте сообщения Telegram отдаёт её системе — и кошелёк
+    открывается одним нажатием.
+    """
+    return [link for link in links if not link.is_button_ready]

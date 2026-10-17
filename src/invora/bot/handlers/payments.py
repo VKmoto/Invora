@@ -26,6 +26,7 @@ from invora.bot.states import InvoiceForm
 from invora.core.assets import UnknownAsset, get_asset
 from invora.core.config import Settings
 from invora.core.money import MoneyError, to_raw
+from invora.core.payment_links import invoice_links
 from invora.db.models import InvoiceStatus, Merchant, Wallet
 from invora.services.billing import BillingError
 from invora.services.invoices import (
@@ -501,12 +502,24 @@ async def _issue_demo(
     # Фиксация до показа: счёт обязан существовать в базе к моменту, когда
     # мерчант увидит сумму. Иначе он заплатит по счёту, которого нет.
     await session.commit()
+    # Ссылки на кошельки: тестовый платёж — такое же место, где мы принимаем
+    # крипту, и вводить адрес с суммой руками здесь так же незачем.
+    links = invoice_links(
+        network=wallet.network,
+        asset_symbol=invoice.asset,
+        address=allocation.address,
+        amount_raw=invoice.amount_raw,
+        decimals=invoice.decimals,
+    )
     await ui.safe_edit(
         callback.message,
         texts.demo_invoice_text(
-            invoice, address=allocation.address, network=wallet.network.upper()
+            invoice,
+            address=allocation.address,
+            network=wallet.network.upper(),
+            links=links,
         ),
-        keyboards.demo_menu(invoice_id=invoice.id),
+        keyboards.demo_menu(invoice_id=invoice.id, links=links),
     )
     await callback.answer()
 

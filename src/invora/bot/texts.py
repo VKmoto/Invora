@@ -634,24 +634,54 @@ def tariff_text(state, movements: list, *, packages) -> str:  # noqa: ANN001
     return "\n".join(lines)
 
 
-def topup_invoice_text(invoice, package, *, network: str) -> str:  # noqa: ANN001
+def topup_invoice_text(invoice, package, *, network: str, address: str, links=()) -> str:  # noqa: ANN001
     """Счёт на оплату пакета криптой: адрес и ТОЧНАЯ сумма.
 
     Сумма показывается та же, что в счёте, вместе с «хвостом»: платёж
     сопоставляется по ней, и округление отправителем оставит деньги
     неопознанными.
+
+    АДРЕС ЗДЕСЬ ОБЯЗАТЕЛЕН, и раньше его тут не было. В подписи к счёту
+    стояло «отправьте ровно эту сумму» — без адреса, а сам адрес оставался
+    только в записи счёта в базе. Человек, который платит пакет из бота,
+    видел сумму, сеть и номер счёта и не видел, куда платить. Дыра нашлась
+    вместе с платёжными ссылками: без адреса их тоже не построить.
     """
-    return t(
-        "topup.invoice",
-        title=esc(package_title(package.id, package.title)),
-        amount=money(invoice.amount_raw, invoice.decimals),
-        asset=esc(invoice.asset),
-        network=esc(network),
-        invoice=esc(invoice.public_id),
-        invoices=package.invoices,
-        price=format_price(package.price_minor),
-        currency=esc(CURRENCY),
+    return (
+        t(
+            "topup.invoice",
+            title=esc(package_title(package.id, package.title)),
+            amount=money(invoice.amount_raw, invoice.decimals),
+            asset=esc(invoice.asset),
+            network=esc(network),
+            invoice=esc(invoice.public_id),
+            invoices=package.invoices,
+            price=format_price(package.price_minor),
+            currency=esc(CURRENCY),
+        )
+        + "\n"
+        + t("topup.address", address=esc(address))
+        + wallet_links_text(links)
     )
+
+
+def wallet_links_text(links) -> str:  # noqa: ANN001 — список PaymentLink
+    """Ссылки на оплату, которые можно показать ТОЛЬКО текстом.
+
+    В кнопку Telegram схему (`ethereum:`, `solana:`, `ton://`) положить нельзя:
+    он принимает лишь http(s) и tg. Зато в тексте сообщения Telegram отдаёт
+    такую ссылку системе, и кошелёк открывается одним нажатием — то есть
+    покупателю всё равно не нужно вводить адрес и сумму руками.
+    """
+    from invora.core.payment_links import scheme_links, wallet_title
+
+    items = [
+        t("link.item", url=link.url, title=esc(wallet_title(link.wallet)))
+        for link in scheme_links(list(links))
+    ]
+    if not items:
+        return ""
+    return t("link.block", links="\n".join(items))
 
 
 def package_granted_text(package, *, balance_minor: int) -> str:  # noqa: ANN001
@@ -664,7 +694,7 @@ def package_granted_text(package, *, balance_minor: int) -> str:  # noqa: ANN001
     )
 
 
-def demo_invoice_text(invoice, *, address: str, network: str = "") -> str:  # noqa: ANN001
+def demo_invoice_text(invoice, *, address: str, network: str = "", links=()) -> str:  # noqa: ANN001
     """Тестовый счёт: адрес и точная сумма, чтобы заплатить самому себе.
 
     Отдельный текст, а не карточка счёта: здесь цель другая — не разобраться
@@ -678,13 +708,16 @@ def demo_invoice_text(invoice, *, address: str, network: str = "") -> str:  # no
     использовании — вопрос «а в какой сети тест?» возник сразу.
     """
     network_line = t("demo.network_line", network=esc(network)) if network else ""
-    return t(
-        "demo.invoice",
-        network_line=network_line,
-        amount=money(invoice.amount_raw, invoice.decimals),
-        asset=esc(invoice.asset),
-        address=esc(address),
-        invoice=esc(invoice.public_id),
+    return (
+        t(
+            "demo.invoice",
+            network_line=network_line,
+            amount=money(invoice.amount_raw, invoice.decimals),
+            asset=esc(invoice.asset),
+            address=esc(address),
+            invoice=esc(invoice.public_id),
+        )
+        + wallet_links_text(links)
     )
 
 

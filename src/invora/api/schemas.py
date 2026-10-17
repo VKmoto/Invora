@@ -7,9 +7,8 @@ from decimal import Decimal
 
 from pydantic import BaseModel, Field, field_validator
 
-from invora.core.assets import get_asset
-from invora.core.money import Asset, format_raw
-from invora.core.payment_links import links_as_dict, payment_links
+from invora.core.money import format_raw
+from invora.core.payment_links import invoice_links, links_as_dict
 from invora.db.models import Invoice
 
 
@@ -20,14 +19,10 @@ def _links_for(invoice: Invoice, address: str) -> dict[str, str]:
     важнее ссылок, и интеграция должна получить их даже тогда, когда ссылку
     построить не из чего. Поэтому здесь пустой словарь, а не исключение.
     """
-    try:
-        asset: Asset = get_asset(invoice.network, invoice.asset)
-    except Exception:  # noqa: BLE001 — реестр не знает такой пары
-        return {}
     return links_as_dict(
-        payment_links(
+        invoice_links(
             network=invoice.network,
-            contract=asset.contract,
+            asset_symbol=invoice.asset,
             address=address,
             amount_raw=invoice.amount_raw,
             decimals=invoice.decimals,

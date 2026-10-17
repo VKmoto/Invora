@@ -416,6 +416,10 @@ MESSAGES: dict[str, str] = {
         "Если округлить, деньги придут, но зачислятся вручную.\n\n"
         "<i>Пакет: {invoices} инвойсов за {price} {currency}.</i>"
     ),
+    "topup.address": "Адрес: <code>{address}</code>",
+    "link.block": "\n\n<b>Открыть в кошельке</b>\n{links}",
+    "link.item": "• <a href=\"{url}\">{title}</a>",
+    "btn.wallet_open": "💳 Открыть в {wallet}",
     "package.granted": (
         "✅ <b>Пакет «{title}» начислен</b>\n\n"
         "Инвойсов в пакете: <b>{invoices}</b>\n"

@@ -287,6 +287,47 @@ class TestApiResponse:
         assert payload.address == EVM_ADDRESS
 
 
+class TestTextLinks:
+    """Схемы уходят ТЕКСТОМ сообщения: кнопкой Telegram их не примет."""
+
+    def test_bsc_text_carries_the_scheme_anchor(self) -> None:
+        from invora.bot import texts
+        from invora.core.payment_links import invoice_links
+
+        links = invoice_links(
+            network="bsc",
+            asset_symbol="USDT",
+            address=EVM_ADDRESS,
+            amount_raw=1,
+            decimals=18,
+        )
+        text = texts.wallet_links_text(links)
+
+        assert 'href="ethereum:' in text
+        assert "MetaMask" in text
+        # Ссылка Trust Wallet сюда не попадает: она https и её место — кнопка.
+        assert "link.trustwallet.com" not in text
+
+    def test_tron_text_has_no_scheme(self) -> None:
+        """У Tron своего стандарта нет — и мы его не выдумываем.
+
+        Значит в тексте не будет ни одной ссылки, а заплатить можно по адресу
+        и по кнопке Trust Wallet: это честное состояние дел, а не недоделка.
+        """
+        from invora.bot import texts
+        from invora.core.payment_links import invoice_links
+
+        links = invoice_links(
+            network="tron",
+            asset_symbol="USDT",
+            address=TRON_ADDRESS,
+            amount_raw=1,
+            decimals=6,
+        )
+        assert texts.wallet_links_text(links) == ""
+        assert links and links[0].is_button_ready
+
+
 class TestJsonShape:
     def test_dict_is_wallet_to_url(self) -> None:
         links = payment_links(

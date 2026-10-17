@@ -27,6 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from invora.bot import keyboards, texts, ui
 from invora.core.config import Settings
+from invora.core.payment_links import invoice_links
 from invora.core.tariffs import CURRENCY, find_package, format_price, packages
 from invora.db.models import Merchant
 from invora.i18n import package_title, t
@@ -215,11 +216,24 @@ async def _issue_topup(
         return
     # Фиксация до ответа: иначе счёт показан, а в базе его нет.
     await session.commit()
+    # Адрес и ссылки: счёт без адреса заплатить нельзя, а ссылки без адреса
+    # не построить. Кошелёк берётся тот же, на который выставлен счёт.
+    wallet = await billing.service_wallet(session, network)
+    address = wallet.address_norm if wallet is not None else ""
+    links = invoice_links(
+        network=network,
+        asset_symbol=invoice.asset,
+        address=address,
+        amount_raw=invoice.amount_raw,
+        decimals=invoice.decimals,
+    )
     if callback.message is not None:
         await ui.safe_edit(
             callback.message,
-            texts.topup_invoice_text(invoice, package, network=network),
-            keyboards.topup_menu(package_id=package.id),
+            texts.topup_invoice_text(
+                invoice, package, network=network, address=address, links=links
+            ),
+            keyboards.topup_menu(package_id=package.id, links=links),
         )
     await callback.answer()
 

@@ -741,7 +741,20 @@ class TestTariffScreen:
         text = callback.message.last_edit.text
         assert "Оплата пакета" in text
         assert "ровно эту сумму" in text
-        assert COMPANY_ADDRESS not in text, "адрес должен быть в счёте, а не в подписи"
+        # АДРЕС ОБЯЗАН БЫТЬ В ТЕКСТЕ. Здесь стояла обратная проверка —
+        # «адрес должен быть в счёте, а не в подписи», — и она закрепляла
+        # дыру: заплатить по этому экрану было некуда, потому что адрес
+        # оставался только в записи счёта в базе. Человек видел сумму, сеть
+        # и номер счёта. Нашлось при добавлении платёжных ссылок: без адреса
+        # их тоже не построить.
+        assert COMPANY_ADDRESS in text
+        # А https-ссылка кошелька идёт кнопкой.
+        assert "link.trustwallet.com" in str(callback.message.last_edit.markup)
+        # А схемы в тексте здесь НЕТ — и это верно для Tron: своего стандарта
+        # ссылки у него нет, TronLink использует частное решение, а EIP-681
+        # и Solana Pay к Tron не относятся. Схема появляется в сетях, где она
+        # есть: это проверяется отдельно в `test_payment_links`.
+        assert "ethereum:" not in text and "solana:" not in text
 
     async def test_check_before_payment_answers_without_granting(
         self, session, merchant, settings
