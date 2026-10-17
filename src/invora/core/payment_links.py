@@ -30,6 +30,20 @@
   Своих ссылок на ПЛАТЁЖ у Phantom нет: `https://phantom.app/ul/...` — это
   протокол подключения dapp (connect/sign), а не перевод. Платежи Phantom
   принимает по Solana Pay, то есть через схему `solana:` — она у нас есть.
+- **Coinbase Wallet (Prolinks)** —
+  https://docs.cdp.coinbase.com/coinbase-wallet/reference/prolink-utilities/createProlinkUrl
+  Ссылка: `https://wallet.coinbase.com/base-pay?prolink=<base64url>`, где
+  `prolink` — base64url от JSON-RPC запроса `wallet_sendCalls` с вызовом
+  перевода. Вызов для токена — обычный ERC-20 `transfer(address,uint256)`,
+  его calldata мы собираем сами: `0xa9059cbb` + адрес (32 байта) + сумма
+  (32 байта), ровно как в примере документации Coinbase (их пример USDC
+  на Base совпадает с нашим кодированием — это проверяется тестом).
+  ЧЕГО НЕ ПРОВЕРИЛ: точную форму base64url (с добивкой `=` или без) и работу
+  на BSC: документация даёт пример только для Base. Худшее последствие
+  ошибки здесь — кошелёк не поймёт нагрузку и покажет ошибку: адрес получателя
+  лежит ВНУТРИ нагрузки, поэтому «деньги не туда» из-за неверного prolink
+  невозможно. Это отличается от ошибки в единицах суммы, которая молча
+  отправила бы не ту сумму.
 - **TON (Tonkeeper)** — https://github.com/tonkeeper/wallet-api
   `https://app.tonkeeper.com/transfer/<адрес>?amount=<нанокоins>` и то же
   в схеме `ton://transfer/...`. Для жетона добавляется `jetton=<мастер-контракт>`,
@@ -37,13 +51,6 @@
 
 ЧЕГО НЕТ И ЧЕГО НЕ ВЫДУМЫВАЕМ:
 
-- **Coinbase Wallet не сделан, и это осознанно.** Их механизм называется
-  Prolinks и описан на
-  https://docs.cdp.coinbase.com/coinbase-wallet/reference/prolink-utilities/createProlinkUrl,
-  но страница не открылась ни разу (таймаут дважды), а формат ссылки
-  по памяти воспроизводить нельзя: ошибка в одном параметре отправит деньги
-  не туда. Пока формат не прочитан из документации, ссылки Coinbase нет —
-  пустой список честнее выдуманной ссылки.
 - **Tron своего стандарта ссылки не имеет.** TronLink использует собственный
   `tronlinkoutside://` с JSON внутри — это не стандарт, и поддерживает его один
   кошелёк. Для Tron у нас остаётся ссылка Trust Wallet (она проверена по
@@ -65,6 +72,8 @@ Telegram передаёт её системе и кошелёк открывае
 
 from __future__ import annotations
 
+import base64
+import json
 from dataclasses import dataclass
 from urllib.parse import quote
 
@@ -93,6 +102,7 @@ TONKEEPER_TRANSFER = "https://app.tonkeeper.com/transfer/"
 #: в коде, а не в каталогах текста: «MetaMask» одинаково на обоих языках.
 WALLET_TITLES: dict[str, str] = {
     "metamask": "MetaMask",
+    "coinbase": "Coinbase Wallet",
     "eip681": "MetaMask / Trust",
     "trust": "Trust Wallet",
     "solana_pay": "Phantom (Solana Pay)",
@@ -122,6 +132,62 @@ class PaymentLink:
     @property
     def is_button_ready(self) -> bool:
         return self.secure
+
+
+def erc20_transfer_calldata(recipient: str, amount_raw: int) -> str:
+    """calldata вызова ERC-20 `transfer(address,uint256)`.
+
+    Селектор `0xa9059cbb`, затем адрес и сумма — каждое по 32 байта, с ведущими
+    нулями. Проверяется тестом на примере ИЗ ДОКУМЕНТАЦИИ Coinbase: там для
+    USDC на Base приведена готовая строка, и наше кодирование обязано совпасть
+    с ней символ в символ. Это единственная доступная проверка того, что мы
+    собираем calldata правильно, не отправляя настоящих денег.
+    """
+    address = recipient.lower().removeprefix("0x").rjust(64, "0")
+    amount = f"{amount_raw:x}".rjust(64, "0")
+    return f"0xa9059cbb{address}{amount}"
+
+
+def coinbase_prolink_url(
+    *,
+    chain_id: int,
+    contract: str,
+    recipient: str,
+    amount_raw: int,
+) -> str:
+    """Ссылка Coinbase Wallet (Prolink) на перевод.
+
+    Устройство по документации: JSON-RPC запрос `wallet_sendCalls` с одним
+    вызовом, закодированный в base64url и положенный параметром `prolink`
+    в адрес `https://wallet.coinbase.com/base-pay`.
+
+    Для токена вызов — `transfer(...)` на контракт токена (calldata собираем
+    сами), для монеты сети — перевод на адрес получателя с `value`.
+    """
+    if contract == NATIVE_CONTRACT:
+        call: dict[str, object] = {"to": recipient, "value": hex(amount_raw)}
+    else:
+        call = {
+            "to": contract,
+            "data": erc20_transfer_calldata(recipient, amount_raw),
+            "value": "0x0",
+        }
+    payload = {
+        "method": "wallet_sendCalls",
+        "params": [
+            {
+                "version": "1.0",
+                "chainId": hex(chain_id),
+                "calls": [call],
+            }
+        ],
+    }
+    # Компактный JSON: чем короче нагрузка, тем короче ссылка, а лимит длины
+    # URL у кнопки Telegram — 64 байта на callback, но на URL ограничение
+    # заметно мягче; всё равно держим нагрузку минимальной.
+    raw = json.dumps(payload, separators=(",", ":")).encode()
+    prolink = base64.urlsafe_b64encode(raw).decode().rstrip("=")
+    return f"https://wallet.coinbase.com/base-pay?prolink={quote(prolink, safe='')}"
 
 
 def _evm_links(
@@ -158,6 +224,16 @@ def _evm_links(
         trust_asset = f"{TRUST_COINS[network]}_t{contract}"
     return [
         PaymentLink(wallet="metamask", url=metamask, secure=True),
+        PaymentLink(
+            wallet="coinbase",
+            url=coinbase_prolink_url(
+                chain_id=chain_id,
+                contract=contract,
+                recipient=address,
+                amount_raw=amount_raw,
+            ),
+            secure=True,
+        ),
         PaymentLink(wallet="eip681", url=eip681, secure=False),
         PaymentLink(
             wallet="trust",

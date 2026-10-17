@@ -16,6 +16,7 @@ from invora.chains.base import NATIVE_CONTRACT
 from invora.core.payment_links import (
     PaymentLink,
     button_links,
+    erc20_transfer_calldata,
     links_as_dict,
     payment_links,
 )
@@ -82,8 +83,13 @@ class TestEvm:
         for link in links:
             if link.wallet in {"metamask", "eip681"}:
                 assert "@56" in link.url
-            else:
+            elif link.wallet == "trust":
                 assert "c20000714" in link.url
+            else:
+                # Coinbase Wallet носит сеть ВНУТРИ нагрузки prolink
+                # (`chainId: 0x38`), а не в адресе ссылки: это проверяется
+                # отдельно, в TestCoinbase.
+                assert link.wallet == "coinbase"
 
     def test_trust_link_carries_asset_and_human_amount(self) -> None:
         links = payment_links(
@@ -132,6 +138,81 @@ class TestEvm:
             f"https://link.metamask.io/send/{BSC_USDT}@56/transfer"
             f"?address={EVM_ADDRESS}&uint256=10500000000000000000"
         )
+
+
+class TestCoinbase:
+    """Coinbase Wallet: Prolinks — base64url от JSON-RPC `wallet_sendCalls`."""
+
+    #: Пример ИЗ ДОКУМЕНТАЦИИ Coinbase: перевод 5 USDC на Base
+    #: (контракт 0x8335…2913, получатель 0xfe21…6e51). Наше кодирование
+    #: обязано совпасть с их строкой символ в символ.
+    DOC_TOKEN = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+    DOC_RECIPIENT = "0xfe21034794a5a574b94fe4fdfd16e005f1c96e51"
+    DOC_CALLDATA = (
+        "0xa9059cbb"
+        "000000000000000000000000fe21034794a5a574b94fe4fdfd16e005f1c96e51"
+        "00000000000000000000000000000000000000000000000000000000004c4b40"
+    )
+
+    def test_calldata_matches_the_documented_example(self) -> None:
+        from invora.core.payment_links import erc20_transfer_calldata
+
+        assert (
+            erc20_transfer_calldata(self.DOC_RECIPIENT, 5_000_000)
+            == self.DOC_CALLDATA
+        )
+
+    def test_prolink_is_base64url_of_the_payload(self) -> None:
+        import base64
+        import json
+        from urllib.parse import parse_qs, urlsplit
+
+        links = payment_links(
+            network="bsc",
+            contract=BSC_USDT,
+            address=EVM_ADDRESS,
+            amount_raw=10_500_000_000_000_000_000,
+            decimals=18,
+        )
+        url = only("coinbase", links)
+        assert url.startswith("https://wallet.coinbase.com/base-pay?prolink=")
+
+        payload = parse_qs(urlsplit(url).query)["prolink"][0]
+        # Добивка `=` не шлётся: так строка короче, а декодер обязан её принять.
+        raw = base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4))
+        body = json.loads(raw)
+
+        assert body["method"] == "wallet_sendCalls"
+        call = body["params"][0]
+        assert call["version"] == "1.0"
+        assert call["chainId"] == "0x38"  # BSC
+        assert call["calls"][0]["to"] == BSC_USDT
+        assert call["calls"][0]["data"] == erc20_transfer_calldata(
+            EVM_ADDRESS, 10_500_000_000_000_000_000
+        )
+
+    def test_native_transfer_uses_value_without_data(self) -> None:
+        import base64
+        import json
+        from urllib.parse import parse_qs, urlsplit
+
+        links = payment_links(
+            network="bsc",
+            contract=NATIVE_CONTRACT,
+            address=EVM_ADDRESS,
+            amount_raw=500_000_000_000_000_000,
+            decimals=18,
+        )
+        url = only("coinbase", links)
+        payload = parse_qs(urlsplit(url).query)["prolink"][0]
+        body = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+        transfer = body["params"][0]["calls"][0]
+
+        assert transfer == {
+            "to": EVM_ADDRESS,
+            "value": hex(500_000_000_000_000_000),
+        }
+        assert "data" not in transfer
 
 
 class TestSolana:
@@ -386,7 +467,7 @@ class TestJsonShape:
             decimals=18,
         )
         payload = links_as_dict(links)
-        assert set(payload) == {"metamask", "eip681", "trust"}
+        assert set(payload) == {"metamask", "coinbase", "eip681", "trust"}
         assert all(isinstance(value, str) for value in payload.values())
 
     @pytest.mark.parametrize("network", ["bsc", "tron", "ton", "solana"])
