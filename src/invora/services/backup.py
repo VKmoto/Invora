@@ -24,6 +24,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import asyncio
 import logging
 from typing import Any
 
@@ -226,6 +227,51 @@ async def build_backup(
     return name, buffer.getvalue()
 
 
+def seconds_until(hour: int, *, now: Any = None) -> float:  # noqa: ANN401
+    """Сколько ждать до ближайшего `hour` по Москве.
+
+    Считается в московском времени, а не в UTC: час в настройке задан для
+    владельца, и «02:00» должно означать ночь по Москве в любой сезон —
+    поэтому смещение фиксированное (+3), без переходов на летнее время.
+    """
+    from datetime import datetime, timedelta, timezone
+
+    moscow = timezone(timedelta(hours=3))
+    current = (now or datetime.now(timezone.utc)).astimezone(moscow)
+    target = current.replace(hour=hour, minute=0, second=0, microsecond=0)
+    if target <= current:
+        target += timedelta(days=1)
+    return (target - current).total_seconds()
+
+
+async def backup_forever(
+    session_factory: Any,  # noqa: ANN401
+    settings: Any,  # noqa: ANN401
+    bot: Any,  # noqa: ANN401
+) -> None:
+    """Делать копию каждый день в назначенный час.
+
+    Задача живёт В ПРОЦЕССЕ БОТА, а не API: архив отправляется через бота,
+    а второго экземпляра бота быть не может — Telegram отдаёт апдейты только
+    одному. Поэтому и копия делается там, где уже есть бот.
+
+    Любая неудача внутри `run_backup` уже уведомляет владельца. Здесь важно
+    другое: цикл не должен умирать от ошибки — иначе копий не будет молча,
+    до первого раза, когда они понадобятся.
+    """
+    hour = int(getattr(settings, "backup_hour_msk", 2))
+    while True:
+        delay = seconds_until(hour)
+        logger.info("следующая копия через %.0f с (в %02d:00 МСК)", delay, hour)
+        await asyncio.sleep(delay)
+        try:
+            _, summary = await run_backup(session_factory, settings, bot)
+            logger.info("ежедневная копия: %s", summary)
+        except Exception as exc:  # noqa: BLE001 — цикл обязан жить дальше
+            logger.exception("ежедневная копия упала: %s", exc)
+        # Сутки плюс минута: чтобы не запуститься второй раз в ту же минуту,
+        # если часы сервера дёрнутся назад.
+        await asyncio.sleep(60)
 async def send_alert(bot: Any, admin_ids: list[int], text: str) -> int:  # noqa: ANN401
     """Сообщить админам, что копия не сделана.
 

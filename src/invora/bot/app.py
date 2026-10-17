@@ -32,6 +32,7 @@ from invora.bot.middlewares import (
 )
 from invora.core.config import Settings, get_settings
 from invora.core.heartbeat import beat_forever
+from invora.services.backup import backup_forever
 from invora.core.preflight import Level, collect_issues, errors
 from invora.core.security import SecretBox
 from invora.db.session import build_engine, build_session_factory, init_models
@@ -185,6 +186,12 @@ async def run(settings: Settings) -> None:
     # отмечаться. Без этого зависший бот оставался жив для операционной системы
     # и не перезапускался никогда (проверено на живом использовании).
     beat = asyncio.create_task(beat_forever(), name="heartbeat")
+    # Ежедневная резервная копия живёт В ПРОЦЕССЕ БОТА: архив отправляется
+    # через бота, а второго экземпляра быть не может — Telegram отдаёт апдейты
+    # только одному получателю.
+    backup = asyncio.create_task(
+        backup_forever(session_factory, settings, bot), name="backup"
+    )
     try:
         me = await bot.get_me()
         logger.info("бот @%s запущен (окружение %s)", me.username, settings.env)
@@ -195,6 +202,7 @@ async def run(settings: Settings) -> None:
         await dispatcher.start_polling(bot, allowed_updates=ALLOWED_UPDATES)
     finally:
         beat.cancel()
+        backup.cancel()
         await bot.session.close()
         await engine.dispose()
         logger.info("бот остановлен")
