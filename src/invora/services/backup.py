@@ -37,22 +37,10 @@ logger = logging.getLogger(__name__)
 #: и намеренно явный: всё, что не перечислено, считается нужным для
 #: восстановления. Ошибка в обратную сторону (забыть нужное) дороже, чем
 #: положить лишнее в зашифрованный файл.
-SECRET_FIELDS: frozenset[str] = frozenset(
-    {
-        "database_url",
-        "secret_key",
-        "telegram_bot_token",
-        "admin_telegram_ids",
-        "tron_api_key",
-        "trongrid_api_key",
-        "ton_api_key",
-        "bsc_rpc_urls",
-        "solana_rpc_urls",
-        "tron_rpc_urls",
-        "public_base_url",
-        "backup_passphrase",
-    }
-)
+#: Что НЕ переносим в копию. Список короткий и намеренно явный: сомнительное
+#: лучше положить, чем забыть — файл всё равно зашифрован парольной фразой.
+#: `env` — признак окружения (local/prod): на новом сервере он свой.
+SKIP_FIELDS: frozenset[str] = frozenset({"env"})
 
 
 def safe_reason(error: object) -> str:
@@ -112,15 +100,17 @@ def env_document(settings: Any) -> dict[str, str]:  # noqa: ANN401
     секреты. Значения приводятся к строкам — так они и живут в переменных.
     """
     document: dict[str, str] = {}
-    # Поля берём у КЛАССА, а не у экземпляра: в pydantic 2.11 доступ через
-    # экземпляр объявлен устаревшим, а в проекте предупреждения превращаются
-    # в ошибки — тест поймал это сразу.
     for name in type(settings).model_fields:
+        if name in SKIP_FIELDS:
+            continue
         value = getattr(settings, name, None)
-        if value is None or name not in SECRET_FIELDS:
+        if value is None:
             continue
         if isinstance(value, (str, bytes)):
-            document[name] = str(value)
+            text = str(value)
+            if not text.strip():
+                continue
+            document[name] = text
         elif isinstance(value, (list, tuple, set, frozenset)):
             document[name] = ",".join(str(item) for item in sorted(value, key=str))
         else:

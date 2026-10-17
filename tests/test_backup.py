@@ -60,13 +60,19 @@ class TestEnvDocument:
 
         assert env_document(settings)["admin_telegram_ids"] == "1,2,3"
 
-    def test_extra_fields_do_not_leak(self) -> None:
-        """Не всё из настроек — секрет: лишнее в архив не тащим."""
+    def test_all_settings_are_included(self) -> None:
+        """В копию идёт ВСЁ, что нужно для восстановления.
+
+        Раньше список был «только перечисленное», и живая копия дала
+        11 переменных вместо 24. Забыть нужное дороже, чем положить лишнее:
+        файл зашифрован.
+        """
         settings = Settings(secret_key="к", log_level="debug")
 
         document = env_document(settings)
 
-        assert "log_level" not in document
+        assert document["log_level"] == "debug"
+        assert "env" not in document, "признак окружения на новом сервере свой"
 
 
 class TestEncryption:
