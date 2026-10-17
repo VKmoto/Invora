@@ -418,19 +418,12 @@ MESSAGES: dict[str, str] = {
     ),
     "topup.address": "Address: <code>{address}</code>",
     "link.fallback": (
-        "\n\n⚠️ <b>If the transfer screen did not open</b>, copy the address "
-        "and amount from this message manually: they are real, and the payment "
-        "is matched by the amount. The buttons only save two steps."
+        "\n\n⚠️ <b>If the wallet button did not open</b> — no problem: "
+        "the address and amount are in this message above, copy them manually. "
+        "The payment is matched by the amount."
     ),
-    "link.block": (
-        "\n\n<b>Wallet link</b>\n"
-        "{links}\n"
-        "<i>Telegram does not turn such schemes into links — select the line "
-        "and paste it into the wallet app. The buttons above work with "
-        "a single tap.</i>"
-    ),
-    "link.item": "• <code>{url}</code> — {title}",
     "btn.wallet_open": "💳 Open in {wallet}",
+    "btn.wallet_redirect": "🔗 {wallet} — follow the link",
     "btn.support": "🆘 Support",
     # --- Поддержка -------------------------------------------------------
     "support.ask": (

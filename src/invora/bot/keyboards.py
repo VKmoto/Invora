@@ -133,7 +133,7 @@ def demo_menu(*, invoice_id: int, links=(), extra=()) -> InlineKeyboardMarkup:  
     # сама схема кнопкой не ставится, а https-адрес редиректа ставится и уводит
     # в кошелёк (см. `core.go_links`).
     for title, url in extra:
-        builder.button(text=t("btn.wallet_open", wallet=title), url=url)
+        builder.button(text=t("btn.wallet_redirect", wallet=title), url=url)
     builder.button(
         text=t("btn.check"), callback_data=f"demo:check:{invoice_id}"
     )
@@ -210,7 +210,7 @@ def topup_menu(*, package_id: str, links=(), extra=()) -> InlineKeyboardMarkup: 
             text=t("btn.wallet_open", wallet=wallet_title(link.wallet)), url=link.url
         )
     for title, url in extra:
-        builder.button(text=t("btn.wallet_open", wallet=title), url=url)
+        builder.button(text=t("btn.wallet_redirect", wallet=title), url=url)
     builder.button(
         text=t("btn.i_paid"), callback_data=f"tariff:check:{package_id}"
     )

@@ -20,6 +20,9 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import logging
+
+logger = logging.getLogger(__name__)
 
 #: Схемы, которые разрешено ставить в редирект. Только кошельки: если сюда
 #: попадёт http(s), наш домен превратится в открытый редирект на что угодно.
@@ -81,24 +84,47 @@ def go_url(base_url: str, url: str, *, secret: str) -> str:
     return f"{base}/go/{encode_target(url, secret=secret)}"
 
 
+#: Хосты, которые НЕ годятся для редиректа: с телефона покупателя они ведут
+#: в никуда. Живой случай: на сервере остался `127.0.0.1` — кнопки появились
+#: и вели на локальный адрес. Лучше не показать кнопку, чем показать мёртвую.
+_UNUSABLE_HOSTS = {"localhost", "127.0.0.1", "0.0.0.0", "::1", "[::1]"}
+
+
+def is_usable_base(base_url: str) -> bool:
+    """Годится ли адрес сервиса для ссылок, которые откроет чужой телефон."""
+    candidate = base_url.strip()
+    if not candidate:
+        return False
+    if not candidate.lower().startswith(("http://", "https://")):
+        return False
+    rest = candidate.split("://", 1)[1]
+    host = rest.split("/", 1)[0].split(":", 1)[0].strip().lower()
+    return host not in _UNUSABLE_HOSTS
+
+
 def redirect_buttons(
     links, *, base_url: str, secret: str
 ) -> list[tuple[str, str]]:  # noqa: ANN001 — список PaymentLink
     """Кнопки «открыть в кошельке» для схем — через наш редирект.
 
     ЗАЧЕМ ЧЕРЕЗ РЕДИРЕКТ. Схему Telegram в кнопку не принимает, а в тексте
-    выбрасывает адрес: покупатель видит подпись без ссылки. Но https-адрес
-    нашего редиректа кнопкой ставится, а он уже уводит в кошелёк. Так
-    `ethereum:`, `solana:`, `ton://` и `trust://` снова становятся одним
-    нажатием, а не текстом для копирования.
+    выбрасывает адрес. Но https-адрес нашего редиректа кнопкой ставится,
+    а он уже уводит в кошелёк.
 
-    Пустой `base_url` — значит адрес сервиса неизвестен: тогда кнопок нет,
-    остаётся прежний текстовый вид. Лучше без кнопки, чем кнопка на
-    выдуманный адрес.
+    ПОЧЕМУ ПРОВЕРЯЕТСЯ АДРЕС. Если `public_base_url` не настроен и остался
+    `http://127.0.0.1:8000`, кнопка ведёт на локальный адрес сервера — с
+    телефона это никуда не ведёт. Показать такую кнопку хуже, чем не показать:
+    человек нажимает и получает пустоту. Поэтому при непригодном адресе
+    кнопок нет вообще, а в журнал пишется предупреждение владельцу.
     """
     from invora.core.payment_links import scheme_links, wallet_title
 
-    if not base_url.strip():
+    if not is_usable_base(base_url):
+        logger.warning(
+            "редирект-кнопки не показаны: адрес сервиса непригоден (%r). "
+            "Задайте INVORA_PUBLIC_BASE_URL с настоящим доменом",
+            base_url,
+        )
         return []
     return [
         (wallet_title(link.wallet), go_url(base_url, link.url, secret=secret))

@@ -376,13 +376,9 @@ class TestTextLinks:
         )
         text = texts.wallet_links_text(links)
 
-        assert "<code>ethereum:" in text
-        assert 'href="ethereum:' not in text, "схема в <a> бесполезна: Telegram её выбрасывает"
-        assert "MetaMask" in text
-        # Схема Trust тоже в тексте: она ведёт на экран отправки,
-        # а https-ссылка — на страницу загрузки.
-        assert "trust://send" in text
-        assert "link.trustwallet.com" not in text
+        assert "<code>ethereum:" not in text
+        assert "trust://send" not in text
+        assert "Если кнопка кошелька не открылась" in text
 
     def test_tron_text_has_the_trust_scheme(self) -> None:
         """У Tron своего стандарта нет, но схема Trust — есть.
@@ -403,7 +399,7 @@ class TestTextLinks:
         )
         text = texts.wallet_links_text(links)
 
-        assert "trust://send" in text
+        assert "trust://send" not in text
         # И https-ссылка тоже остаётся — кнопкой, для тех, у кого нет приложения.
         assert any(link.is_button_ready for link in links)
 
