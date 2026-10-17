@@ -227,6 +227,14 @@ class Merchant(TimestampMixin, Base):
 
     id: Mapped[int] = mapped_column(_pk_type(), primary_key=True, autoincrement=True)
     telegram_id: Mapped[int] = mapped_column(BigInteger, unique=True, index=True, nullable=False)
+    #: Заявка на проверку. Владелец одобряет не «мерчанта #5», а конкретный
+    #: поток: что продаётся, куда ведёт бот и как выглядят платежи. Без этих
+    #: полей модерация превращается в решение наугад. Все nullable: у
+    #: существующих мерчантов заявок нет, и требовать её задним числом нельзя.
+    application_what: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    application_link: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    application_flow: Mapped[str | None] = mapped_column(Text, nullable=True)
+    application_at: Mapped[datetime | None] = mapped_column(nullable=True)
     title: Mapped[str | None] = mapped_column(String(255))
     webhook_url: Mapped[str | None] = mapped_column(String(2048))
     #: Зашифрованный webhook-секрет (Fernet). В открытом виде не хранится никогда.
