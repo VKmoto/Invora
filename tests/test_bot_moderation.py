@@ -348,6 +348,26 @@ class TestReject:
         assert "Причина не может быть пустой" in message.last_sent.text
         assert message.bot.sent == [], "мерчанту отправили отказ без причины"
 
+    async def test_last_request_leaves_an_empty_queue_with_the_confirmation(
+        self, session
+    ) -> None:
+        """Отклонили последнюю заявку — экран говорит и про отказ, и про пустоту.
+
+        Без подтверждения отправленный текст причины выглядел бы как «ничего
+        не произошло»: новых заявок нет, а сообщение исчезло из переписки.
+        """
+        merchant = await seed_merchant(session)
+        state = FakeState()
+        state.state = AdminForm.reject_reason
+        state.data["admin_merchant_id"] = merchant.id
+        message = FakeMessage(text="нарушение правил", user_id=ADMIN_ID)
+
+        await admin.receive_reject_reason(message, state, session, True)
+
+        text = message.last_sent.text
+        assert "отклонена" in text
+        assert "Заявок нет" in text
+
     async def test_reason_is_escaped_in_the_notification(self, session) -> None:
         """Причина пишется человеком и попадает в HTML-сообщение.
 

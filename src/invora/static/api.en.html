@@ -349,6 +349,32 @@ def verify(secret: str, header: str, raw_body: bytes) -> bool:
 </section>
 
 <section class="wrap alt">
+  <h2>Onboarding and account statuses</h2>
+  <p>
+    Access is opened by a human, not by signing up. A new merchant joins the
+    review queue: we look at the bot or site and at where the payments will come
+    from. This cuts off criminal flows before the first payment, not after.
+    Usually it takes less than a day on business days.
+  </p>
+  <table class="plain responsive">
+    <thead><tr><th>Account status</th><th>What happens to the API</th></tr></thead>
+    <tbody>
+      <tr><th><code>pending</code></th><td>Invoices are not created, the answer
+          is <code>403</code> with <code>merchant_pending</code>. This is neither
+          a rejection nor a block: the request is waiting for a decision. You can
+          fill it in inside the bot.</td></tr>
+      <tr><th><code>active</code></th><td>Everything works.</td></tr>
+      <tr><th><code>suspended</code></th><td>Invoices are not created, the answer
+          is <code>403</code> with <code>merchant_inactive</code>. That is how the
+          owner pauses an account without deleting it or its data.</td></tr>
+    </tbody>
+  </table>
+  <p class="muted">
+    The codes differ on purpose: <code>merchant_pending</code> tells an
+    integration to wait, while <code>merchant_inactive</code> tells it to contact
+    the service owner. Message texts may change, codes will not.
+  </p>
+
   <h2>Errors</h2>
   <p>One format for every case:</p>
   <pre><code>{
