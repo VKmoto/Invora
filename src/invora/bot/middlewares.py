@@ -250,7 +250,10 @@ class MerchantMiddleware(BaseMiddleware):
         data["is_admin"] = is_admin
 
         merchant, created = await get_or_create_merchant(
-            session, user.id, title=user.full_name
+            session,
+            user.id,
+            title=user.full_name,
+            owner_ids=list(settings.admin_telegram_ids or []),
         )
         # Запомнить язык, которым пользуется мерчант. Пишем только при изменении:
         # иначе каждый апдейт порождал бы обновление строки на пустом месте.

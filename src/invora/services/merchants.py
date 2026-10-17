@@ -62,11 +62,24 @@ async def get_merchant(
 
 
 async def get_or_create_merchant(
-    session: AsyncSession, telegram_id: int, *, title: str | None = None
+    session: AsyncSession,
+    telegram_id: int,
+    *,
+    title: str | None = None,
+    owner_ids: list[int] | None = None,
 ) -> tuple[Merchant, bool]:
     """Найти мерчанта по Telegram ID или завести нового.
 
     Возвращает (мерчант, создан).
+
+    НОВЫЙ МЕРЧАНТ ЖДЁТ ПРОВЕРКИ. Доступ открывает человек, а не регистрация:
+    это защита от криминальных потоков крипты, и она должна стоять на входе,
+    а не после первой сотни платежей. Владелец сервиса — исключение, иначе
+    он модерировал бы сам себя после каждого развёртывания.
+
+    Статус ставится ЗДЕСЬ, а не значением по умолчанию в модели: умолчание
+    действует и на служебные создания (тесты, миграции), а «ожидает проверки»
+    относится именно к регистрации живого человека.
     """
     existing = await get_merchant(session, telegram_id)
     if existing is not None:
@@ -74,15 +87,30 @@ async def get_or_create_merchant(
             existing.title = title
         return existing, False
 
+    # owner_ids=None означает служебный вызов (тесты, миграции, скрипты):
+    # там модерация не нужна, и поведение остаётся прежним. Живая
+    # регистрация всегда передаёт список владельцев, поэтому проверка
+    # включается ровно там, где должна.
+    if owner_ids is None:
+        status = MerchantStatus.ACTIVE
+    elif telegram_id in owner_ids:
+        status = MerchantStatus.ACTIVE
+    else:
+        status = MerchantStatus.PENDING
     merchant = Merchant(
         telegram_id=telegram_id,
         title=title,
         plan=Plan.FREE,
-        status=MerchantStatus.ACTIVE,
+        status=status,
     )
     session.add(merchant)
     await session.flush()
-    logger.info("заведён мерчант %s (telegram %s)", merchant.id, telegram_id)
+    logger.info(
+        "заведён мерчант %s (telegram %s), статус %s",
+        merchant.id,
+        telegram_id,
+        merchant.status.value,
+    )
     return merchant, True
 
 
