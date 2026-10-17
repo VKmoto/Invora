@@ -113,7 +113,7 @@ class TestArchive:
         assert name.startswith('invora-backup-') and name.endswith('.zip')
         with zipfile.ZipFile(io.BytesIO(payload)) as archive:
             names = set(archive.namelist())
-        assert {'dump.json', 'env.enc', 'RESTORE.md'} <= names
+        assert {'dump.json', 'env.enc', 'RESTORE.md', 'СОСТАВ.txt'} <= names
 
     async def test_env_file_decrypts_with_the_same_phrase(self, session_factory) -> None:
         import io
@@ -266,3 +266,18 @@ class TestState:
         from invora.services.backup import load_state, state_path
 
         assert load_state(state_path(str(scratch_dir))) == []
+
+
+    async def test_archive_lists_row_counts(self, session_factory) -> None:
+        """Опись показывает, что данные в копии есть, а не только что файл есть."""
+        import io
+        import zipfile
+
+        from invora.core.config import Settings
+        from invora.services.backup import build_backup
+
+        _, payload = await build_backup(session_factory, Settings(secret_key='k'))
+
+        with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+            content = archive.read('СОСТАВ.txt').decode('utf-8')
+        assert 'Строк в таблицах' in content

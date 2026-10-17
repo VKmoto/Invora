@@ -222,6 +222,16 @@ async def build_backup(
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
         archive.writestr("dump.json", render_dump(data))
+        # Опись: сколько строк в каждой таблице. Без неё «маленькая копия»
+        # неотличима от «копия без данных», и это выясняется только при
+        # восстановлении — то есть в самый неподходящий момент.
+        counts = "\n".join(
+            f"{name}: {len(rows)}" for name, rows in sorted(data.items()) if rows
+        )
+        archive.writestr(
+            "СОСТАВ.txt",
+            "Строк в таблицах этой копии:\n" + (counts or "все таблицы пусты") + "\n",
+        )
         passphrase = getattr(settings, "backup_passphrase", "").strip()
         if passphrase:
             archive.writestr(
