@@ -210,6 +210,88 @@ async def _failing_delete(self) -> None:  # noqa: ANN001
     raise RuntimeError("Telegram отказал в удалении")
 
 
+class TestClearedHistory:
+    """После очистки переписки бот не должен вечно биться в пустоту.
+
+    ЗАЧЕМ. Живой случай: человек очистил переписку с ботом, и бот завис.
+    Причина в памяти процесса: номер «текущего экрана» остаётся от прежней
+    переписки, правка падает с «message to edit not found», мы отправляем
+    новое сообщение — и это то самое «второе меню», которое владелец увидел.
+    Но старый номер не забывался, поэтому КАЖДОЕ следующее действие снова
+    пробовало править несуществующее сообщение: лишний отказ, лишний запрос
+    к Telegram и ещё одно новое меню вместо обновления одного.
+    """
+
+    @staticmethod
+    def _fakes():  # noqa: ANN202 — крошечные заглушки внутри проверки
+        from aiogram.exceptions import TelegramBadRequest
+
+        class Bot:
+            def __init__(self) -> None:
+                self.deleted: list[int] = []
+                self.edited: list[int] = []
+
+            async def edit_message_text(self, **kwargs):  # noqa: ANN003, ANN202
+                self.edited.append(kwargs["message_id"])
+                raise TelegramBadRequest(
+                    method=None, message="Bad Request: message to edit not found"
+                )
+
+            async def delete_message(self, chat_id, message_id):  # noqa: ANN001, ANN202, ARG002
+                self.deleted.append(message_id)
+                raise TelegramBadRequest(
+                    method=None, message="Bad Request: message to delete not found"
+                )
+
+        class Message:
+            def __init__(self, bot) -> None:  # noqa: ANN001
+                self.bot = bot
+                self.chat = SimpleNamespace(id=42)
+                self.message_id = 999
+                self.answers: list[str] = []
+
+            async def edit_text(self, text, reply_markup=None):  # noqa: ANN001, ANN202, ARG002
+                raise TelegramBadRequest(
+                    method=None, message="Bad Request: message to edit not found"
+                )
+
+            async def answer(self, text, reply_markup=None):  # noqa: ANN001, ANN202, ARG002
+                self.answers.append(text)
+                return Message(self.bot)
+
+        return Bot(), Message
+
+    async def test_stale_screen_is_forgotten(self) -> None:
+        ui.reset_transient_tracking()
+        bot, Message = self._fakes()
+        message = Message(bot)
+        known = SimpleNamespace(id=42)
+        # Экран из прежней, уже очищенной переписки.
+        ui.remember_screen(known.id, 12345)
+
+        await ui.safe_edit(message, "после очистки")
+
+        # Новое сообщение отправлено — старое не отредактировать.
+        assert message.answers == ["после очистки"]
+        # И номер экрана теперь указывает на ЖИВОЕ сообщение, а не на прежнее.
+        assert ui.known_screen(known.id) != 12345
+
+    async def test_second_action_does_not_retry_the_dead_screen(self) -> None:
+        ui.reset_transient_tracking()
+        bot, Message = self._fakes()
+        message = Message(bot)
+        ui.remember_screen(42, 12345)
+
+        await ui.safe_edit(message, "первое")
+        bot.edited.clear()
+        bot.deleted.clear()
+        await ui.safe_edit(message, "второе")
+
+        # Ни одной попытки править или удалять 12345: он забыт.
+        assert 12345 not in bot.edited
+        assert 12345 not in bot.deleted
+
+
 class TestReset:
     def test_reset_forgets_everything(self) -> None:
         ui.remember_transient(1, 10)
