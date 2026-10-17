@@ -36,15 +36,22 @@ async def cmd_start(
     # Команда — это тоже введённые данные: после неё в переписке остаётся
     # ровно один экран, а не «/start» и меню под ним.
     await ui.drop_incoming(message)
+    # МЕНЮ СОЗДАЁТСЯ БЕЗУСЛОВНО. Никакой правки прошлого экрана: если в памяти
+    # остался номер удалённого сообщения (а после «очистить переписку» это
+    # обычное дело), правка падает, и человек остаётся с пустым чатом —
+    # именно это и происходило на живом использовании: кнопка «Начать»,
+    # нажатие, и снова пустой экран. Теперь старый экран убирается,
+    # новый отправляется, и меню видно всегда.
     if merchant_created:
-        await ui.show_screen(
-            message,
+        await ui.restart_screen(
+            message.bot,
+            message.chat.id,
             texts.welcome(merchant, created=True),
             keyboards.main_menu(admin=is_admin),
         )
         return
     text, markup = await _render_main(session, merchant, is_admin=is_admin)
-    await ui.show_screen(message, text, markup)
+    await ui.restart_screen(message.bot, message.chat.id, text, markup)
 
 
 @router.message(Command("help"))
@@ -67,7 +74,8 @@ async def cmd_menu(
     await state.clear()
     await ui.drop_incoming(message)
     text, markup = await _render_main(session, merchant, is_admin=is_admin)
-    await ui.show_screen(message, text, markup)
+    # `/menu` — тоже команда «покажи меню»: работает так же безусловно, как /start.
+    await ui.restart_screen(message.bot, message.chat.id, text, markup)
 
 
 @router.callback_query(F.data == "menu:main")

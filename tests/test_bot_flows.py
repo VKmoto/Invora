@@ -61,13 +61,31 @@ class TestMenu:
 
         await menu.cmd_start(message, session, merchant, True, FakeState(), is_admin=False)
 
-        assert "Invora" in message.last_sent.text
-        assert message.last_sent.markup is not None
+        # /start отправляет НОВОЕ сообщение (а не правит прежнее): меню обязано
+        # появиться даже после очистки переписки. Поэтому смотрим в `bot.sent`.
+        assert message.bot.sent, "меню не отправлено"
+        assert "Invora" in message.bot.sent[-1].text
+        assert message.bot.sent[-1].reply_markup is not None
 
     async def test_start_for_existing_shows_summary(self, session, merchant) -> None:
         message = FakeMessage()
         await menu.cmd_start(message, session, merchant, False, FakeState(), is_admin=False)
-        assert "панель управления" in message.last_sent.text
+        assert "панель управления" in message.bot.sent[-1].text
+
+    async def test_repeated_start_leaves_one_menu(self, session, merchant) -> None:
+        """Повторный /start убирает прежний экран, а не копит меню.
+
+        Именно это владелец просил исключить: «второе меню». Проверяем, что
+        прошлое сообщение удалено, и новое ровно одно.
+        """
+        message = FakeMessage()
+        await menu.cmd_start(message, session, merchant, False, FakeState(), is_admin=False)
+        first = message.bot.sent[-1].message_id
+
+        await menu.cmd_start(message, session, merchant, False, FakeState(), is_admin=False)
+
+        assert (1, first) in message.bot.deleted, "прежнее меню не убрано"
+        assert len(message.bot.sent) == 2, "меню должно быть отправлено заново"
 
     async def test_help_available(self, session) -> None:
         message = FakeMessage()

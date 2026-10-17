@@ -31,6 +31,8 @@ class FakeBot:
 
     deleted: list[tuple[int, int]] = field(default_factory=list)
     edited: list[tuple[int, int, str]] = field(default_factory=list)
+    #: Отправленные новые сообщения: их читают проверки `/start` и меню.
+    sent: list[Any] = field(default_factory=list)
     #: Выставленные счета Telegram: (chat_id, payload, currency, сумма).
     invoices: list[tuple[int, str, str, int]] = field(default_factory=list)
     #: Полные вызовы выставления счёта: нужны там, где важны заголовок,
@@ -40,6 +42,25 @@ class FakeBot:
     fail_invoice: str | None = None
     fail_delete: bool = False
     fail_edit: bool = False
+
+    async def send_message(
+        self, chat_id: int, text: str, reply_markup: Any = None, **kwargs: Any
+    ) -> FakeMessage:
+        """Отправка нового сообщения — так работает `ui.restart_screen`.
+
+        Нужна отдельно от `FakeMessage.answer`, потому что безусловный показ
+        меню (`/start`) не опирается на сообщение-источник: он отправляет
+        новое сообщение прямо в чат. Заглушка обязана уметь то же, иначе
+        проверка не увидит, что меню действительно отправлено.
+        """
+        from types import SimpleNamespace
+
+        sent = FakeMessage(text=text, message_id=900 + len(self.sent))
+        sent.bot = self
+        sent.chat = SimpleNamespace(id=chat_id)
+        sent.reply_markup = reply_markup
+        self.sent.append(sent)
+        return sent
 
     async def send_invoice(
         self,

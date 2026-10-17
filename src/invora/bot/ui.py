@@ -140,6 +140,45 @@ async def show_screen(
 
     sent = await message.answer(text, reply_markup=reply_markup)
     remember_screen(chat_id, sent.message_id)
+    logger.info(
+        "экран отправлен новым сообщением %s в чат %s", sent.message_id, sent.chat.id
+    )
+
+
+async def restart_screen(
+    bot: Bot, chat_id: int, text: str, reply_markup: InlineKeyboardMarkup | None = None
+) -> Message | None:
+    """Показать экран БЕЗУСЛОВНО: старый убрать, новый отправить.
+
+    ЗАЧЕМ ОТДЕЛЬНО ОТ `show_screen`. Тот сначала пытается ПРАВИТЬ прошлый
+    экран, и на этом пути есть исходы, в которых человек не видит ничего:
+    правка отклонена как «текст не изменился», прежний экран удалён вручную,
+    сообщение слишком старое. Для кнопочных переходов это приемлемо — экран
+    уже есть, он просто не меняется. Для `/start` неприемлемо: человек нажал
+    «Начать» и обязан увидеть меню, даже если в памяти остался номер давно
+    удалённого сообщения. Поэтому команда не правит ничего: она убирает
+    прежний экран и отправляет новый.
+
+    Уборка — без исключений: если сообщения уже нет, это не ошибка, а обычный
+    случай после очистки переписки.
+    """
+    for message_id in (_screen.pop(chat_id, None), _transient.pop(chat_id, None)):
+        if message_id is None:
+            continue
+        try:
+            await bot.delete_message(chat_id=chat_id, message_id=message_id)
+            logger.info("прежний экран %s убран", message_id)
+        except Exception as exc:  # noqa: BLE001 — удалять уже нечего
+            logger.debug("прежний экран %s не убран: %s", message_id, exc)
+
+    sent = await bot.send_message(chat_id, text, reply_markup=reply_markup)
+    if sent is None:
+        # Дальше идти некуда: меню должно быть видно, иначе команда бессмысленна.
+        logger.error("меню не отправлено в чат %s: Telegram не вернул сообщение", chat_id)
+        return None
+    remember_screen(chat_id, sent.message_id)
+    logger.info("меню отправлено: сообщение %s в чат %s", sent.message_id, sent.chat.id)
+    return sent
 
 
 async def drop_transient(bot: Bot, chat_id: int) -> None:
