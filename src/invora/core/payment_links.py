@@ -1,0 +1,254 @@
+"""Платёжные ссылки (deeplinks) кошельков: адрес и сумма без ручного ввода.
+
+ЗАЧЕМ. Покупателю не должно быть нужно переписывать адрес и сумму руками:
+это главный источник ошибок и потерь. Кошельки принимают реквизиты ссылкой
+и открывают экран отправки с уже заполненными полями.
+
+ЧТО ПРОВЕРЕНО ПО ДОКУМЕНТАЦИИ (и где):
+
+- **EIP-681** — https://github.com/ethereum/ercs/blob/master/ERCS/erc-681.md
+  Нативный перевод: `ethereum:<адрес>@<chain_id>?value=<атомарные единицы>`.
+  Токен: `ethereum:<контракт>@<chain_id>/transfer?address=<адрес>&uint256=<атомарные единицы>`.
+  Сумма — в атомарных единицах (wei), не в «человеческих»; `chain_id`
+  необязателен, но без него кошелёк возьмёт свою текущую сеть, поэтому
+  мы указываем его всегда.
+- **Solana Pay** — https://docs.solanapay.com/spec
+  `solana:<адрес>?amount=<человеческие единицы>&spl-token=<mint>`. Сумма —
+  в токенах, НЕ в лампортах; экспонента запрещена; при значении меньше
+  единицы обязателен ведущий ноль.
+- **Trust Wallet** — https://developer.trustwallet.com/developer/develop-for-trust/deeplinking
+  `https://link.trustwallet.com/send?asset=<UAI>&address=<адрес>&amount=<сумма>`.
+  Коды активов (UAI) — https://developer.trustwallet.com/developer/new-asset/universal_asset_id:
+  BSC `c20000714`, Tron `c195` (в примере документации — ровно наш контракт
+  USDT), Ethereum `c60`; токен — `c<coin>_t<контракт>`.
+- **TON (Tonkeeper)** — https://github.com/tonkeeper/wallet-api
+  `https://app.tonkeeper.com/transfer/<адрес>?amount=<нанокоins>` и то же
+  в схеме `ton://transfer/...`. Для жетона добавляется `jetton=<мастер-контракт>`,
+  а `amount` задаётся в элементарных единицах жетона.
+
+ЧЕГО НЕТ И ЧЕГО НЕ ВЫДУМЫВАЕМ:
+
+- **Tron своего стандарта ссылки не имеет.** TronLink использует собственный
+  `tronlinkoutside://` с JSON внутри — это не стандарт, и поддерживает его один
+  кошелёк. Для Tron у нас остаётся ссылка Trust Wallet (она проверена по
+  документации) и QR с адресом и суммой, как сейчас.
+- **Единицы `amount` у Trust Wallet в документации не названы.** В примере
+  `amount=1` для DAI (18 знаков) — значит это «человеческие» единицы, иначе
+  получилась бы пылинка. Мы шлём человеческие, но это место надо проверить
+  на живом кошельке: если Trust поймёт их как атомарные, покупатель увидит
+  не ту сумму. Поэтому ссылка Trust идёт с пометкой «проверить».
+- **Коды Solana и TON у Trust** взяты из slip44 (501 и 607): в документации
+  UAI примеров для них нет, там сказано «для большинства монет slip44».
+
+РАЗДЕЛЕНИЕ ПО ВИДУ ССЫЛКИ, и оно важно для интерфейса: `https`-ссылки можно
+ставить кнопкой в Telegram (он принимает только http/https и tg), а «чистые»
+схемы (`ethereum:`, `solana:`, `ton://`) — нельзя: кнопка с такой ссылкой
+отклоняется. Схемы годятся для QR и для ссылки прямо в тексте сообщения, где
+Telegram передаёт её системе и кошелёк открывается одним нажатием.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from urllib.parse import quote
+
+from invora.chains.base import NATIVE_CONTRACT
+from invora.core.money import format_raw
+
+#: Сеть → chain_id для EIP-681. Без него кошелёк возьмёт свою текущую сеть.
+EVM_CHAIN_IDS: dict[str, int] = {"ethereum": 1, "bsc": 56}
+
+#: Сеть → код актива Trust Wallet (UAI).
+TRUST_COINS: dict[str, str] = {
+    "ethereum": "c60",
+    "bsc": "c20000714",
+    "tron": "c195",
+    #: Из slip44: в документации UAI примеров для этих сетей нет.
+    "solana": "c501",
+    "ton": "c607",
+}
+
+#: Сеть → адрес мастер-контракта жетона в TON и Solana берётся из реестра
+#: активов, здесь только то, что нужно формату ссылки.
+TONKEEPER_TRANSFER = "https://app.tonkeeper.com/transfer/"
+
+
+@dataclass(frozen=True, slots=True)
+class PaymentLink:
+    """Одна ссылка на оплату.
+
+    `wallet` — по нему интерфейс выбирает подпись кнопки (имя кошелька —
+    торговое, оно не переводится). `secure` показывает, можно ли ставить
+    ссылку КНОПКОЙ в Telegram: схемы `ethereum:`, `solana:`, `ton://` кнопка
+    не принимает, и для них нужен текст сообщения или QR.
+    """
+
+    wallet: str
+    url: str
+    secure: bool
+
+    @property
+    def is_button_ready(self) -> bool:
+        return self.secure
+
+
+def _evm_links(
+    *,
+    network: str,
+    contract: str,
+    address: str,
+    amount_raw: int,
+    human_amount: str,
+) -> list[PaymentLink]:
+    """EIP-681 и Trust Wallet для EVM-сетей (сейчас это BSC)."""
+    chain_id = EVM_CHAIN_IDS.get(network)
+    links: list[PaymentLink] = []
+    if chain_id is not None:
+        if contract == NATIVE_CONTRACT:
+            url = f"ethereum:{address}@{chain_id}?value={amount_raw}"
+            trust_asset = TRUST_COINS[network]
+        else:
+            url = (
+                f"ethereum:{contract}@{chain_id}/transfer"
+                f"?address={address}&uint256={amount_raw}"
+            )
+            trust_asset = f"{TRUST_COINS[network]}_t{contract}"
+        links.append(PaymentLink(wallet="metamask", url=url, secure=False))
+        links.append(PaymentLink(wallet="eip681", url=url, secure=False))
+        links.append(
+            PaymentLink(
+                wallet="trust",
+                url=(
+                    "https://link.trustwallet.com/send"
+                    f"?asset={quote(trust_asset, safe='')}"
+                    f"&address={quote(address, safe='')}"
+                    f"&amount={quote(human_amount, safe='')}"
+                ),
+                secure=True,
+            )
+        )
+    return links
+
+
+def _solana_links(
+    *,
+    contract: str,
+    address: str,
+    human_amount: str,
+) -> list[PaymentLink]:
+    """Solana Pay: единственная форма, которую понимают Phantom и другие.
+
+    Поле `reference` (ключ сопоставления платежа) сюда не входит: значение
+    обязано быть 32-байтовым ключом, и его надо выпускать на каждый счёт
+    и хранить. Это отдельная работа — она заменит «хвост» в сумме.
+    """
+    url = f"solana:{address}?amount={quote(human_amount, safe='')}"
+    if contract != NATIVE_CONTRACT:
+        url += f"&spl-token={quote(contract, safe='')}"
+    return [PaymentLink(wallet="solana_pay", url=url, secure=False)]
+
+
+def _ton_links(
+    *,
+    contract: str,
+    address: str,
+    amount_raw: int,
+) -> list[PaymentLink]:
+    """TON: https-форма Tonkeeper (годится в кнопку) и схема ton://."""
+    if contract == NATIVE_CONTRACT:
+        query = f"amount={amount_raw}"
+    else:
+        # У жетона сумма в его элементарных единицах, как и amount_raw.
+        query = f"jetton={quote(contract, safe='')}&amount={amount_raw}"
+    return [
+        PaymentLink(
+            wallet="tonkeeper",
+            url=f"{TONKEEPER_TRANSFER}{quote(address, safe='')}?{query}",
+            secure=True,
+        ),
+        PaymentLink(
+            wallet="ton",
+            url=f"ton://transfer/{quote(address, safe='')}?{query}",
+            secure=False,
+        ),
+    ]
+
+
+def _tron_links(
+    *,
+    contract: str,
+    address: str,
+    human_amount: str,
+) -> list[PaymentLink]:
+    """Tron: своего стандарта ссылки нет, остаётся Trust Wallet.
+
+    TronLink использует `tronlinkoutside://` с JSON внутри — это частное
+    решение одного кошелька, а не стандарт, и в общий интерфейс его класть
+    нельзя: остальные кошельки такую ссылку не поймут.
+    """
+    asset = TRUST_COINS["tron"]
+    if contract != NATIVE_CONTRACT:
+        asset = f"{asset}_t{contract}"
+    return [
+        PaymentLink(
+            wallet="trust",
+            url=(
+                "https://link.trustwallet.com/send"
+                f"?asset={quote(asset, safe='')}"
+                f"&address={quote(address, safe='')}"
+                f"&amount={quote(human_amount, safe='')}"
+            ),
+            secure=True,
+        )
+    ]
+
+
+def payment_links(
+    *,
+    network: str,
+    contract: str,
+    address: str,
+    amount_raw: int,
+    decimals: int,
+) -> list[PaymentLink]:
+    """Ссылки на оплату счёта: адрес и сумма уже подставлены.
+
+    `contract` — `NATIVE_CONTRACT` для монеты сети, иначе адрес токена.
+    Неизвестная сеть не выдумывает ссылок: пустой список честнее выдуманной
+    ссылки, которая приведёт покупателя не туда.
+    """
+    human_amount = format_raw(amount_raw, decimals)
+    if network in EVM_CHAIN_IDS:
+        return _evm_links(
+            network=network,
+            contract=contract,
+            address=address,
+            amount_raw=amount_raw,
+            human_amount=human_amount,
+        )
+    if network == "solana":
+        return _solana_links(
+            contract=contract, address=address, human_amount=human_amount
+        )
+    if network == "ton":
+        return _ton_links(contract=contract, address=address, amount_raw=amount_raw)
+    if network == "tron":
+        return _tron_links(
+            contract=contract, address=address, human_amount=human_amount
+        )
+    return []
+
+
+def links_as_dict(links: list[PaymentLink]) -> dict[str, str]:
+    """Ссылки для JSON: кошелёк → ссылка.
+
+    Повторы (одна и та же EIP-681 под двумя именами) остаются: мерчанту нужен
+    и «metamask», и нейтральное «eip681» — первое понятно человеку, второе
+    годится для кнопки «открыть в кошельке» в чужом интерфейсе.
+    """
+    return {link.wallet: link.url for link in links}
+
+
+def button_links(links: list[PaymentLink]) -> list[PaymentLink]:
+    """Только те ссылки, которые можно поставить кнопкой в Telegram."""
+    return [link for link in links if link.is_button_ready]

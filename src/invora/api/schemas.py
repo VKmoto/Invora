@@ -7,8 +7,32 @@ from decimal import Decimal
 
 from pydantic import BaseModel, Field, field_validator
 
-from invora.core.money import format_raw
+from invora.core.assets import get_asset
+from invora.core.money import Asset, format_raw
+from invora.core.payment_links import links_as_dict, payment_links
 from invora.db.models import Invoice
+
+
+def _links_for(invoice: Invoice, address: str) -> dict[str, str]:
+    """Ссылки на оплату для ответа API.
+
+    Неизвестный актив или сеть — НЕ повод ронять ответ: счёт и его адрес
+    важнее ссылок, и интеграция должна получить их даже тогда, когда ссылку
+    построить не из чего. Поэтому здесь пустой словарь, а не исключение.
+    """
+    try:
+        asset: Asset = get_asset(invoice.network, invoice.asset)
+    except Exception:  # noqa: BLE001 — реестр не знает такой пары
+        return {}
+    return links_as_dict(
+        payment_links(
+            network=invoice.network,
+            contract=asset.contract,
+            address=address,
+            amount_raw=invoice.amount_raw,
+            decimals=invoice.decimals,
+        )
+    )
 
 
 class InvoiceCreateRequest(BaseModel):
@@ -62,6 +86,14 @@ class InvoiceResponse(BaseModel):
     expires_at: datetime
     paid_at: datetime | None = None
     created_at: datetime
+    #: Ссылки на оплату «кошелёк → ссылка»: адрес и сумма уже подставлены,
+    #: покупателю не нужно вводить их руками. Поле ДОБАВЛЕНО, а не изменено:
+    #: существующие интеграции, которые его не читают, работают как раньше.
+    #: Ключи — `metamask`, `eip681`, `trust`, `solana_pay`, `tonkeeper`, `ton`.
+    #: Ссылки со схемой (`ethereum:`, `solana:`, `ton://`) годятся для QR
+    #: и для текста сообщения; кнопкой в Telegram их поставить нельзя,
+    #: для этого в наборе есть https-ссылки кошельков.
+    links: dict[str, str] = {}
 
     @classmethod
     def from_invoice(cls, invoice: Invoice, address: str) -> InvoiceResponse:
@@ -87,6 +119,7 @@ class InvoiceResponse(BaseModel):
             expires_at=invoice.expires_at,
             paid_at=invoice.paid_at,
             created_at=invoice.created_at,
+            links=_links_for(invoice, address),
         )
 
 
