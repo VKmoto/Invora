@@ -155,6 +155,22 @@ def describe_admins(settings: Settings) -> str:
     return f"владельцев {len(admins)}: " + ", ".join(str(item) for item in admins)
 
 
+#: Виды апдейтов, на которые бот ПОДПИСАН.
+#:
+#: Зачем ограничивать: без списка Telegram присылает всё, на что бот подписан
+#: по умолчанию, — включая реакции, изменения членства и сообщения бизнес-чатов.
+#: Обработчиков для них у нас нет, то есть каждый такой апдейт проходил цепочку
+#: middleware и уходил в никуда, занимая очередь. В живом журнале это выглядело
+#: как непрерывный поток «апдейт начат / обработан» без единого ответа, и понять
+#: по нему, что происходит, было нельзя.
+#:
+#: Список обязан совпадать с тем, что мы действительно обрабатываем:
+#: текстовые сообщения (в том числе `successful_payment` и команды), нажатия
+#: кнопок и запрос подтверждения перед оплатой звёздами. Появится обработчик
+#: нового вида — его надо добавить и сюда, иначе он просто не придёт.
+ALLOWED_UPDATES = ["message", "callback_query", "pre_checkout_query"]
+
+
 async def run(settings: Settings) -> None:
     engine = build_engine(settings.database_url)
     if settings.is_sqlite:
@@ -176,7 +192,7 @@ async def run(settings: Settings) -> None:
         # Сбрасываем накопившиеся апдейты: старые кнопки после рестарта
         # всё равно не соответствуют текущему состоянию диалогов.
         await bot.delete_webhook(drop_pending_updates=True)
-        await dispatcher.start_polling(bot)
+        await dispatcher.start_polling(bot, allowed_updates=ALLOWED_UPDATES)
     finally:
         beat.cancel()
         await bot.session.close()

@@ -58,11 +58,79 @@ class UpdateLogMiddleware(BaseMiddleware):
         return await handler(event, data)
 
 
+#: Виды апдейтов Telegram, которые мы умеем назвать по-человечески.
+_KIND_TITLES = {
+    "message": "сообщение",
+    "edited_message": "правка сообщения",
+    "callback_query": "кнопка",
+    "pre_checkout_query": "проверка перед оплатой",
+    "inline_query": "запрос в строке",
+    "my_chat_member": "членство в чате",
+    "chat_member": "членство участника",
+    "message_reaction": "реакция",
+    "channel_post": "пост в канале",
+    "business_message": "сообщение бизнес-чата",
+}
+
+
+def update_kind(event: TelegramObject) -> str | None:
+    """Какое поле заполнено в контейнере `Update`: message, callback_query и т. д.
+
+    ПОЧЕМУ НЕ `event.event_type`. У aiogram это свойство БРОСАЕТ исключение,
+    если вид апдейта ему незнаком (`UpdateTypeLookupError`), — то есть ровно
+    в том случае, ради которого мы и хотим посмотреть. А ещё неизвестный вид
+    в журнале нужен целиком: по имени поля видно, что пришло, даже когда
+    библиотека такого вида не знает.
+    """
+    fields = getattr(type(event), "model_fields", None)
+    if not isinstance(fields, dict):
+        return None
+    for name in fields:
+        if name == "update_id":
+            continue
+        if getattr(event, name, None) is not None:
+            return name
+    return None
+
+
 def describe_update(event: TelegramObject) -> str:
-    """Короткое описание апдейта для журнала: кнопка, команда или вид события."""
+    """Короткое описание апдейта для журнала: кнопка, команда или вид события.
+
+    ПОЧЕМУ ЗДЕСЬ ДВЕ ВЕТКИ, а не одна. В бой этот код приходит с КОНТЕЙНЕРОМ
+    `Update`, а в проверках раньше приходил голый `CallbackQuery`. Функция
+    была написана под второе: у `Update` нет ни `.text`, ни `.data`, поэтому
+    в живом журнале КАЖДЫЙ апдейт описывался как «Update» — то есть строка
+    была бесполезной ровно тогда, когда нужна. Выяснилось это на разборе
+    «бот не отвечает на /start»: по журналу нельзя было понять даже, доходят
+    ли сообщения. Теперь контейнер разворачивается: берётся заполненное поле
+    и описывается уже оно.
+    """
+    kind = update_kind(event)
+    inner = getattr(event, kind, None) if kind else None
+    target = inner if inner is not None else event
+
+    title = _KIND_TITLES.get(kind) if kind else None
+    if title is None and kind is not None:
+        # Незнакомый библиотеке вид: показываем хотя бы имя поля, иначе
+        # в журнале снова будет бесполезное «апдейт».
+        title = kind
+
+    details = _describe_payload(target)
+    sender = _sender_id(inner, event) if inner is not None else None
+
+    label = title or "апдейт"
+    if details:
+        label = f"{label}: {details}"
+    if sender is not None:
+        label = f"{label} от {sender}"
+    return label
+
+
+def _describe_payload(event: TelegramObject) -> str:
+    """Что именно пришло: команда, кнопка, платёж или текст."""
     callback = getattr(event, "data", None)
     if callback:
-        return f"кнопка {callback}"
+        return f"{callback}"
     # Платежи Telegram приходят не текстом: без этих ветвей в журнале было бы
     # просто «Message», и разбирать оплату звёздами пришлось бы наугад.
     if getattr(event, "successful_payment", None) is not None:
@@ -74,8 +142,22 @@ def describe_update(event: TelegramObject) -> str:
         # Только имя команды: после него может идти аргумент с данными.
         return f"команда {text.split()[0][:32]}"
     if text:
-        return "сообщение с текстом (не пишется в журнал)"
-    return type(event).__name__
+        return "с текстом (не пишется в журнал)"
+    return ""
+
+
+def _sender_id(inner: TelegramObject | None, event: TelegramObject) -> int | None:
+    """Кто прислал: по отправителю, а если его нет — по чату."""
+    for holder in (inner, event):
+        if holder is None:
+            continue
+        user = getattr(holder, "from_user", None)
+        if user is not None and getattr(user, "id", None) is not None:
+            return int(user.id)
+        chat = getattr(holder, "chat", None)
+        if chat is not None and getattr(chat, "id", None) is not None:
+            return int(chat.id)
+    return None
 
 
 class LanguageMiddleware(BaseMiddleware):
