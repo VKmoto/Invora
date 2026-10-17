@@ -26,6 +26,7 @@ import hashlib
 import json
 import asyncio
 import logging
+import pathlib
 from typing import Any
 
 from cryptography.fernet import Fernet, InvalidToken
@@ -363,3 +364,43 @@ async def send_backup(bot: Any, admin_ids: list[int], name: str, payload: bytes)
             continue
         delivered += 1
     return delivered
+
+
+def state_path(directory: str) -> "pathlib.Path":
+    """Где лежит память о прошлых копиях."""
+    return pathlib.Path(directory or ".") / "backup-state.json"
+
+
+def load_state(path) -> list[tuple[int, int]]:  # noqa: ANN001
+    """Прочитать id прошлых копий: (чат, сообщение).
+
+    ПОЧЕМУ ФАЙЛ, А НЕ БАЗА. Это состояние интерфейса, а не данные сервиса:
+    потерять его не страшно (в худшем случае в переписке останется лишняя
+    копия), а ради него заводить таблицу и миграцию дороже. Если файл
+    пропадёт при перезапуске контейнера, вытеснение просто не сработает один
+    раз — и это не ошибка.
+    """
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    result: list[tuple[int, int]] = []
+    for item in raw if isinstance(raw, list) else []:
+        try:
+            result.append((int(item[0]), int(item[1])))
+        except (TypeError, ValueError, IndexError):
+            continue
+    return result
+
+
+def save_state(path, entries: list[tuple[int, int]]) -> None:  # noqa: ANN001
+    """Запомнить id копий. Храним не больше двух — как договорились."""
+    keep = entries[-2:]
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            json.dumps([[chat, message] for chat, message in keep]),
+            encoding="utf-8",
+        )
+    except OSError as exc:
+        logger.warning("не удалось сохранить состояние копий: %s", exc)
