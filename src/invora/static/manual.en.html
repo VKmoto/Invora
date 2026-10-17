@@ -1621,5 +1621,34 @@ v1 = HMAC-SHA256(secret, "{t}.{raw request body}")</code></pre>
   </p>
 </footer>
 
+
+<section class="wrap" id="moderation">
+  <h2>Review before onboarding</h2>
+  <p>
+    Onboarding is manual: a new merchant joins a queue, and access is opened by
+    the service owner. This is not a formality and not distrust towards you —
+    it cuts off criminal flows <b>before</b> the first payment, not after money
+    has already passed through someone else's wallet.
+  </p>
+  <p>
+    While the request is under review the bot answers "request under review",
+    and the API returns <code>403</code> with the code
+    <code>merchant_pending</code> for any invoice creation. This is not a
+    rejection: the request is waiting for a decision.
+  </p>
+  <table class="plain responsive">
+    <thead><tr><th>What happens</th><th>What to do</th></tr></thead>
+    <tbody>
+      <tr><th>Request under review</th><td>Wait. The answer comes to the same
+          chat; no need to write again. Usually less than a day on business
+          days.</td></tr>
+      <tr><th>Request rejected</th><td>The reason arrives in the chat. Fix it and
+          send the request again — resubmitting is allowed.</td></tr>
+      <tr><th>Access granted</th><td>Work as usual: keys and wallets.</td></tr>
+      <tr><th>Paused</th><td>Invoices are not created, data is kept. Unpause
+          where the pause was set.</td></tr>
+    </tbody>
+  </table>
+</section>
 </body>
 </html>
