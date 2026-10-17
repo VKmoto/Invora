@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+
 from aiogram import F, Router
 from aiogram.filters import StateFilter
 from aiogram.fsm.context import FSMContext
@@ -11,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from invora.bot import keyboards, texts, ui
 from invora.i18n import t
 from invora.bot.states import WebhookForm
-from invora.core.security import SecretBox
+from invora.core.security import SecretBox, SecurityError
 from invora.db.models import DeliveryStatus, Merchant
 from invora.services.merchants import (
     MerchantError,
@@ -30,6 +32,8 @@ router = Router(name="webhook")
 
 #: Сколько проваленных доставок показывать. Больше — уже не кнопки, а список.
 FAILED_PREVIEW = 5
+
+logger = logging.getLogger(__name__)
 
 
 async def _failed_deliveries(session: AsyncSession, merchant: Merchant):
@@ -146,8 +150,25 @@ async def show_secret(
 
     Доступ уже подтверждён Telegram ID, а секрет нужен для проверки подписи.
     В API он не отдаётся и в логах не появляется.
+
+    ОТДЕЛЬНАЯ ВЕТКА НА НЕРАСШИФРОВЫВАЕМЫЙ СЕКРЕТ. Секрет лежит в базе
+    зашифрованным ключом из настройки. Если настройку сменили или потеряли
+    (а при переразвёртывании без явной переменной ключ генерируется заново),
+    расшифровка падает — и раньше это выходило наружу как «внутренняя ошибка,
+    попробуйте ещё раз». Владелец видел бесполезный текст и не знал, что
+    секрет больше не прочитать и его надо перевыпустить. Теперь он видит
+    причину и что делать.
     """
-    secret = await get_webhook_secret(merchant, secret_box=secret_box)
+    try:
+        secret = await get_webhook_secret(merchant, secret_box=secret_box)
+    except SecurityError:
+        logger.warning(
+            "секрет вебхука мерчанта %s не расшифровывается: ключ шифрования "
+            "не тот, что при создании (менялся ли ключ при перезапуске?)",
+            merchant.id,
+        )
+        await ui.alert(callback, t("hook.secret_broken_alert"))
+        return
     if secret is None:
         await ui.alert(callback, t("hook.secret_missing_alert"))
         return

@@ -244,6 +244,10 @@ MESSAGES: dict[str, str] = {
     ),
     "hook.retry": "\n\nSend another URL or press “Cancel”.",
     "hook.rotated": "The secret is rotated — update it in your bot",
+    "hook.secret_broken_alert": (
+        "The secret cannot be read: the encryption key changed. "
+        "Press Rotate — the old secret cannot be restored."
+    ),
     "hook.secret_missing_alert": "No secret yet — set the webhook URL first",
     "hook.disabled": "Notification delivery is disabled",
     "hook.requeued": "The delivery is queued again",

@@ -347,6 +347,27 @@ class TestWebhookFlow:
         assert "hook:show" in markup, "кнопки «Показать секрет» нет"
         assert "hook:set" in markup, "кнопки «Указать URL» нет"
 
+    async def test_secret_with_another_key_explains_itself(
+        self, session, merchant, secret_box
+    ) -> None:
+        """Ключ шифрования сменился — говорим причину, а не «внутренняя ошибка».
+
+        Живой случай: владелец нажал «Показать секрет» и получил «внутренняя
+        ошибка, попробуйте ещё раз». Причина в том, что секрет в базе зашифрован
+        прежним ключом, а при переразвёртывании без явной переменной ключ
+        генерируется заново — расшифровка падает, и наружу выходило общее
+        сообщение об ошибке вместо указания, что делать.
+        """
+        merchant.webhook_secret_enc = "не-токен-фернета"
+        await session.flush()
+
+        callback = FakeCallbackQuery(data="hook:show")
+        await webhook.show_secret(callback, session, merchant, secret_box)
+
+        answer = callback.last_answer[0] or ""
+        assert "ключ" in answer, f"нет объяснения причины: {answer!r}"
+        assert "Перевыпустить" in answer, "не сказано, что делать"
+
     async def test_no_secret_means_no_show_button(
         self, session, merchant, secret_box
     ) -> None:
