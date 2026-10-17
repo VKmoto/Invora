@@ -456,6 +456,8 @@ def _keyboard_samples() -> dict[str, tuple[InlineKeyboardMarkup, ...]]:
     invoice, payment_row = _payment_stubs()
     catalog = packages()
     configured = sample_merchant(webhook_url="https://a.example/hook")
+    #: Секрет есть, адрес сброшен — достижимое состояние после «Отключить».
+    secret_only = sample_merchant(webhook_secret_enc="enc")
 
     def many(*markups: InlineKeyboardMarkup) -> tuple[InlineKeyboardMarkup, ...]:
         return markups
@@ -523,6 +525,11 @@ def _keyboard_samples() -> dict[str, tuple[InlineKeyboardMarkup, ...]]:
             keyboards.webhook_menu(sample_merchant()),
             keyboards.webhook_menu(configured),
             keyboards.webhook_menu(configured, [sample_delivery()]),
+            # Секрет есть, URL сброшен: в этом состоянии тоже есть кнопки,
+            # и «Показать секрет» среди них. Без этой ветки проверка
+            # «обработчик без кнопки» объявляла её сиротой, хотя кнопка
+            # просто не попадала в выборку.
+            keyboards.webhook_menu(secret_only),
         ),
         "keyboards.unmatched_menu": many(
             keyboards.unmatched_menu([sample_transfer(1), sample_transfer(2)])

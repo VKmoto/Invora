@@ -750,6 +750,33 @@ def code_sample_text(*, base_url: str) -> str:
     )
 
 
+def support_ask_text(merchant: Merchant) -> str:  # noqa: ARG001 — подпись на будущее
+    """Приглашение написать в поддержку: что произойдёт с сообщением."""
+    return t("support.ask")
+
+
+def support_owner_text(merchant: Merchant, message_text: str) -> str:
+    """Обращение так, как его видит владелец: от кого и что написано.
+
+    Идентификатор обязателен: по нему владелец находит мерчанта в пульте,
+    а имя может совпадать у разных людей.
+    """
+    return t(
+        "support.owner",
+        title=esc(merchant.title or t("common.merchant")),
+        identifier=merchant.telegram_id,
+        text=esc(message_text),
+    )
+
+
+def support_sent_text() -> str:
+    return t("support.sent")
+
+
+def support_unavailable_text() -> str:
+    return t("support.unavailable")
+
+
 def error_text(message: str) -> str:
     return t("error.prefix", message=esc(message))
 

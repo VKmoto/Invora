@@ -41,3 +41,9 @@ class AdminForm(StatesGroup):
     vault_network = State()
     vault_address = State()
     vault_label = State()
+
+
+class SupportForm(StatesGroup):
+    """Обращение в поддержку: ждём текст, который уйдёт владельцу сервиса."""
+
+    message = State()

@@ -326,6 +326,41 @@ class TestWebhookFlow:
         await webhook.show_secret(callback, session, merchant, secret_box)
         assert "не создан" in (callback.last_answer[0] or "")
 
+    async def test_secret_button_survives_a_cleared_url(
+        self, session, merchant, secret_box
+    ) -> None:
+        """Секрет есть, URL сброшен — кнопка «Показать секрет» обязана быть.
+
+        Живой случай: владелец сбросил URL, а подпись экрана продолжала
+        говорить «нажмите «Показать секрет»». Кнопки не было: она стояла
+        в ветке «URL задан». Обещание, которого нельзя выполнить на экране,
+        хуже отсутствия обещания.
+        """
+        from invora.bot import keyboards
+
+        await set_webhook(session, merchant, url=PUBLIC_URL, secret_box=secret_box)
+        merchant.webhook_url = None
+        await session.flush()
+
+        markup = str(keyboards.webhook_menu(merchant).model_dump_json())
+
+        assert "hook:show" in markup, "кнопки «Показать секрет» нет"
+        assert "hook:set" in markup, "кнопки «Указать URL» нет"
+
+    async def test_no_secret_means_no_show_button(
+        self, session, merchant, secret_box
+    ) -> None:
+        """Без секрета кнопка не нужна: показывать нечего."""
+        from invora.bot import keyboards
+
+        merchant.webhook_url = None
+        merchant.webhook_secret_enc = None
+        await session.flush()
+
+        markup = str(keyboards.webhook_menu(merchant).model_dump_json())
+
+        assert "hook:show" not in markup
+
     async def test_clear_disables_delivery(self, session, merchant, secret_box) -> None:
         await set_webhook(session, merchant, url=PUBLIC_URL, secret_box=secret_box)
         callback = FakeCallbackQuery(data="hook:clear")

@@ -416,6 +416,35 @@ MESSAGES: dict[str, str] = {
     "link.block": "\n\n<b>Open in a wallet</b>\n{links}",
     "link.item": "• <a href=\"{url}\">{title}</a>",
     "btn.wallet_open": "💳 Open in {wallet}",
+    "btn.support": "🆘 Support",
+    # --- Поддержка -------------------------------------------------------
+    "support.ask": (
+        "🆘 <b>Support</b>\n\n"
+        "Write a message — it goes to the service owner, and the answer "
+        "comes back here.\n\n"
+        "<i>Describe what you sent and what you got in response: that makes "
+        "sorting it out faster.</i>"
+    ),
+    "support.owner": (
+        "🆘 <b>Merchant request</b>\n\n"
+        "From: {title} (id {identifier})\n\n{text}\n\n"
+        "<i>Reply to this message — the answer goes to the merchant.</i>"
+    ),
+    "support.sent": "✅ <b>The request is sent</b>\n\nThe answer will come to this chat.",
+    "support.unavailable": (
+        "⚠️ <b>Support is unavailable</b>\n\n"
+        "No recipient for requests is configured, so the message was not sent. "
+        "Contact the service owner another way."
+    ),
+    "support.reply_delivered": "💬 <b>Answer from support</b>\n\n{text}",
+    "support.reply_sent": "✅ The answer is sent to the merchant.",
+    "support.reply_unknown": (
+        "I cannot tell whom to answer: this is not a reply to a request. "
+        "Reply to the request message and I will deliver the answer."
+    ),
+    "support.reply_failed": (
+        "⚠️ The answer was not delivered: the merchant may have blocked the bot."
+    ),
     "package.granted": (
         "✅ <b>The “{title}” package is credited</b>\n\n"
         "Invoices in the package: <b>{invoices}</b>\n"

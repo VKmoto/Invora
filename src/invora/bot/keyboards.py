@@ -52,6 +52,7 @@ def main_menu(*, admin: bool = False) -> InlineKeyboardMarkup:
     builder.button(text=t("btn.tariff"), callback_data="menu:tariff")
     builder.button(text=t("btn.demo"), callback_data="menu:demo")
     builder.button(text=t("btn.help"), callback_data="menu:help")
+    builder.button(text=t("btn.support"), callback_data="menu:support")
     if admin:
         builder.button(text=t("btn.admin"), callback_data="admin:main")
         builder.adjust(2, 2, 2, 2, 1, 1)
@@ -371,15 +372,25 @@ def keys_menu(keys: list[ApiKey]) -> InlineKeyboardMarkup:
 def webhook_menu(
     merchant: Merchant, failed: Sequence[WebhookDelivery] = ()
 ) -> InlineKeyboardMarkup:
-    """Меню вебхука. Кнопки повтора показываются только для проваленных."""
+    """Меню вебхука. Кнопки повтора показываются только для проваленных.
+
+    «ПОКАЗАТЬ СЕКРЕТ» ПОКАЗЫВАЕТСЯ ПО СЕКРЕТУ, А НЕ ПО URL. Раньше кнопка жила
+    в ветке «URL задан», а подпись экрана при существующем секрете говорила
+    «нажмите «Показать секрет»» — и в состоянии «секрет есть, URL сброшен»
+    обещала кнопку, которой на экране не было. Владелец увидел это на живом
+    экране: «нет кнопки посмотреть». Состояние достижимое: сброс URL стирает
+    адрес, но секрет остаётся, и его всё ещё нужно уметь посмотреть.
+    """
     builder = InlineKeyboardBuilder()
     if merchant.webhook_url:
         builder.button(text=t("btn.hook_change_url"), callback_data="hook:set")
         builder.button(text=t("btn.hook_rotate"), callback_data="hook:rotate")
-        builder.button(text=t("btn.hook_show"), callback_data="hook:show")
         builder.button(text=t("btn.hook_clear"), callback_data="hook:clear")
     else:
         builder.button(text=t("btn.hook_set_url"), callback_data="hook:set")
+    # Секрет не зависит от адреса: его показывают, пока он существует.
+    if merchant.webhook_secret_enc:
+        builder.button(text=t("btn.hook_show"), callback_data="hook:show")
     for delivery in failed:
         builder.button(
             text=t("btn.hook_resend", number=delivery.id),

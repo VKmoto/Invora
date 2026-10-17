@@ -10,6 +10,7 @@ from invora.bot.handlers import (
     menu,
     payments,
     stats,
+    support,
     tariff,
     unmatched,
     wallets,
@@ -25,6 +26,8 @@ def build_router() -> Router:
     Дальше `menu`, чтобы команды не достались сценариям ввода.
     `payments` — перед `stats`: у поиска счёта своё состояние ввода, и оно
     должно обрабатываться раньше общих сценариев.
+    `support` — до `tariff`: ответ владельца приходит reply-сообщением,
+    и его нельзя отдавать обработчикам платежей.
     `tariff` идёт последним: у него платёжные события Telegram, и они не
     должны перехватывать обычные сообщения сценариев.
     """
@@ -37,5 +40,6 @@ def build_router() -> Router:
     root.include_router(payments.router)
     root.include_router(stats.router)
     root.include_router(unmatched.router)
+    root.include_router(support.router)
     root.include_router(tariff.router)
     return root
