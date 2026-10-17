@@ -48,7 +48,7 @@ async def make_backup(
     # `AsyncEngine` — на живой кнопке это и вылезло: «AsyncEngine expected».
     # Копия редкая, поэтому отдельный движок, который сразу закрываем,
     # дешевле, чем тащить сюда фабрику из middleware.
-    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+    from sqlalchemy.ext.asyncio import create_async_engine
 
     url = session.get_bind().url
     engine = create_async_engine(url)
