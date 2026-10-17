@@ -46,6 +46,14 @@ def admin_menu_text(summary: ServiceSummary) -> str:
             active=summary.merchants_active,
             suspended=summary.merchants_suspended,
         ),
+    ]
+    # Отклонённые — отдельной строкой и только когда они есть: приписать их
+    # к «приостановленным» значило бы соврать о том, что произошло (человека
+    # не остановили, его не пустили), а показывать постоянный ноль — занимать
+    # место ничем.
+    if summary.merchants_rejected:
+        lines.append(t("adm.menu.rejected", count=summary.merchants_rejected))
+    lines += [
         t("adm.menu.wallets", count=summary.wallets_active),
         t(
             "adm.menu.invoices",
@@ -188,6 +196,7 @@ def merchants_text(rows: list[MerchantRow], *, page: int, total: int, pages: int
             "active": "✅",
             "suspended": "⏸",
             "blocked": "⛔️",
+            "rejected": "🚫",
         }.get(getattr(row.status, "value", str(row.status)), "?")
         title = row.title or f"id {row.telegram_id}"
         lines.append(
@@ -217,6 +226,9 @@ def merchant_card_text(card: MerchantCard) -> str:
         t("adm.merchant.telegram", telegram_id=merchant.telegram_id),
         t("adm.merchant.state", status=esc(status), plan=esc(plan)),
         t("adm.merchant.created", moment=format_moment(merchant.created_at)),
+    ]
+    lines.extend(_application_block(merchant))
+    lines += [
         "",
         t("adm.merchant.wallets", count=len(card.wallets)),
     ]
@@ -291,6 +303,12 @@ def pending_text(
     `note` — строка о только что выполненном действии. Она нужна после отказа:
     причина вводится текстом, подтверждение приходит новой репликой, и без
     него владелец не видит, что его сообщение вообще что-то сделало.
+
+    ЗАЯВКА ПОКАЗЫВАЕТСЯ ЗДЕСЬ ЖЕ, в обрезанном виде. Решение «кого пустить
+    в сервис» принимается по ней, а не по названию бота: без заявки модерация
+    была решением наугад. Обрезка — вынужденная: в очереди пять строк, а
+    Telegram не принимает сообщение длиннее 4096 знаков, поэтому полный текст
+    приходит отдельным уведомлением о новой заявке и виден в карточке.
     """
     if rows:
         lines = [
@@ -309,12 +327,97 @@ def pending_text(
                     moment=format_moment(row.created_at),
                 )
             )
+            lines.extend(_pending_application(row))
         body = "\n".join(lines)
     else:
         body = t("adm.pending.empty")
     if note:
         return f"{note}\n\n{body}"
     return body
+
+
+#: Сколько знаков заявки показывать в строке очереди. Числа подобраны так,
+#: чтобы пять заявок с полями предельной длины уложились в одно сообщение
+#: (проверяется `test_queue_fits_a_single_message`): иначе экран, по которому
+#: принимают решения, перестал бы открываться ровно тогда, когда заявок много.
+PENDING_WHAT_CHARS = 160
+PENDING_LINK_CHARS = 70
+PENDING_FLOW_CHARS = 220
+
+
+def clip(value: str | None, limit: int) -> str:
+    """Обрезать длинный текст для строки списка, оставив след обрезки.
+
+    Переводы строк заменяются пробелом: в списке каждая строка заявки — одна
+    строка экрана, иначе один абзац ломает разметку соседних заявок.
+    """
+    text = " ".join((value or "").split())
+    if len(text) <= limit:
+        return text
+    return text[: limit - 1].rstrip() + "…"
+
+
+def _pending_application(row: PendingRow) -> list[str]:
+    """Строки заявки под записью в очереди: что продаёт, ссылка, поток."""
+    if not (row.what or row.link or row.flow):
+        return [t("adm.pending.app_empty")]
+    lines: list[str] = []
+    if row.what:
+        lines.append(
+            t("adm.pending.app_what", value=esc(clip(row.what, PENDING_WHAT_CHARS)))
+        )
+    if row.link:
+        lines.append(
+            t("adm.pending.app_link", value=esc(clip(row.link, PENDING_LINK_CHARS)))
+        )
+    if row.flow:
+        lines.append(
+            t("adm.pending.app_flow", value=esc(clip(row.flow, PENDING_FLOW_CHARS)))
+        )
+    return lines
+
+
+def _application_block(merchant) -> list[str]:  # noqa: ANN001 — запись мерчанта
+    """Заявка в карточке мерчанта: что он о себе рассказал при подключении.
+
+    Здесь она ЦЕЛИКОМ, без обрезки: карточка открывается ради одного человека,
+    и владелец сверяет по ней реальный поток с обещанным — в том числе через
+    месяц после одобрения. Обрезка живёт в очереди, где строк несколько.
+    """
+    what = merchant.application_what or ""
+    link = merchant.application_link or ""
+    flow = merchant.application_flow or ""
+    reason = merchant.application_reject_reason or ""
+    if not (what or link or flow):
+        return [t("adm.app.empty")]
+    lines = [t("adm.app.title", moment=format_moment(merchant.application_at))]
+    if what:
+        lines.append(t("adm.app.what", value=esc(what)))
+    if link:
+        lines.append(t("adm.app.link", value=esc(link)))
+    if flow:
+        lines.append(t("adm.app.flow", value=esc(flow)))
+    if reason:
+        lines.append(t("adm.app.rejected", reason=esc(reason)))
+    return lines
+
+
+def application_notice_text(merchant, *, updated: bool) -> str:  # noqa: ANN001
+    """Уведомление владельцу о новой или обновлённой заявке.
+
+    Заявка в сообщении целиком — по той же причине, по которой она вообще
+    появилась: владелец решает по ней, а не по названию бота. Кнопка «в
+    очередь» прилагается: сообщение говорит «что», кнопка отвечает «где».
+    """
+    key = "adm.notice.application_updated" if updated else "adm.notice.application"
+    return t(
+        key,
+        title=esc(merchant.title or t("adm.merchant.unnamed")),
+        telegram_id=merchant.telegram_id,
+        what=esc(merchant.application_what or "—"),
+        link=esc(merchant.application_link or "—"),
+        flow=esc(merchant.application_flow or "—"),
+    )
 
 
 def reject_prompt_text(row: PendingRow) -> str:

@@ -21,11 +21,19 @@ from html import escape
 from invora.i18n import package_title, t
 from invora.chains.base import NATIVE_CONTRACT
 from invora.core.assets import NATIVE_DECIMALS, NATIVE_SYMBOLS
+from invora.core.moments import format_moment
 from invora.core.money import format_raw
 from invora.core.tariffs import CURRENCY, format_amount, format_price
-from invora.db.models import ApiKey, Invoice, Merchant, UnmatchedTransfer, Wallet
+from invora.db.models import (
+    ApiKey,
+    Invoice,
+    Merchant,
+    MerchantStatus,
+    UnmatchedTransfer,
+    Wallet,
+)
 from invora.db.models import utcnow
-from invora.services.merchants import MerchantStats
+from invora.services.merchants import Application, MerchantStats, application_of
 
 #: Значок состояния перевода. Откат помечен отдельно и заметно: платёж,
 #: исчезнувший из цепи, — это отозванный товар, и узнать о нём надо сразу.
@@ -113,6 +121,83 @@ def help_text(*, bot_username: str | None = None) -> str:
     ]
     if bot_username:
         lines.append(t("help.docs"))
+    return "\n".join(lines)
+
+
+def application_fields(application: Application) -> list[str]:
+    """Три поля заявки в одном виде — и в пульте, и в боте мерчанта.
+
+    Пустое поле показывается словами «не заполнено», а не пустотой: пустая
+    строка после двоеточия читается как «об этом нечего сказать», а человеку
+    надо видеть, ЧТО ещё не заполнено.
+    """
+    empty = t("app.empty")
+
+    def value(raw: str) -> str:
+        return esc(raw) if raw.strip() else empty
+
+    return [
+        t("app.line.what", value=value(application.what)),
+        t("app.line.link", value=value(application.link)),
+        t("app.line.flow", value=value(application.flow)),
+    ]
+
+
+def application_text(
+    application: Application,
+    *,
+    submitted_at: datetime | None = None,
+    rejected_reason: str | None = None,
+) -> str:
+    """Экран заявки мерчанта.
+
+    `rejected_reason` — не «причина», а признак экрана: `None` означает
+    «заявка ждёт решения», строка (даже пустая) — «заявку отклонили».
+    Пустая строка — это отказ без причины, и экран говорит об этом прямо,
+    а не оставляет пустое место, которое читается как недогрузка.
+    """
+    lines: list[str] = []
+    if rejected_reason is not None:
+        lines.append(t("app.rejected_title"))
+        if rejected_reason.strip():
+            lines.append(t("app.rejected_reason", reason=esc(rejected_reason)))
+        else:
+            lines.append(t("app.rejected_no_reason"))
+        lines.append(t("app.rejected_hint"))
+        lines.append("")
+    lines.append(t("app.title"))
+    lines.append("")
+    lines.extend(application_fields(application))
+    if submitted_at is not None:
+        lines.append("")
+        lines.append(t("app.submitted_at", moment=format_moment(submitted_at)))
+    lines.append("")
+    lines.append(t("app.hint"))
+    return "\n".join(lines)
+
+
+def application_gate_text(merchant: Merchant) -> str:
+    """Что видит мерчант, пока доступ не открыт.
+
+    Два разных состояния — «ждём решения» и «отклонили» — и два разных
+    ответа. Показывать отклонённому «заявка на проверке» значило бы врать:
+    решение уже принято, и человек ждёт ответа, которого не будет.
+    """
+    application = application_of(merchant)
+    if merchant.status is MerchantStatus.REJECTED:
+        return application_text(
+            application,
+            submitted_at=merchant.application_at,
+            rejected_reason=merchant.application_reject_reason or "",
+        )
+    lines = [t("alert.pending")]
+    lines.append("")
+    if application.complete:
+        lines.extend(application_fields(application))
+        lines.append("")
+        lines.append(t("app.hint"))
+    else:
+        lines.append(t("app.intro"))
     return "\n".join(lines)
 
 

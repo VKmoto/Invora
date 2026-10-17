@@ -218,6 +218,7 @@ USER_FACING_FILES = (
     "handlers/unmatched.py",
     "handlers/stats.py",
     "handlers/admin.py",
+    "handlers/application.py",
     "admin_texts.py",
 )
 

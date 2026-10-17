@@ -277,8 +277,22 @@ class TestReject:
         # Отмена возвращает в очередь, а не в сводку: заявки разбирают подряд.
         assert "admin:pending:0" in callback_data_of(callback.message.last_edit.markup)
 
-    async def test_reason_suspends_and_notifies_with_it(self, session) -> None:
+    async def test_reason_rejects_and_notifies_with_it(self, session) -> None:
+        """Отказ ставит состояние «отклонён», а не «приостановлен».
+
+        Разница не терминологическая: отклонённому разрешено исправить заявку
+        и отправить её заново, приостановленному — нет. Поэтому состояние
+        проверяется здесь, а не «где-нибудь потом»: перепутать их значило бы
+        либо отнять у человека возможность исправиться, либо пустить на паузу
+        того, кого остановил владелец.
+        """
         merchant = await seed_merchant(session)
+        # Заявка заполнена — значит, кнопка в отказе ведёт к ней, а не к пустой
+        # форме: исправляют то, что уже написано.
+        merchant.application_what = "доступ к каналу"
+        merchant.application_link = "@signal_bot"
+        merchant.application_flow = "платёж → ссылка на месяц"
+        await session.flush()
         state = FakeState()
         state.state = AdminForm.reject_reason
         state.data["admin_merchant_id"] = merchant.id
@@ -286,11 +300,15 @@ class TestReject:
 
         await admin.receive_reject_reason(message, state, session, True)
 
-        assert merchant.status is MerchantStatus.SUSPENDED
+        assert merchant.status is MerchantStatus.REJECTED
+        assert merchant.application_reject_reason == "фейковые платёжные ссылки"
         sent = message.bot.sent
         assert sent, "мерчант не узнал причину отказа"
         assert sent[-1].chat.id == merchant.telegram_id
         assert "фейковые платёжные ссылки" in sent[-1].text
+        # Кнопка «исправить» — часть ответа: причина без пути к исправлению
+        # оставляет человека ни с чем.
+        assert "app:show" in callback_data_of(sent[-1].reply_markup)
         assert state.state is None, "сценарий не закрыт"
 
     async def test_reason_is_written_to_the_journal(self, session) -> None:
@@ -305,7 +323,7 @@ class TestReject:
         entry = next(
             item for item in await journal(session) if item.merchant_id == merchant.id
         )
-        assert entry.action == "merchant.suspended"
+        assert entry.action == "merchant.rejected"
         assert entry.actor == f"admin:{ADMIN_ID}"
         assert "нет документов" in (entry.meta or {}).get("details", "")
 
@@ -452,7 +470,7 @@ class TestUnreachableMerchant:
         with caplog.at_level(logging.WARNING):
             await admin.receive_reject_reason(message, state, session, True)
 
-        assert merchant.status is MerchantStatus.SUSPENDED
+        assert merchant.status is MerchantStatus.REJECTED
         entry = next(
             item for item in await journal(session) if item.merchant_id == merchant.id
         )

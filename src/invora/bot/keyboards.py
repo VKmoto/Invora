@@ -298,6 +298,57 @@ def back_to_menu() -> InlineKeyboardMarkup:
     return builder.as_markup()
 
 
+def application_entry(*, filled: bool, rejected: bool) -> InlineKeyboardMarkup:
+    """Единственная кнопка на экране «заявка на проверке» или «отклонена».
+
+    Почему одна: человеку, который ещё не получил доступ, нажимать больше
+    нечего. Меню мерчанта ему не показывается — оно обещало бы то, чего он
+    пока не может, а отказ на каждую кнопку читается как поломка.
+
+    Отклонённому кнопка называется иначе («Исправить и отправить заново»):
+    для него это не «посмотреть заявку», а единственный путь к доступу.
+    """
+    builder = InlineKeyboardBuilder()
+    if rejected:
+        builder.button(
+            text=t("app.btn.fix"),
+            callback_data="app:show" if filled else "app:start",
+        )
+    elif filled:
+        builder.button(text=t("app.btn.show"), callback_data="app:show")
+    else:
+        builder.button(text=t("app.btn.fill"), callback_data="app:start")
+    builder.adjust(1)
+    return builder.as_markup()
+
+
+def application_menu(*, submitted: bool) -> InlineKeyboardMarkup:
+    """Экран заявки: правка одного поля и отправка.
+
+    Правка — отдельной кнопкой на КАЖДОЕ поле, а не общим «заполнить заново».
+    Правило владельца: исправление одной строки не должно требовать трёх
+    ответов. Здесь оно выполняется буквально: одна кнопка — один вопрос.
+    """
+    builder = InlineKeyboardBuilder()
+    builder.button(text=t("app.btn.edit_what"), callback_data="app:field:what")
+    builder.button(text=t("app.btn.edit_link"), callback_data="app:field:link")
+    builder.button(text=t("app.btn.edit_flow"), callback_data="app:field:flow")
+    builder.button(
+        text=t("app.btn.resubmit") if submitted else t("app.btn.submit"),
+        callback_data="app:submit",
+    )
+    builder.adjust(1)
+    return builder.as_markup()
+
+
+def application_prompt() -> InlineKeyboardMarkup:
+    """Кнопка под вопросом формы: вернуться к заявке, не потеряв введённое."""
+    builder = InlineKeyboardBuilder()
+    builder.button(text=t("app.btn.back"), callback_data="app:show")
+    builder.adjust(1)
+    return builder.as_markup()
+
+
 def cancel_only() -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
     builder.button(text=t("btn.cancel"), callback_data="nav:cancel")

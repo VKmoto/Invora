@@ -26,6 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from invora.bot import admin_keyboards as keyboards
 from invora.bot import admin_texts as texts
+from invora.bot import keyboards as merchant_keyboards
 from invora.bot import ui
 from invora.i18n import language, package_title, recipient, t
 from invora.bot.states import AdminForm
@@ -34,6 +35,7 @@ from invora.core.money import format_raw
 from invora.db.models import Merchant, MerchantStatus, WatchedKind
 from invora.services import admin as service
 from invora.services import vault as service_vault
+from invora.services.merchants import application_of
 
 logger = logging.getLogger(__name__)
 
@@ -415,12 +417,11 @@ async def receive_reject_reason(
     reason = reason[:500]
 
     actor = _admin_id(message)
-    await service.set_merchant_status(
-        session,
-        merchant,
-        MerchantStatus.SUSPENDED,
-        admin_id=actor,
-        reason=t("adm.audit.rejected", reason=reason),
+    # Состояние `rejected`, а не `suspended`: отклонённый может исправить
+    # заявку и отправить её заново, приостановленный — нет. Разница видна
+    # и в пульте, и в том, что человеку показывают.
+    await service.reject_application(
+        session, merchant, admin_id=actor, reason=reason
     )
     logger.warning(
         "владелец %s отклонил заявку мерчанта %s: %s", actor, merchant.id, reason
@@ -430,6 +431,9 @@ async def receive_reject_reason(
         message.bot,
         merchant,
         "moderation.rejected",
+        reply_markup=merchant_keyboards.application_entry(
+            filled=application_of(merchant).complete, rejected=True
+        ),
         reason=texts.esc(reason),
     )
     await state.clear()
@@ -1189,7 +1193,7 @@ def _enabled_networks(settings: Settings) -> set[str]:
 
 
 async def _notify_merchant(
-    bot, merchant: Merchant, key: str, **values: object
+    bot, merchant: Merchant, key: str, *, reply_markup=None, **values: object
 ) -> None:
     """Сообщить мерчанту решение по его заявке.
 
@@ -1207,7 +1211,9 @@ async def _notify_merchant(
     with language(recipient(merchant.language)):
         text = t(key, **values)
     try:
-        await bot.send_message(merchant.telegram_id, text)
+        await bot.send_message(
+            merchant.telegram_id, text, reply_markup=reply_markup
+        )
     except Exception as exc:  # noqa: BLE001 — уведомление не отменяет решение
         logger.warning(
             "мерчанту %s не отправлено уведомление по заявке: %s", merchant.id, exc

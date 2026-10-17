@@ -6,6 +6,7 @@ from aiogram import Router
 
 from invora.bot.handlers import (
     admin,
+    application,
     backup,
     keys,
     menu,
@@ -24,6 +25,8 @@ def build_router() -> Router:
 
     Порядок важен. `admin` идёт первым: у него команда `/admin` и свои
     callback-данные, и он не должен перехватываться обработчиками состояний.
+    `application` — сразу после: у него свои состояния и префикс кнопок `app:`,
+    и он единственный, до кого доходит мерчант без доступа (см. middleware).
     Дальше `menu`, чтобы команды не достались сценариям ввода.
     `payments` — перед `stats`: у поиска счёта своё состояние ввода, и оно
     должно обрабатываться раньше общих сценариев.
@@ -34,6 +37,7 @@ def build_router() -> Router:
     """
     root = Router(name="invora")
     root.include_router(admin.router)
+    root.include_router(application.router)
     root.include_router(backup.router)
     root.include_router(menu.router)
     root.include_router(wallets.router)

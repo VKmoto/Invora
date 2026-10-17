@@ -600,11 +600,52 @@ MESSAGES: dict[str, str] = {
     "alert.suspended": "⛔️ Access to the service is suspended.",
     "alert.pending": (
         "🕓 <b>Your request is under review</b>\n\n"
-        "We will look at your bot and the payment flow, then enable access. "
-        "The answer will come to this chat — no need to write again.\n\n"
+        "Access is opened by a person: we look at the bot and where the payments "
+        "will come from. That keeps criminal flows out before the first payment "
+        "rather than after it.\n\n"
         "<i>Usually this takes less than a day on business days.</i>"
     ),
-    "alert.pending_short": "Request under review: access opens after approval",
+    # --- Заявка на проверку (мерчант) -----------------------------------
+    "app.title": "🧾 <b>Request for review</b>",
+    "app.intro": (
+        "🧾 <b>Request for review</b>\n\n"
+        "So that we can open access, tell us about the service: what you sell, "
+        "a link to the bot or site, and how the flow works. That is three "
+        "short answers."
+    ),
+    "app.empty": "not filled in",
+    "app.line.what": "What you sell: {value}",
+    "app.line.link": "Link: {value}",
+    "app.line.flow": "How the flow works: {value}",
+    "app.submitted_at": "Submitted: {moment}",
+    "app.hint": "We review by hand: usually less than a day on business days.",
+    "app.ask.what": (
+        "What do you sell? One or two phrases: “access to a private channel”, "
+        "“a VPN subscription”, “in-game currency”."
+    ),
+    "app.ask.link": "Send a link: https://… or @botname.",
+    "app.ask.flow": "Describe the flow: what the buyer gets, how and when after payment.",
+    "app.btn.fill": "📝 Fill in the request",
+    "app.btn.show": "🧾 My request",
+    "app.btn.fix": "✏️ Fix and send again",
+    "app.btn.edit_what": "✏️ What I sell",
+    "app.btn.edit_link": "✏️ The link",
+    "app.btn.edit_flow": "✏️ The flow",
+    "app.btn.submit": "✅ Send the request",
+    "app.btn.resubmit": "✅ Send again",
+    "app.btn.back": "↩️ Back to the request",
+    "app.sent": (
+        "✅ <b>The request is sent</b>\n\n"
+        "The service owner will review it and answer in this chat. "
+        "Usually less than a day on business days."
+    ),
+    "app.sent_short": "Sent",
+    "app.unchanged": "Nothing has changed — there is no need to send it again.",
+    "app.closed": "The request is no longer filled in: access is already open or closed by the owner.",
+    "app.rejected_title": "⛔️ <b>The request was rejected</b>",
+    "app.rejected_reason": "Reason: {reason}",
+    "app.rejected_no_reason": "The reason was not given.",
+    "app.rejected_hint": "Fix the request and send it again — that is allowed.",
     "alert.suspended_short": "Access suspended",
     "alert.wallet_gone": "The wallet is no longer available — start again.",
     "alert.internal_error": "Internal error, please try again",
@@ -669,6 +710,22 @@ MESSAGES: dict[str, str] = {
         "credited, the payment needs a review"
     ),
     "err.billing.already_granted": "the package for this payment is already credited",
+    # --- Заявка: отказы, которые видит человек ---------------------------
+    "err.application.empty_what": (
+        "Write what you sell: without it the request cannot be reviewed."
+    ),
+    "err.application.empty_link": "A link is needed: https://… or @botname.",
+    "err.application.empty_flow": (
+        "Describe the flow: what the buyer gets, how and when after payment."
+    ),
+    "err.application.long_what": "Too long: up to {limit} characters.",
+    "err.application.long_flow": "Too long: up to {limit} characters.",
+    "err.application.bad_link": (
+        "The link was not recognised. Send https://… or @botname."
+    ),
+    "err.application.too_soon": (
+        "A request can be sent once a day. The next one is possible after {moment}."
+    ),
     # --- Записи, которые сохраняются и показываются потом ------------------
     "billing.reason.suspended": "the account is suspended",
     "billing.reason.free_used": "the free invoices are used up",
@@ -686,6 +743,8 @@ MESSAGES: dict[str, str] = {
     "adm.audit.requeued": "{event} for merchant {merchant}",
     "adm.audit.approved": "the moderation request was approved",
     "adm.audit.rejected": "the request was rejected: {reason}",
+    "adm.audit.application_first": "the request was sent by the merchant",
+    "adm.audit.application_updated": "the request was updated by the merchant",
     "adm.vault.adapters_failed": "the networks could not be built: {reason}",
     # --- Ошибки доставки вебхука ------------------------------------------
     "hook.error.url": "the URL was rejected: {reason}",
@@ -836,6 +895,7 @@ MESSAGES: dict[str, str] = {
         "👥 Merchants: <b>{total}</b> "
         "(active {active}, suspended {suspended})"
     ),
+    "adm.menu.rejected": "👥 Requests rejected: <b>{count}</b>",
     "adm.menu.wallets": "👛 Wallets active: <b>{count}</b>",
     "adm.menu.invoices": (
         "🧾 Invoices in progress: <b>{pending}</b>, paid in total: <b>{paid}</b>"
@@ -881,6 +941,12 @@ MESSAGES: dict[str, str] = {
     "adm.merchant.telegram": "Telegram: <code>{telegram_id}</code>",
     "adm.merchant.state": "State: {status} · plan: {plan}",
     "adm.merchant.created": "Joined: {moment}",
+    "adm.app.title": "🧾 <b>Request</b> — submitted {moment}",
+    "adm.app.what": "🧾 What they sell: {value}",
+    "adm.app.link": "🔗 Link: {value}",
+    "adm.app.flow": "🧵 Flow: {value}",
+    "adm.app.empty": "🧾 The request is not filled in: the merchant never sent it.",
+    "adm.app.rejected": "⛔️ Rejected: {reason}",
     "adm.merchant.wallets": "👛 Wallets: {count}",
     "adm.merchant.wallet_line": "   {mark} {network}/{asset} <code>{address}</code>",
     "adm.merchant.invoices": "🧾 Invoices: {total}, paid: {paid}",
@@ -919,6 +985,10 @@ MESSAGES: dict[str, str] = {
         "<b>#{number}</b> · {title}\n"
         "   <code>{telegram_id}</code> · requested {moment}"
     ),
+    "adm.pending.app_what": "\n   🧾 {value}",
+    "adm.pending.app_link": "\n   🔗 {value}",
+    "adm.pending.app_flow": "\n   🧵 {value}",
+    "adm.pending.app_empty": "\n   🧾 the request is not filled in",
     "adm.pending.approve": "✅ Approve #{number}",
     "adm.pending.reject": "⛔️ Reject #{number}",
     "adm.pending.not_found": "Request not found",
@@ -945,8 +1015,24 @@ MESSAGES: dict[str, str] = {
     ),
     "moderation.rejected": (
         "⛔️ <b>Your request is rejected</b>\n\n"
-        "Reason: {reason}"
+        "Reason: {reason}\n\n"
+        "Fix the request and send it again — that is allowed."
     ),
+    "adm.notice.application": (
+        "🆕 <b>New request</b>\n\n"
+        "Merchant: <b>{title}</b> (<code>{telegram_id}</code>)\n\n"
+        "🧾 What they sell: {what}\n"
+        "🔗 Link: {link}\n"
+        "🧵 Flow: {flow}"
+    ),
+    "adm.notice.application_updated": (
+        "✏️ <b>Request updated</b>\n\n"
+        "Merchant: <b>{title}</b> (<code>{telegram_id}</code>)\n\n"
+        "🧾 What they sell: {what}\n"
+        "🔗 Link: {link}\n"
+        "🧵 Flow: {flow}"
+    ),
+    "adm.notice.application_open": "📥 Request queue",
     # --- Админ-пульт: инвойсы ------------------------------------------
     "adm.invoices.empty": "🧾 <b>Invoices</b>\n\nNone yet.",
     "adm.invoices.title": "🧾 <b>Invoices</b> — {total} in total, page {page} of {pages}",

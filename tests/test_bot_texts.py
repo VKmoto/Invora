@@ -543,6 +543,20 @@ def _keyboard_samples() -> dict[str, tuple[InlineKeyboardMarkup, ...]]:
         "keyboards.unmatched_menu": many(
             keyboards.unmatched_menu([sample_transfer(1), sample_transfer(2)])
         ),
+        # Экран заявки: четыре состояния кнопки входа (пустая/заполненная ×
+        # ждёт/отклонена) и два вида отправки. Все они должны попасть
+        # в проверку, иначе «кнопка без обработчика» не увидит новых кнопок.
+        "keyboards.application_entry": many(
+            keyboards.application_entry(filled=False, rejected=False),
+            keyboards.application_entry(filled=True, rejected=False),
+            keyboards.application_entry(filled=False, rejected=True),
+            keyboards.application_entry(filled=True, rejected=True),
+        ),
+        "keyboards.application_menu": many(
+            keyboards.application_menu(submitted=False),
+            keyboards.application_menu(submitted=True),
+        ),
+        "keyboards.application_prompt": many(keyboards.application_prompt()),
         "admin_keyboards.admin_menu": many(
             admin_keyboards.admin_menu(),
             admin_keyboards.admin_menu(has_merchants=False),
@@ -556,6 +570,7 @@ def _keyboard_samples() -> dict[str, tuple[InlineKeyboardMarkup, ...]]:
             admin_keyboards.pending_list([], page=0, pages=1),
         ),
         "admin_keyboards.reject_prompt": many(admin_keyboards.reject_prompt()),
+        "admin_keyboards.pending_jump": many(admin_keyboards.pending_jump()),
         "admin_keyboards.invoices_list": many(
             admin_keyboards.invoices_list([], page=0, pages=2),
             admin_keyboards.invoices_list([], page=1, pages=2),

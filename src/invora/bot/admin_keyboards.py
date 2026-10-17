@@ -245,6 +245,21 @@ def reject_prompt() -> InlineKeyboardMarkup:
     return builder.as_markup()
 
 
+def pending_jump() -> InlineKeyboardMarkup:
+    """Кнопка под уведомлением о новой заявке: сразу в очередь.
+
+    Уведомление приходит владельцу в чат, но решение принимается в пульте.
+    Без кнопки путь «уведомление → /admin → Заявки» проходят только
+    дисциплинированные, а остальные заявки ждут в очереди без доступа.
+    """
+    builder = InlineKeyboardBuilder()
+    builder.button(
+        text=t("adm.notice.application_open"), callback_data="admin:pending:0"
+    )
+    builder.adjust(1)
+    return builder.as_markup()
+
+
 def confirm_status(*, merchant_id: int, target: str, page: int) -> InlineKeyboardMarkup:
     """Подтверждение опасного действия.
 
@@ -352,6 +367,9 @@ def vault_kind_prompt(*, network: str) -> InlineKeyboardMarkup:
 
 
 def _mark(row: MerchantRow) -> str:
-    return {"active": "✅", "suspended": "⏸", "blocked": "⛔️"}.get(
-        getattr(row.status, "value", str(row.status)), "❔"
-    )
+    return {
+        "active": "✅",
+        "suspended": "⏸",
+        "blocked": "⛔️",
+        "rejected": "🚫",
+    }.get(getattr(row.status, "value", str(row.status)), "❔")

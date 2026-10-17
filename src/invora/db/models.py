@@ -30,6 +30,12 @@ class MerchantStatus(str, enum.Enum):
     #: мерчанта: доступ открывает человек, а не регистрация, — это защита
     #: от криминальных потоков, и она стоит на входе (см. `get_or_create_merchant`).
     PENDING = "pending"
+    #: Заявку отклонили с причиной. ОТДЕЛЬНОЕ состояние, а не «приостановлен»,
+    #: по одной причине: отклонённый может исправить заявку и отправить её
+    #: заново, а приостановленный — нет. Слить их значило бы либо отнять
+    #: у человека возможность исправиться, либо пустить на паузу того, кого
+    #: остановил владелец, — а это разные вещи и разные следствия.
+    REJECTED = "rejected"
     ACTIVE = "active"
     SUSPENDED = "suspended"
     BLOCKED = "blocked"
@@ -235,6 +241,12 @@ class Merchant(TimestampMixin, Base):
     application_link: Mapped[str | None] = mapped_column(String(300), nullable=True)
     application_flow: Mapped[str | None] = mapped_column(Text, nullable=True)
     application_at: Mapped[datetime | None] = mapped_column(nullable=True)
+    #: Причина последнего отказа. Хранится затем, что решение модерации —
+    #: не разовое сообщение в чате, которое человек пролистает и потеряет:
+    #: заявку правят, глядя именно на неё. Живёт до следующего решения
+    #: (одобрение её стирает): «отклонён за одно, одобрен после другого» —
+    #: это два разных решения, и старая причина к новому отношения не имеет.
+    application_reject_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     title: Mapped[str | None] = mapped_column(String(255))
     webhook_url: Mapped[str | None] = mapped_column(String(2048))
     #: Зашифрованный webhook-секрет (Fernet). В открытом виде не хранится никогда.

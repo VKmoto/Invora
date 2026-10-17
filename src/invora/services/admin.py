@@ -20,12 +20,13 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from invora.i18n import t
+from invora.core.moments import format_moment
 from invora.db.models import (
     AuditLog,
     ChainCursor,
@@ -80,6 +81,8 @@ class ServiceSummary:
     merchants_total: int = 0
     merchants_active: int = 0
     merchants_suspended: int = 0
+    #: Отклонённые отдельно от приостановленных: это не «на паузе», а «не пустили».
+    merchants_rejected: int = 0
     wallets_active: int = 0
     invoices_pending: int = 0
     invoices_paid: int = 0
@@ -118,18 +121,28 @@ class MerchantRow:
 
 @dataclass(frozen=True, slots=True)
 class PendingRow:
-    """Заявка на модерацию: кто просится в сервис и когда пришёл.
+    """Заявка на модерацию: кто просится в сервис и что он о себе рассказал.
 
     Отдельная строка, а не `MerchantRow`: на экране заявок нужны только эти
-    четыре поля, а тянуть сюда кошельки, инвойсы и баланс значило бы делать
+    поля, а тянуть сюда кошельки, инвойсы и баланс значило бы делать
     на каждую ещё не одобренную заявку десяток запросов, которые некому
     показать.
+
+    САМА ЗАЯВКА ЗДЕСЬ НЕ ДЛЯ КРАСОТЫ. Пока её не было, владелец одобрял
+    по номеру и названию, то есть наугад, — ровно то, от чего вводилась
+    модерация. Поля необязательные: заявка могла не дойти (старая запись,
+    человек отправил только «что продаю»), и экран обязан это показать,
+    а не упасть.
     """
 
     id: int
     telegram_id: int
     title: str | None
     created_at: datetime | None
+    what: str | None = None
+    link: str | None = None
+    flow: str | None = None
+    submitted_at: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -303,6 +316,7 @@ async def service_summary(session: AsyncSession) -> ServiceSummary:
         merchants_active=by_status.get(MerchantStatus.ACTIVE, 0),
         merchants_suspended=by_status.get(MerchantStatus.SUSPENDED, 0)
         + by_status.get(MerchantStatus.BLOCKED, 0),
+        merchants_rejected=by_status.get(MerchantStatus.REJECTED, 0),
         wallets_active=wallets_active,
         invoices_pending=invoices_by_status.get(InvoiceStatus.PENDING, 0)
         + invoices_by_status.get(InvoiceStatus.PARTIAL, 0)
@@ -587,6 +601,10 @@ async def pending_page(
             telegram_id=merchant.telegram_id,
             title=merchant.title,
             created_at=merchant.created_at,
+            what=merchant.application_what,
+            link=merchant.application_link,
+            flow=merchant.application_flow,
+            submitted_at=merchant.application_at,
         )
         for merchant in rows
     ], total
@@ -603,12 +621,48 @@ async def set_merchant_status(
     """Приостановить или возобновить мерчанта, записав это в журнал."""
     previous = merchant.status
     merchant.status = status
+    # Причина отказа относится к ТЕКУЩЕМУ решению. Открыли доступ — значит,
+    # прежний отказ больше ничего не объясняет, и оставлять его на карточке
+    # значило бы показывать владельцу старую причину рядом с работающим
+    # мерчантом. История остаётся в журнале действий.
+    if status is MerchantStatus.ACTIVE:
+        merchant.application_reject_reason = None
     entry = await record_action(
         session,
         admin_id=admin_id,
         action=f"merchant.{status.value}",
         target=f"merchant:{merchant.id}",
         details=reason or t("adm.audit.was", status=previous.value),
+    )
+    entry.merchant_id = merchant.id
+
+
+async def reject_application(
+    session: AsyncSession,
+    merchant: Merchant,
+    *,
+    admin_id: int,
+    reason: str,
+) -> None:
+    """Отклонить заявку: доступ не открыт, причина сохранена.
+
+    СОСТОЯНИЕ `rejected`, а не `suspended`, и это не терминологическая
+    придирка. Приостановленный не может ничего: его остановил владелец.
+    Отклонённый может ИСПРАВИТЬ заявку и отправить её заново — на этом
+    держится обещание, написанное в руководстве и на витрине. Слить два
+    состояния в одно значило бы либо отнять у человека возможность
+    исправиться, либо пустить на паузу того, кого остановили намеренно.
+    """
+    merchant.status = MerchantStatus.REJECTED
+    # Длина ограничена там же, где вводится причина: она уходит и в журнал,
+    # и в сообщение, а простыня на десять экранов не читается ни там, ни там.
+    merchant.application_reject_reason = reason[:500]
+    entry = await record_action(
+        session,
+        admin_id=admin_id,
+        action="merchant.rejected",
+        target=f"merchant:{merchant.id}",
+        details=t("adm.audit.rejected", reason=merchant.application_reject_reason),
     )
     entry.merchant_id = merchant.id
 
@@ -672,20 +726,6 @@ async def chain_heads(settings) -> dict[str, int | None]:  # noqa: ANN001 — Se
             logger.warning("вершина цепи %s не получена: %s", adapter.network, exc)
             result[adapter.network] = None
     return result
-
-
-def format_moment(moment: datetime | None) -> str:
-    """Момент времени в виде, пригодном для телефона.
-
-    Время показывается в UTC с пометкой: владелец сервиса может быть в любом
-    часовом поясе, и молча показывать «своё» время — верный способ запутаться
-    при разборе инцидента.
-    """
-    if moment is None:
-        return "—"
-    if moment.tzinfo is None:
-        moment = moment.replace(tzinfo=timezone.utc)
-    return moment.astimezone(timezone.utc).strftime("%d.%m %H:%M UTC")
 
 
 async def invoice_page(

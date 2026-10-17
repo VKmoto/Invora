@@ -46,7 +46,34 @@ class AdminForm(StatesGroup):
     vault_label = State()
 
 
+class ApplicationForm(StatesGroup):
+    """Заявка на проверку: три поля, по одному вопросу на поле.
+
+    СВОЯ ГРУППА, а не переиспользование чужих: заявку заполняет человек,
+    который ещё не получил доступ, и его диалог не должен пересекаться
+    ни с одним сценарием мерчанта или пульта.
+    """
+
+    what = State()
+    link = State()
+    flow = State()
+
+
 class SupportForm(StatesGroup):
     """Обращение в поддержку: ждём текст, который уйдёт владельцу сервиса."""
 
     message = State()
+
+
+def state_name(value: object) -> str:
+    """Полное имя состояния строкой: `ApplicationForm:what`.
+
+    АИОГРАМ ХРАНИТ СОСТОЯНИЕ СТРОКОЙ (`FSMContext.get_state`), а проверки
+    подсовывают объект `State`. Функция приводит к одному виду: по имени
+    группы решается, пускать ли апдейт к форме заявки (см. middleware),
+    и от этого зависит, увидит человек экран или отказ.
+    """
+    name = getattr(value, "state", None)
+    if isinstance(name, str):
+        return name
+    return value if isinstance(value, str) else ""

@@ -16,9 +16,11 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 from aiogram import BaseMiddleware
-from aiogram.types import CallbackQuery, Message, TelegramObject
+from aiogram.types import TelegramObject, Update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from invora.bot import keyboards, texts, ui
+from invora.bot.states import state_name
 from invora.i18n import (
     current_language,
     language_of,
@@ -27,7 +29,7 @@ from invora.i18n import (
     t,
 )
 from invora.db.models import Merchant, MerchantStatus
-from invora.services.merchants import get_or_create_merchant
+from invora.services.merchants import application_of, get_or_create_merchant
 
 logger = logging.getLogger(__name__)
 
@@ -231,6 +233,13 @@ class MerchantMiddleware(BaseMiddleware):
     как `is_admin`, и по нему открывается админ-пульт. Список владельцев —
     `INVORA_ADMIN_TELEGRAM_IDS`; пустой список означает, что пульта нет ни
     у кого, и это безопасное состояние по умолчанию.
+
+    ДО ОДОБРЕНИЯ ДОСТУПНО РОВНО ОДНО — ФОРМА ЗАЯВКИ, и это исключение
+    осознанное. Мерчант в статусах «ждёт проверки» и «отклонён» не должен
+    попасть ни в меню, ни в кошелёк, ни в счёт: там ему нечего делать, а
+    каждая кнопка вела бы в отказ. Но и запирать его на глухом экране нельзя —
+    без заявки владельцу нечего проверять. Поэтому апдейты формы пропускаются,
+    а всё остальное получает один экран с одной кнопкой.
     """
 
     async def __call__(
@@ -276,25 +285,20 @@ class MerchantMiddleware(BaseMiddleware):
             # ошибки, ни строки — ошибки и не было. Нашлось при разборе
             # «бот не отвечает»: и «доступ приостановлен», и любой другой
             # отказ не доходили ни до кого.
-            target = (
-                getattr(event, "message", None)
-                or getattr(event, "callback_query", None)
-                or event
-            )
-            answer = getattr(target, "answer", None)
-            # «На проверке» и «приостановлен» — РАЗНЫЕ ответы. Человек, только
-            # что пришедший и ещё не проверенный, не должен читать «доступ
-            # приостановлен»: он решит, что его заблокировали, и уйдёт. Ему
-            # надо знать, что заявка принята и ждёт решения.
-            if merchant.status is MerchantStatus.PENDING:
-                if callable(answer):
-                    if isinstance(target, CallbackQuery):
-                        await answer(t("alert.pending_short"), show_alert=True)
-                    else:
-                        await answer(t("alert.pending"))
+            target = _explain_to(event)
+            if merchant.status in (MerchantStatus.PENDING, MerchantStatus.REJECTED):
+                state = data.get("state")
+                if await _application_update(target, state):
+                    data["merchant"] = merchant
+                    data["merchant_created"] = created
+                    return await handler(event, data)
+                await _drop_application_state(state)
+                await _show_application_gate(target, merchant)
                 return None
+
+            answer = getattr(target, "answer", None)
             if callable(answer):
-                if isinstance(event, CallbackQuery):
+                if _is_press(target):
                     await answer(t("alert.suspended_short"), show_alert=True)
                 else:
                     await answer(t("alert.suspended"))
@@ -303,3 +307,99 @@ class MerchantMiddleware(BaseMiddleware):
         data["merchant"] = merchant
         data["merchant_created"] = created
         return await handler(event, data)
+
+
+#: Префикс callback-данных формы заявки. Один на все её кнопки, чтобы
+#: middleware решал «пропустить» по одному признаку, а не по списку действий.
+APPLICATION_CALLBACK_PREFIX = "app:"
+
+
+def _explain_to(event: TelegramObject) -> TelegramObject:
+    """Кому отвечать: сообщению или нажатию, а не контейнеру `Update`.
+
+    В работе middleware получает именно контейнер, в проверках — сразу
+    сообщение или нажатие. Разворачиваем только контейнер: у нажатия есть
+    поле `message`, и «взять первое заполненное» ответило бы сообщению
+    вместо нажатия — то есть тостом там, где нужен экран, и наоборот.
+    """
+    if isinstance(event, Update):
+        kind = update_kind(event)
+        inner = getattr(event, kind, None) if kind else None
+        if inner is not None:
+            return inner
+    return event
+
+
+def _is_press(target: TelegramObject) -> bool:
+    """Нажатие ли это кнопки (а не сообщение)."""
+    return getattr(target, "message", None) is not None and hasattr(target, "data")
+
+
+def _in_application_form(value: object) -> bool:
+    return state_name(value).startswith("ApplicationForm")
+
+
+async def _application_state(state: object) -> str:
+    """Текущее состояние диалога строкой; пустая строка — состояния нет.
+
+    `FSMContext` отдаёт строку, заглушки в проверках — объект `State`;
+    `state_name` приводит и то, и другое к одному виду.
+    """
+    getter = getattr(state, "get_state", None)
+    if not callable(getter):
+        return ""
+    return state_name(await getter())
+
+
+async def _application_update(target: object, state: object) -> bool:
+    """Относится ли апдейт к форме заявки — единственному, что доступно до одобрения.
+
+    Два пути, и оба нужны. Нажатие узнаётся по префиксу кнопок. Текст узнаётся
+    по состоянию диалога: человек отвечает на вопрос формы, и никакого
+    callback в таком апдейте нет. Команды (`/start`, `/help`) формой не
+    считаются: они сбрасывают сценарий и показывают экран заявки заново —
+    иначе `/start` посреди заполнения уводил бы в меню, которого нет.
+    """
+    data = getattr(target, "data", None)
+    if isinstance(data, str) and data.startswith(APPLICATION_CALLBACK_PREFIX):
+        return True
+    if not _in_application_form(await _application_state(state)):
+        return False
+    text = getattr(target, "text", None)
+    return not (isinstance(text, str) and text.startswith("/"))
+
+
+async def _drop_application_state(state: object) -> None:
+    """Сбросить форму, если апдейт её не касается.
+
+    Без сброса человек, нажавший `/start` посреди заполнения, оставался бы
+    в состоянии вопроса: следующее обычное сообщение молча ушло бы в поле,
+    которого он уже не заполняет, а на экране об этом ни слова.
+    """
+    if not _in_application_form(await _application_state(state)):
+        return
+    clearer = getattr(state, "clear", None)
+    if callable(clearer):
+        await clearer()
+
+
+async def _show_application_gate(target: object, merchant: Merchant) -> None:
+    """Экран «заявка на проверке» или «заявка отклонена» с одной кнопкой."""
+    text = texts.application_gate_text(merchant)
+    filled = application_of(merchant).complete
+    markup = keyboards.application_entry(
+        filled=filled, rejected=merchant.status is MerchantStatus.REJECTED
+    )
+    logger.info(
+        "экран заявки: мерчант %s в статусе %s", merchant.id, merchant.status.value
+    )
+    message = getattr(target, "message", None)
+    if _is_press(target) and message is not None:
+        # Нажатие: правим тот же экран и гасим «крутилку» на кнопке.
+        await ui.safe_edit(message, text, markup)
+        answer = getattr(target, "answer", None)
+        if callable(answer):
+            await answer()
+        return
+    await ui.drop_incoming(target)
+    await ui.show_screen(target, text, markup)

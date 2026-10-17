@@ -8,18 +8,21 @@
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from invora.i18n import t
+from invora.i18n import DEFAULT_LANGUAGE, language, t
 from invora.chains import UnsupportedAddress, normalize_address
 from invora.core.assets import UnknownAsset, get_asset, is_verified
+from invora.core.moments import format_moment
 from invora.core.security import IssuedApiKey, SecretBox, generate_webhook_secret
 from invora.db.models import (
     ApiKey,
+    AuditLog,
     Invoice,
     InvoiceStatus,
     Merchant,
@@ -112,6 +115,205 @@ async def get_or_create_merchant(
         merchant.status.value,
     )
     return merchant, True
+
+
+# --- Заявка на проверку -----------------------------------------------------
+
+#: Пределы полей. Ограничены не для красоты: заявка показывается в очереди
+#: пульта вместе с соседними, а Telegram отказывает в сообщении длиннее 4096
+#: знаков. Без пределов пять заявок по «десять экранов» ломали бы экран,
+#: по которому владелец принимает решения.
+APPLICATION_WHAT_LIMIT = 300
+APPLICATION_LINK_LIMIT = 200
+APPLICATION_FLOW_LIMIT = 1000
+
+#: Не чаще одной отправки в сутки — правило владельца против спама.
+APPLICATION_RESUBMIT_INTERVAL = timedelta(days=1)
+
+#: Имя бота или канала Telegram: латиница, цифры и подчёркивание, от 5 до 32.
+_USERNAME = re.compile(r"^[A-Za-z][A-Za-z0-9_]{3,31}$")
+
+
+@dataclass(frozen=True, slots=True)
+class Application:
+    """Заявка: что продаётся, куда ведут платежи и как устроен поток.
+
+    Пустое поле — законное состояние (человек заполняет заявку по шагам),
+    поэтому пустые значения это `""`, а не `None`: сравнивать и показывать
+    их так проще, и «не заполнено» — это текст, а не отсутствие данных.
+    """
+
+    what: str = ""
+    link: str = ""
+    flow: str = ""
+
+    @property
+    def complete(self) -> bool:
+        return bool(self.what.strip() and self.link.strip() and self.flow.strip())
+
+
+@dataclass(frozen=True, slots=True)
+class ApplicationSaved:
+    """Что произошло при отправке: изменилось ли и было ли это впервые."""
+
+    application: Application
+    changed: bool
+    first: bool
+
+
+def application_of(merchant: Merchant) -> Application:
+    """Заявка, которая сейчас записана у мерчанта."""
+    return Application(
+        what=merchant.application_what or "",
+        link=merchant.application_link or "",
+        flow=merchant.application_flow or "",
+    )
+
+
+def clean_what(raw: str) -> str:
+    """«Что продаёте»: одна-две фразы. Пустое — не заявка, а отказ от неё."""
+    value = (raw or "").strip()
+    if not value:
+        raise MerchantError(t("err.application.empty_what"))
+    if len(value) > APPLICATION_WHAT_LIMIT:
+        raise MerchantError(t("err.application.long_what", limit=APPLICATION_WHAT_LIMIT))
+    return value
+
+
+def clean_flow(raw: str) -> str:
+    """Как устроен поток. Здесь нужен объём: по одной строке решение не принять."""
+    value = (raw or "").strip()
+    if not value:
+        raise MerchantError(t("err.application.empty_flow"))
+    if len(value) > APPLICATION_FLOW_LIMIT:
+        raise MerchantError(t("err.application.long_flow", limit=APPLICATION_FLOW_LIMIT))
+    return value
+
+
+def clean_link(raw: str) -> str:
+    """Ссылка на бота, канал или сайт.
+
+    Принимаются ДВЕ формы, и обе нормализуются к одной: `https://…` и имя
+    Telegram (`@bot`, `t.me/bot`, а также имя без собачки — так его чаще
+    и пишут). Нормализация нужна не для красоты: владелец открывает ссылку
+    из уведомления, и `@bot` без собачки в тексте превращается в «ник»,
+    который никуда не ведёт.
+    """
+    value = (raw or "").strip()
+    if not value:
+        raise MerchantError(t("err.application.empty_link"))
+    if len(value) > APPLICATION_LINK_LIMIT:
+        raise MerchantError(t("err.application.bad_link"))
+
+    lowered = value.lower()
+    # Ссылки Telegram разбираются ПЕРВЫМИ: `https://t.me/bot` — это тоже
+    # `https://`, и общая ветка ниже вернула бы её как сайт, а владелец
+    # в уведомлении увидел бы адрес, который не открывается в приложении.
+    for prefix in (
+        "https://t.me/",
+        "http://t.me/",
+        "https://telegram.me/",
+        "http://telegram.me/",
+        "https://www.t.me/",
+        "t.me/",
+        "telegram.me/",
+        "www.t.me/",
+    ):
+        if lowered.startswith(prefix):
+            # `t.me/bot/app` — ссылка на мини-приложение; имя бота в ней первое.
+            name = value[len(prefix) :].strip("/").split("/", 1)[0]
+            if _USERNAME.match(name):
+                return f"@{name}"
+            raise MerchantError(t("err.application.bad_link"))
+
+    if lowered.startswith(("https://", "http://")):
+        # Схема `http` тоже принимается: человек мог скопировать адрес из
+        # старой закладки, и отказ из-за буквы «s» выглядел бы придиркой.
+        # Приводим к `https` — так безопаснее и так открывается.
+        host = value.split("://", 1)[1]
+        if not host or "." not in host.split("/", 1)[0]:
+            raise MerchantError(t("err.application.bad_link"))
+        return f"https://{host}"
+
+    name = value[1:] if value.startswith("@") else value
+    if _USERNAME.match(name):
+        return f"@{name}"
+    raise MerchantError(t("err.application.bad_link"))
+
+
+def clean_application(*, what: str, link: str, flow: str) -> Application:
+    """Проверить все три поля сразу и собрать заявку."""
+    return Application(what=clean_what(what), link=clean_link(link), flow=clean_flow(flow))
+
+
+async def save_application(
+    session: AsyncSession,
+    merchant: Merchant,
+    application: Application,
+    *,
+    now: datetime | None = None,
+) -> ApplicationSaved:
+    """Записать заявку и решить, нужно ли о ней сообщать владельцу.
+
+    ТРИ ПРАВИЛА, согласованные с владельцем, и каждое живёт здесь, а не
+    в обработчике:
+
+    1. повторная отправка РАЗРЕШЕНА — человек мог изменить сервис;
+    2. если содержимое не изменилось, отправлять нечего: ни записи, ни
+       уведомления (иначе владелец получал бы «обновил заявку» без изменений);
+    3. не чаще одной отправки в сутки — на время, пока заявка ждёт решения.
+       Считается от ПРЕДЫДУЩЕЙ ОТПРАВКИ, поэтому только что отклонённый
+       мерчант может исправить заявку сразу: отказ — это решение, и ожидание
+       после него было бы наказанием за попытку.
+
+    Возвращает признак «изменилось»: уведомление владельцу отправляет
+    вызывающий, потому что у сервиса нет бота.
+    """
+    moment = now or utcnow()
+    previous = application_of(merchant)
+    first = merchant.application_at is None
+    if application == previous:
+        return ApplicationSaved(application=application, changed=False, first=first)
+
+    if merchant.status is MerchantStatus.PENDING and not first:
+        allowed_at = merchant.application_at + APPLICATION_RESUBMIT_INTERVAL
+        if moment < allowed_at:
+            raise MerchantError(
+                t("err.application.too_soon", moment=format_moment(allowed_at))
+            )
+
+    merchant.application_what = application.what
+    merchant.application_link = application.link
+    merchant.application_flow = application.flow
+    merchant.application_at = moment
+    # Заявку отклонили — значит, её исправили и прислали заново: она снова
+    # ждёт решения. Причина отказа остаётся в записи (она объясняет историю),
+    # но мерчант уже не в состоянии «отклонён»: он ждёт.
+    if merchant.status is MerchantStatus.REJECTED:
+        merchant.status = MerchantStatus.PENDING
+
+    # Журнал владельца: «когда заявку обновили» через месяц не восстановить
+    # ни из чата, ни из полей — там только последнее значение. Строка пишется
+    # по-русски: журнал читает владелец сервиса.
+    with language(DEFAULT_LANGUAGE):
+        details = t(
+            "adm.audit.application_first" if first else "adm.audit.application_updated"
+        )
+    session.add(
+        AuditLog(
+            actor=f"merchant:{merchant.id}",
+            action="application.submitted",
+            merchant_id=merchant.id,
+            meta={"target": f"merchant:{merchant.id}", "details": details},
+        )
+    )
+    await session.flush()
+    logger.info(
+        "мерчант %s отправил заявку (%s)",
+        merchant.id,
+        "впервые" if first else "обновление",
+    )
+    return ApplicationSaved(application=application, changed=True, first=first)
 
 
 # --- Кошельки ---------------------------------------------------------------

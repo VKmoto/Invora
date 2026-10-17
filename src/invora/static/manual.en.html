@@ -1635,15 +1635,20 @@ v1 = HMAC-SHA256(secret, "{t}.{raw request body}")</code></pre>
     and the API returns <code>403</code> with the code
     <code>merchant_pending</code> for any invoice creation. This is not a
     rejection: the request is waiting for a decision.
+    <b>We review the request</b>, so it has to be filled in: what you sell,
+    a link to the bot or site, and how the flow works — three short answers,
+    one button in the bot. Without it the owner has nothing to look at, and
+    the decision is postponed.
   </p>
   <table class="plain responsive">
     <thead><tr><th>What happens</th><th>What to do</th></tr></thead>
     <tbody>
-      <tr><th>Request under review</th><td>Wait. The answer comes to the same
-          chat; no need to write again. Usually less than a day on business
-          days.</td></tr>
-      <tr><th>Request rejected</th><td>The reason arrives in the chat. Fix it and
-          send the request again — resubmitting is allowed.</td></tr>
+      <tr><th>Request under review</th><td>Fill in the request in the bot if it
+          is not filled yet, then wait. The answer comes to the same chat; no
+          need to write again. Usually less than a day on business days.</td></tr>
+      <tr><th>Request rejected</th><td>The reason arrives in the chat and stays
+          on the request screen. Fix it and send the request again —
+          resubmitting is allowed, but not more than once a day.</td></tr>
       <tr><th>Access granted</th><td>Work as usual: keys and wallets.</td></tr>
       <tr><th>Paused</th><td>Invoices are not created, data is kept. Unpause
           where the pause was set.</td></tr>
