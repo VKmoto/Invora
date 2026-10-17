@@ -24,6 +24,28 @@ from invora.services.invoices import (
 router = APIRouter(prefix="/v1/invoices", tags=["invoices"])
 
 
+def _public(invoice: Invoice, address: str, request: Request) -> InvoiceResponse:
+    """Ответ по счёту, где адрес редиректа взят из САМОГО запроса.
+
+    Почему из запроса, а не из настройки: ссылку откроет телефон покупателя,
+    и вести она должна туда, где сервис реально доступен. Мерчант вызывает
+    нас по своему домену (возможно, через свой прокси) — значит и редирект
+    должен быть на этом домене. Явная настройка `public_base_url` остаётся
+    приоритетом для тех, кто задаёт адрес осознанно: `api_base_url` учитывает
+    и её, и запрос.
+    """
+    from invora.api.landing import api_base_url
+    from invora.core.config import get_settings
+
+    settings = get_settings()
+    return InvoiceResponse.from_invoice(
+        invoice,
+        address,
+        base_url=api_base_url(settings, request),
+        secret=settings.secret_key,
+    )
+
+
 async def _resolve_wallet(session, merchant: Merchant, network: str, symbol: str) -> Wallet:
     result = await session.execute(
         select(Wallet)
@@ -160,7 +182,7 @@ async def create_invoice_endpoint(
     # теория: кошелёк отключается в боте одной кнопкой, а клиент повторит
     # запрос как раз тогда, когда ответ не дошёл.
     address = await _address_of_invoice(session, invoice) or wallet.address
-    return InvoiceResponse.from_invoice(invoice, address)
+    return _public(invoice, address, request)
 
 
 async def _address_of_invoice(session, invoice: Invoice) -> str | None:  # noqa: ANN001
@@ -177,7 +199,7 @@ async def _address_of_invoice(session, invoice: Invoice) -> str | None:  # noqa:
 
 @router.get("/{public_id}", response_model=InvoiceResponse)
 async def get_invoice_endpoint(
-    public_id: str, session: SessionDep, merchant: MerchantDep
+    public_id: str, request: Request, session: SessionDep, merchant: MerchantDep
 ) -> InvoiceResponse:
     result = await session.execute(
         select(Invoice, Wallet.address)
@@ -191,12 +213,12 @@ async def get_invoice_endpoint(
             detail={"code": "invoice_not_found", "message": "инвойс не найден"},
         )
     invoice, address = row
-    return InvoiceResponse.from_invoice(invoice, address)
+    return _public(invoice, address, request)
 
 
 @router.post("/{public_id}/cancel", response_model=InvoiceResponse)
 async def cancel_invoice_endpoint(
-    public_id: str, session: SessionDep, merchant: MerchantDep
+    public_id: str, request: Request, session: SessionDep, merchant: MerchantDep
 ) -> InvoiceResponse:
     """Отменить счёт: он перестаёт ждать оплату, а занятая сумма освобождается.
 
@@ -229,11 +251,12 @@ async def cancel_invoice_endpoint(
             status_code=status.HTTP_409_CONFLICT,
             detail={"code": "invoice_not_cancellable", "message": str(exc)},
         ) from exc
-    return InvoiceResponse.from_invoice(invoice, address)
+    return _public(invoice, address, request)
 
 
 @router.get("", response_model=InvoiceListResponse)
 async def list_invoices_endpoint(
+    request: Request,
     session: SessionDep,
     merchant: MerchantDep,
     limit: Annotated[int, Query(ge=1, le=100)] = 20,
@@ -254,6 +277,6 @@ async def list_invoices_endpoint(
         .offset(offset)
     )
     items = [
-        InvoiceResponse.from_invoice(invoice, address) for invoice, address in result.all()
+        _public(invoice, address, request) for invoice, address in result.all()
     ]
     return InvoiceListResponse(items=items, total=total)

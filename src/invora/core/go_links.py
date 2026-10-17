@@ -102,6 +102,33 @@ def is_usable_base(base_url: str) -> bool:
     return host not in _UNUSABLE_HOSTS
 
 
+def go_links_map(
+    links, *, base_url: str, secret: str
+) -> dict[str, str]:  # noqa: ANN001 — список PaymentLink
+    """Ссылки-редиректы «кошелёк → адрес» для ответа API.
+
+    Отдельно от `redirect_buttons`: там пары (подпись, адрес) для кнопок,
+    а интеграции нужен словарь по ключу кошелька — ТЕ ЖЕ ключи, что в `links`,
+    чтобы мерчант брал `links[key]` и `links_go[key]` одним именем.
+
+    Базовый адрес приходит снаружи и должен быть тем, по которому мерчант
+    реально вызвал сервис (см. `api_base_url`): ссылка с локальным адресом
+    не откроется у покупателя, а починить это мерчант не может.
+    Непригодный адрес — пустой словарь, а не мёртвые ссылки.
+    """
+    from invora.core.payment_links import scheme_links
+
+    if not is_usable_base(base_url):
+        logger.warning(
+            "ссылки-редиректы не отданы: адрес сервиса непригоден (%r)", base_url
+        )
+        return {}
+    return {
+        link.wallet: go_url(base_url, link.url, secret=secret)
+        for link in scheme_links(list(links))
+    }
+
+
 def redirect_buttons(
     links, *, base_url: str, secret: str
 ) -> list[tuple[str, str]]:  # noqa: ANN001 — список PaymentLink

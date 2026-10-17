@@ -12,6 +12,31 @@ from invora.core.payment_links import invoice_links, links_as_dict
 from invora.db.models import Invoice
 
 
+def _go_links_for(*, base_url: str, secret: str, links: dict[str, str]) -> dict[str, str]:
+    """https-ссылки нашего редиректа для схем из `links`.
+
+    Считаются из уже готовых ссылок, а не из счёта заново: одна сборка ссылок
+    на ответ, и `links_go` физически не может разойтись с `links`.
+    Пустой адрес или локальный хост — пустой словарь (см. `core.go_links`).
+    """
+    from invora.core.go_links import encode_target, is_usable_base, go_url
+
+    if not is_usable_base(base_url):
+        return {}
+    scheme_links = {
+        key: url
+        for key, url in links.items()
+        if not url.lower().startswith(("http://", "https://"))
+    }
+    result: dict[str, str] = {}
+    for key, url in scheme_links.items():
+        try:
+            result[key] = go_url(base_url, url, secret=secret)
+        except Exception:  # noqa: BLE001 — схема вне белого списка: без ссылки
+            continue
+    return result
+
+
 def _links_for(invoice: Invoice, address: str) -> dict[str, str]:
     """Ссылки на оплату для ответа API.
 
@@ -89,10 +114,27 @@ class InvoiceResponse(BaseModel):
     #: и для текста сообщения; кнопкой в Telegram их поставить нельзя,
     #: для этого в наборе есть https-ссылки кошельков.
     links: dict[str, str] = {}
+    #: Те же ссылки, но https-адресами НАШЕГО редиректа (`/go/<токен>`),
+    #: которые уводят в кошелёк. Зачем: схему (`ethereum:`, `trust://`,
+    #: `solana:`) бот мерчанта не может поставить кнопкой — Telegram её
+    #: не принимает. Готовая https-ссылка ставится, а редирект открывает
+    #: кошелёк. Ключи те же, что в `links`. Пустой словарь означает, что
+    #: адрес сервиса неизвестен или локальный: собрать рабочую кнопку
+    #: в этом случае нельзя, и честнее не отдавать ссылку вовсе.
+    links_go: dict[str, str] = {}
 
     @classmethod
-    def from_invoice(cls, invoice: Invoice, address: str) -> InvoiceResponse:
+    def from_invoice(
+        cls,
+        invoice: Invoice,
+        address: str,
+        *,
+        base_url: str = "",
+        secret: str = "",
+    ) -> InvoiceResponse:
+        """Ответ по счёту. `base_url` — адрес, по которому вызвали сервис."""
         decimals = invoice.decimals
+        links = _links_for(invoice, address)
         return cls(
             public_id=invoice.public_id,
             status=invoice.status.value,
@@ -114,7 +156,8 @@ class InvoiceResponse(BaseModel):
             expires_at=invoice.expires_at,
             paid_at=invoice.paid_at,
             created_at=invoice.created_at,
-            links=_links_for(invoice, address),
+            links=links,
+            links_go=_go_links_for(base_url=base_url, secret=secret, links=links),
         )
 
 
