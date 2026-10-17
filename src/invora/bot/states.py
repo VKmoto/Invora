@@ -37,6 +37,9 @@ class AdminForm(StatesGroup):
 
     bind_invoice = State()
     search_invoice = State()
+    #: Причина отклонения заявки: отказ без неё необъясним, поэтому текст
+    #: спрашивается отдельным шагом, а не выводится из нажатия кнопки.
+    reject_reason = State()
     #: Добавление запоминаемого адреса: сеть, адрес, подпись.
     vault_network = State()
     vault_address = State()

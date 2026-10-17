@@ -50,6 +50,12 @@ from invora.services.webhooks import requeue_delivery
 #: кнопки: влезает на экран телефона, не превращаясь в список мелких кнопок.
 MERCHANTS_PER_PAGE = 8
 
+#: Сколько заявок на модерацию на страницу. Меньше, чем мерчантов, и это
+#: не случайность: на каждую заявку приходится ДВЕ кнопки действий, а восемь
+#: таких пар превращают экран в россыпь мелких кнопок, где «Одобрить» и
+#: «Отклонить» соседнего человека нажимаются по ошибке.
+PENDING_PER_PAGE = 5
+
 logger = logging.getLogger(__name__)
 
 
@@ -108,6 +114,22 @@ class MerchantRow:
     invoices: int = 0
     paid: int = 0
     balance_minor: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class PendingRow:
+    """Заявка на модерацию: кто просится в сервис и когда пришёл.
+
+    Отдельная строка, а не `MerchantRow`: на экране заявок нужны только эти
+    четыре поля, а тянуть сюда кошельки, инвойсы и баланс значило бы делать
+    на каждую ещё не одобренную заявку десяток запросов, которые некому
+    показать.
+    """
+
+    id: int
+    telegram_id: int
+    title: str | None
+    created_at: datetime | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -523,6 +545,51 @@ async def merchant_card(session: AsyncSession, merchant_id: int) -> MerchantCard
         ledger=ledger,
         last_actions=actions,
     )
+
+
+async def pending_count(session: AsyncSession) -> int:
+    """Сколько заявок ждёт решения.
+
+    Отдельным запросом, а не полем сводки: счётчик нужен подписи кнопки,
+    и сводка не обязана пересчитываться целиком ради одной цифры.
+    """
+    return (
+        await session.scalar(
+            select(_count(Merchant.id)).where(Merchant.status == MerchantStatus.PENDING)
+        )
+        or 0
+    )
+
+
+async def pending_page(
+    session: AsyncSession, *, page: int = 0, per_page: int = PENDING_PER_PAGE
+) -> tuple[list[PendingRow], int]:
+    """Страница заявок на модерацию.
+
+    СТАРЫЕ СВЕРХУ, в отличие от списка мерчантов. Разница осознанная: в списке
+    мерчантов интересно, кто пришёл последним, а здесь сверху должен быть тот,
+    кто ждёт дольше всех — он сидит без доступа дольше всех, и именно его
+    заявка уже неприлично старая.
+    """
+    total = await pending_count(session)
+    rows = (
+        await session.execute(
+            select(Merchant)
+            .where(Merchant.status == MerchantStatus.PENDING)
+            .order_by(Merchant.created_at, Merchant.id)
+            .offset(max(0, page) * per_page)
+            .limit(per_page)
+        )
+    ).scalars()
+    return [
+        PendingRow(
+            id=merchant.id,
+            telegram_id=merchant.telegram_id,
+            title=merchant.title,
+            created_at=merchant.created_at,
+        )
+        for merchant in rows
+    ], total
 
 
 async def set_merchant_status(

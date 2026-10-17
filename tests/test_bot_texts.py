@@ -353,6 +353,7 @@ def _row_stubs():
     from invora.services.admin import (
         FailedDelivery,
         MerchantRow,
+        PendingRow,
         QueueState,
         UnmatchedRow,
     )
@@ -364,6 +365,14 @@ def _row_stubs():
         title="Клиент",
         status=MerchantStatus.ACTIVE,
         plan="free",
+        created_at=utcnow(),
+    )
+    # Заявка на модерацию: на неё приходится по две кнопки, и обе обязаны
+    # попасть в проверку соответствия обработчикам.
+    pending = PendingRow(
+        id=1,
+        telegram_id=1,
+        title="Клиент",
         created_at=utcnow(),
     )
     unmatched = UnmatchedRow(
@@ -408,7 +417,7 @@ def _row_stubs():
         is_active=True,
         created_at=utcnow(),
     )
-    return merchant, unmatched, queue, watched
+    return merchant, pending, unmatched, queue, watched
 
 
 def _payment_stubs():
@@ -452,7 +461,7 @@ def _keyboard_samples() -> dict[str, tuple[InlineKeyboardMarkup, ...]]:
     """
     from invora.bot import admin_keyboards
 
-    merchant, unmatched, queue, watched = _row_stubs()
+    merchant, pending, unmatched, queue, watched = _row_stubs()
     invoice, payment_row = _payment_stubs()
     catalog = packages()
     configured = sample_merchant(webhook_url="https://a.example/hook")
@@ -537,7 +546,16 @@ def _keyboard_samples() -> dict[str, tuple[InlineKeyboardMarkup, ...]]:
         "admin_keyboards.admin_menu": many(
             admin_keyboards.admin_menu(),
             admin_keyboards.admin_menu(has_merchants=False),
+            # Счётчик заявок: подпись кнопки меняется, и вариант с ненулевым
+            # счётчиком обязан попасть в проверку так же, как нулевой.
+            admin_keyboards.admin_menu(pending_total=3),
         ),
+        "admin_keyboards.pending_list": many(
+            admin_keyboards.pending_list([pending], page=0, pages=2),
+            admin_keyboards.pending_list([pending], page=1, pages=2),
+            admin_keyboards.pending_list([], page=0, pages=1),
+        ),
+        "admin_keyboards.reject_prompt": many(admin_keyboards.reject_prompt()),
         "admin_keyboards.invoices_list": many(
             admin_keyboards.invoices_list([], page=0, pages=2),
             admin_keyboards.invoices_list([], page=1, pages=2),

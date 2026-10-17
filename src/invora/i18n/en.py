@@ -677,6 +677,8 @@ MESSAGES: dict[str, str] = {
     "adm.audit.credited": "credited {amount}, {note}",
     "adm.audit.bound": "to invoice {invoice} ({kind})",
     "adm.audit.requeued": "{event} for merchant {merchant}",
+    "adm.audit.approved": "the moderation request was approved",
+    "adm.audit.rejected": "the request was rejected: {reason}",
     "adm.vault.adapters_failed": "the networks could not be built: {reason}",
     # --- Ошибки доставки вебхука ------------------------------------------
     "hook.error.url": "the URL was rejected: {reason}",
@@ -900,6 +902,44 @@ MESSAGES: dict[str, str] = {
         "The action goes to the console journal."
     ),
     "adm.status.done": "Done",
+    # --- Админ-пульт: очередь заявок на модерацию -----------------------
+    "adm.pending": "👥 Requests ({count})",
+    "adm.pending.empty": "👥 <b>Moderation requests</b>\n\nNo requests.",
+    "adm.pending.title": (
+        "👥 <b>Moderation requests</b> — {total} in total, page {page} of {pages}"
+    ),
+    "adm.pending.item": (
+        "<b>#{number}</b> · {title}\n"
+        "   <code>{telegram_id}</code> · requested {moment}"
+    ),
+    "adm.pending.approve": "✅ Approve #{number}",
+    "adm.pending.reject": "⛔️ Reject #{number}",
+    "adm.pending.not_found": "Request not found",
+    "adm.pending.already": "The request has already been handled",
+    "adm.pending.approved": "Approved",
+    "adm.pending.rejected_note": (
+        "✅ Request <b>#{number}</b> was rejected, the reason was sent to the merchant."
+    ),
+    "adm.pending.ask_reason": (
+        "⛔️ <b>Rejecting the request</b>\n\n"
+        "Merchant: <b>{title}</b> (<code>{telegram_id}</code>)\n\n"
+        "Send the reason for the rejection. It goes to the merchant and to the "
+        "journal: a rejection without a reason explains nothing and the person "
+        "cannot tell what to fix."
+    ),
+    "adm.pending.reason_empty": (
+        "The reason cannot be empty. Send the text — without it the rejection "
+        "explains nothing."
+    ),
+    "moderation.approved": (
+        "✅ <b>Your request is approved</b>\n\n"
+        "The service owner has opened access for you. You can start: add "
+        "a wallet and issue your first invoice."
+    ),
+    "moderation.rejected": (
+        "⛔️ <b>Your request is rejected</b>\n\n"
+        "Reason: {reason}"
+    ),
     # --- Админ-пульт: инвойсы ------------------------------------------
     "adm.invoices.empty": "🧾 <b>Invoices</b>\n\nNone yet.",
     "adm.invoices.title": "🧾 <b>Invoices</b> — {total} in total, page {page} of {pages}",

@@ -25,6 +25,7 @@ from invora.services.admin import (
     MerchantCard,
     MerchantRow,
     NetworkState,
+    PendingRow,
     QueueState,
     ServiceSummary,
     UnmatchedRow,
@@ -272,6 +273,62 @@ def merchant_card_text(card: MerchantCard) -> str:
                 )
             )
     return "\n".join(lines)
+
+
+def pending_text(
+    rows: list[PendingRow],
+    *,
+    page: int,
+    total: int,
+    pages: int,
+    note: str = "",
+) -> str:
+    """Экран заявок на модерацию.
+
+    Пустой список — обычное состояние, а не ошибка: экран обязан это сказать,
+    иначе «ничего нет» неотличимо от «не догрузилось».
+
+    `note` — строка о только что выполненном действии. Она нужна после отказа:
+    причина вводится текстом, подтверждение приходит новой репликой, и без
+    него владелец не видит, что его сообщение вообще что-то сделало.
+    """
+    if rows:
+        lines = [
+            t("adm.pending.title", total=total, page=page + 1, pages=max(1, pages)),
+            "",
+        ]
+        for row in rows:
+            # Название приходит от человека, то есть извне: без экранирования
+            # оно сломает разметку всего экрана, а не только своей строки.
+            lines.append(
+                t(
+                    "adm.pending.item",
+                    number=row.id,
+                    title=esc(row.title or t("adm.merchant.unnamed")),
+                    telegram_id=row.telegram_id,
+                    moment=format_moment(row.created_at),
+                )
+            )
+        body = "\n".join(lines)
+    else:
+        body = t("adm.pending.empty")
+    if note:
+        return f"{note}\n\n{body}"
+    return body
+
+
+def reject_prompt_text(row: PendingRow) -> str:
+    """Почему спрашиваем причину, а не отклоняем сразу.
+
+    Отказ без причины мерчант прочитает как «непонятно что», а журнал — как
+    «доступ закрыли и не записали почему». Причина нужна обоим, поэтому она
+    здесь обязательна, а не «если есть».
+    """
+    return t(
+        "adm.pending.ask_reason",
+        title=esc(row.title or t("adm.merchant.unnamed")),
+        telegram_id=row.telegram_id,
+    )
 
 
 def confirm_status_text(row: MerchantRow, *, target: str) -> str:

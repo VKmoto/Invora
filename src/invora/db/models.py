@@ -26,6 +26,10 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 
 class MerchantStatus(str, enum.Enum):
+    #: Заявка ждёт решения владельца сервиса. Первое состояние нового
+    #: мерчанта: доступ открывает человек, а не регистрация, — это защита
+    #: от криминальных потоков, и она стоит на входе (см. `get_or_create_merchant`).
+    PENDING = "pending"
     ACTIVE = "active"
     SUSPENDED = "suspended"
     BLOCKED = "blocked"

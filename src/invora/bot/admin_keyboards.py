@@ -17,16 +17,26 @@ from aiogram.types import InlineKeyboardMarkup
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from invora.i18n import package_title, t
-from invora.services.admin import MerchantRow
+from invora.services.admin import MerchantRow, PendingRow
 
 #: Сколько кнопок-строк с мерчантами помещается на странице.
 MERCHANTS_PER_PAGE = 8
 
 
-def admin_menu(*, has_merchants: bool = True) -> InlineKeyboardMarkup:
+def admin_menu(
+    *, has_merchants: bool = True, pending_total: int = 0
+) -> InlineKeyboardMarkup:
+    """Меню пульта.
+
+    Счётчик заявок стоит в подписи кнопки, а не отдельной строкой экрана:
+    о неразобранной заявке надо узнать ДО того, как открыл раздел, иначе
+    напоминание не работает. Ноль тоже показывается — пустая кнопка выглядит
+    как «счётчика нет», а «Заявки (0)» отвечает на вопрос честно.
+    """
     builder = InlineKeyboardBuilder()
     if has_merchants:
         builder.button(text=t("adm.merchants"), callback_data="admin:merchants:0")
+    builder.button(text=t("adm.pending", count=pending_total), callback_data="admin:pending:0")
     builder.button(text=t("adm.invoices"), callback_data="admin:invoices:0")
     builder.button(text=t("adm.unmatched"), callback_data="admin:unmatched:0")
     builder.button(text=t("adm.queue"), callback_data="admin:queue")
@@ -184,6 +194,53 @@ def merchant_card(*, merchant_id: int, is_active: bool, page: int) -> InlineKeyb
         )
     builder.button(text=t("adm.credit"), callback_data=f"admin:credit:{merchant_id}")
     builder.button(text=t("adm.to_list"), callback_data=f"admin:merchants:{page}")
+    builder.adjust(1)
+    return builder.as_markup()
+
+
+def pending_list(rows: list[PendingRow], *, page: int, pages: int) -> InlineKeyboardMarkup:
+    """Заявки на модерацию: по две кнопки на каждую.
+
+    Номер заявки есть и в подписи, и в callback: подпись отвечает на вопрос
+    «кого я сейчас одобряю», а номер в данных — на вопрос «к кому относится
+    нажатие», и второе не выводится из текста кнопки никогда.
+    """
+    builder = InlineKeyboardBuilder()
+    for row in rows:
+        builder.button(
+            text=t("adm.pending.approve", number=row.id),
+            callback_data=f"admin:approve:{row.id}",
+        )
+        builder.button(
+            text=t("adm.pending.reject", number=row.id),
+            callback_data=f"admin:reject:{row.id}",
+        )
+    if rows:
+        # Пара «одобрить/отклонить» в одной строке: так видно, что эти две
+        # кнопки относятся к одному человеку, а не к соседним.
+        builder.adjust(2)
+
+    navigation = InlineKeyboardBuilder()
+    if page > 0:
+        navigation.button(text="◀️", callback_data=f"admin:pending:{page - 1}")
+    if page + 1 < pages:
+        navigation.button(text="▶️", callback_data=f"admin:pending:{page + 1}")
+    navigation.button(text=t("adm.to_console"), callback_data="admin:main")
+    navigation.adjust(2, 1)
+    builder.attach(navigation)
+    return builder.as_markup()
+
+
+def reject_prompt() -> InlineKeyboardMarkup:
+    """Кнопка на случай, когда причину передумали писать.
+
+    Только «Отмена»: с этого экрана ещё ничего не случилось, и других действий
+    здесь быть не может. Отмена ведёт обратно в очередь, а не в меню пульта —
+    владелец разбирает заявки подряд, и возвращать его на сводку значило бы
+    заставлять идти обратно тем же путём.
+    """
+    builder = InlineKeyboardBuilder()
+    builder.button(text=t("adm.cancel"), callback_data="admin:pending:0")
     builder.adjust(1)
     return builder.as_markup()
 

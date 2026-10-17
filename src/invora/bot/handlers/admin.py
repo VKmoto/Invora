@@ -27,7 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from invora.bot import admin_keyboards as keyboards
 from invora.bot import admin_texts as texts
 from invora.bot import ui
-from invora.i18n import package_title, t
+from invora.i18n import language, package_title, recipient, t
 from invora.bot.states import AdminForm
 from invora.core.config import Settings
 from invora.core.money import format_raw
@@ -258,6 +258,198 @@ async def apply_status_change(
         ),
     )
     await callback.answer(t("adm.status.done"))
+
+
+@router.callback_query(F.data.startswith("admin:pending:"))
+async def show_pending(
+    callback: CallbackQuery, session: AsyncSession, state: FSMContext, is_admin: bool
+) -> None:
+    """Очередь заявок на модерацию.
+
+    Состояние сбрасывается: сюда ведёт и «Отмена» в запросе причины, и обычное
+    возвращение из очереди. Без сброса начатый отказ продолжал бы ждать текст,
+    и следующее обычное сообщение владельца молча ушло бы в причину отказа,
+    а само сообщение — в никуда (та же ошибка уже была в сценарии адресов).
+    """
+    if not is_admin or callback.message is None:
+        await callback.answer(t("alert.unavailable"), show_alert=True)
+        return
+    await state.clear()
+    page = _page_of(callback.data.rsplit(":", 1)[1])
+    await _render_pending(callback.message, session, page)
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("admin:approve:"))
+async def approve_pending(
+    callback: CallbackQuery, session: AsyncSession, is_admin: bool
+) -> None:
+    """Одобрить заявку: открыть доступ и сказать об этом мерчанту.
+
+    Действие выполняется сразу, без подтверждения, в отличие от приостановки:
+    оно возвращает человеку доступ, а не отбирает его, и ошибиться здесь
+    не страшно — приостановка стоит рядом и всегда доступна.
+    """
+    if not is_admin or callback.message is None:
+        await callback.answer(t("alert.unavailable"), show_alert=True)
+        return
+    merchant = await session.get(Merchant, _id_of(callback.data.rsplit(":", 1)[1]))
+    if merchant is None:
+        await callback.answer(t("adm.pending.not_found"), show_alert=True)
+        return
+    if merchant.status is not MerchantStatus.PENDING:
+        # Заявку уже разобрали, а кнопка пришла из старого сообщения. Молча
+        # переводить в «активен» того, кого только что приостановили, значило
+        # бы дать просроченной кнопке право отменять свежее решение.
+        await callback.answer(t("adm.pending.already"), show_alert=True)
+        return
+
+    actor = _admin_id(callback)
+    await service.set_merchant_status(
+        session,
+        merchant,
+        MerchantStatus.ACTIVE,
+        admin_id=actor,
+        reason=t("adm.audit.approved"),
+    )
+    logger.warning("владелец %s одобрил заявку мерчанта %s", actor, merchant.id)
+    # Фиксация до уведомления: доступ должен быть открыт, даже если отправить
+    # сообщение не выйдет. Обратный порядок означал бы «мерчант поздравлён,
+    # а статус откатился вместе с упавшей отправкой» — см. пояснение в vault_credit.
+    await session.commit()
+    await _notify_merchant(callback.bot, merchant, "moderation.approved")
+    await callback.answer(t("adm.pending.approved"))
+    await _render_pending(callback.message, session, 0)
+
+
+@router.callback_query(F.data.startswith("admin:reject:"))
+async def ask_reject_reason(
+    callback: CallbackQuery, session: AsyncSession, state: FSMContext, is_admin: bool
+) -> None:
+    """Отклонить заявку: сначала причина, потом отказ.
+
+    Причина обязательна, поэтому она спрашивается отдельным шагом, а не
+    подставляется из готовых вариантов: «нарушение правил» — это не ответ
+    человеку, который не понимает, что произошло.
+    """
+    if not is_admin or callback.message is None:
+        await callback.answer(t("alert.unavailable"), show_alert=True)
+        return
+    merchant = await session.get(Merchant, _id_of(callback.data.rsplit(":", 1)[1]))
+    if merchant is None:
+        await callback.answer(t("adm.pending.not_found"), show_alert=True)
+        return
+    if merchant.status is not MerchantStatus.PENDING:
+        await callback.answer(t("adm.pending.already"), show_alert=True)
+        return
+
+    row = service.PendingRow(
+        id=merchant.id,
+        telegram_id=merchant.telegram_id,
+        title=merchant.title,
+        created_at=merchant.created_at,
+    )
+    await state.set_state(AdminForm.reject_reason)
+    # Номер, а не сам объект: между экраном и ответом объект мог устареть,
+    # а «отклонить не того» — это отказ не тому человеку.
+    await state.update_data(admin_merchant_id=merchant.id)
+    await ui.safe_edit(
+        callback.message,
+        texts.reject_prompt_text(row),
+        keyboards.reject_prompt(),
+    )
+    await callback.answer()
+
+
+@router.message(StateFilter(AdminForm.reject_reason), F.text, ~F.text.startswith("/"))
+async def receive_reject_reason(
+    message: Message,
+    state: FSMContext,
+    session: AsyncSession,
+    is_admin: bool,
+) -> None:
+    """Принять причину отказа и закрыть заявку.
+
+    Пустую причину не принимаем и состояние НЕ сбрасываем: причину можно
+    прислать снова, а переспрашивать экран заявки с начала — это потерянный
+    шаг и лишнее нажатие.
+    """
+    await ui.drop_incoming(message)
+    if not is_admin:
+        await state.clear()
+        return
+
+    data = await state.get_data()
+    merchant_id = data.get("admin_merchant_id")
+    if merchant_id is None:
+        await state.clear()
+        await ui.finish_scenario(
+            message,
+            t("alert.session_expired"),
+            reply_markup=keyboards.back_to_admin(),
+        )
+        return
+
+    merchant = await session.get(Merchant, int(merchant_id))
+    if merchant is None or merchant.status is not MerchantStatus.PENDING:
+        await state.clear()
+        await ui.finish_scenario(
+            message,
+            t("adm.pending.already"),
+            reply_markup=keyboards.back_to_admin(),
+        )
+        return
+
+    reason = (message.text or "").strip()
+    if not reason:
+        # Приглашение причины остаётся: сценарий не оборван, его просто
+        # продолжили пустым сообщением.
+        await ui.say(
+            message,
+            t("adm.pending.reason_empty"),
+            reply_markup=keyboards.reject_prompt(),
+        )
+        return
+    # Причина сохраняется в журнал и уходит в сообщение, поэтому длина
+    # ограничена: простыня на десять экранов не читается ни там, ни там.
+    reason = reason[:500]
+
+    actor = _admin_id(message)
+    await service.set_merchant_status(
+        session,
+        merchant,
+        MerchantStatus.SUSPENDED,
+        admin_id=actor,
+        reason=t("adm.audit.rejected", reason=reason),
+    )
+    logger.warning(
+        "владелец %s отклонил заявку мерчанта %s: %s", actor, merchant.id, reason
+    )
+    await session.commit()
+    await _notify_merchant(
+        message.bot,
+        merchant,
+        "moderation.rejected",
+        reason=texts.esc(reason),
+    )
+    await state.clear()
+    # Возврат в очередь, а не в сводку: заявок обычно несколько, и разбирают
+    # их подряд. Подтверждение идёт первой строкой того же экрана — иначе
+    # отправленный текст причины выглядел бы как «ничего не произошло».
+    per_page = service.PENDING_PER_PAGE
+    rows, total = await service.pending_page(session, page=0, per_page=per_page)
+    pages = max(1, (total + per_page - 1) // per_page)
+    await ui.finish_scenario(
+        message,
+        texts.pending_text(
+            rows,
+            page=0,
+            total=total,
+            pages=pages,
+            note=t("adm.pending.rejected_note", number=merchant.id),
+        ),
+        reply_markup=keyboards.pending_list(rows, page=0, pages=pages),
+    )
 
 
 @router.callback_query(F.data == "admin:journal")
@@ -862,10 +1054,16 @@ async def _render_menu(message: Message, session: AsyncSession) -> None:
     к лишнему сообщению в переписке. Найдено тестом.
     """
     summary = await service.service_summary(session)
+    # Счётчик считается отдельно от сводки: он нужен подписи кнопки, и его
+    # отсутствие не должно мешать сводке рисоваться.
+    pending_total = await service.pending_count(session)
     await ui.show_screen(
         message,
         texts.admin_menu_text(summary),
-        keyboards.admin_menu(has_merchants=summary.merchants_total > 0),
+        keyboards.admin_menu(
+            has_merchants=summary.merchants_total > 0,
+            pending_total=pending_total,
+        ),
     )
 
 
@@ -945,6 +1143,20 @@ async def credit_package(
     await callback.answer(t("adm.package.credited"))
 
 
+async def _render_pending(message: Message, session: AsyncSession, page: int) -> None:
+    """Экран очереди заявок. Номер страницы приходит из callback, поэтому
+    ограничивается по фактическому числу страниц, как и в других списках."""
+    per_page = service.PENDING_PER_PAGE
+    rows, total = await service.pending_page(session, page=page, per_page=per_page)
+    pages = max(1, (total + per_page - 1) // per_page)
+    page = min(page, pages - 1)
+    await ui.safe_edit(
+        message,
+        texts.pending_text(rows, page=page, total=total, pages=pages),
+        keyboards.pending_list(rows, page=page, pages=pages),
+    )
+
+
 async def _render_merchants(message: Message, session: AsyncSession, page: int) -> None:
     total = await service.merchant_count(session)
     per_page = service.MERCHANTS_PER_PAGE
@@ -974,6 +1186,32 @@ def _enabled_networks(settings: Settings) -> set[str]:
     if settings.solana_rpc_urls:
         enabled.add("solana")
     return enabled
+
+
+async def _notify_merchant(
+    bot, merchant: Merchant, key: str, **values: object
+) -> None:
+    """Сообщить мерчанту решение по его заявке.
+
+    Язык берётся у МЕРЧАНТА, а не у владельца сервиса: это сообщение читает
+    человек в своём интерфейсе, и русский текст в английском боте он поймёт
+    не лучше, чем мы — причину отказа на незнакомом языке.
+
+    Ошибку отправки не пробрасываем. Мерчант мог заблокировать бота, а решение
+    уже принято и записано; откатывать его из-за недоступного чата нельзя.
+    Причина остаётся в журнале, и это то, по чему потом разбирают случай.
+    """
+    if bot is None:
+        logger.warning("уведомление мерчанту %s не отправлено: нет бота", merchant.id)
+        return
+    with language(recipient(merchant.language)):
+        text = t(key, **values)
+    try:
+        await bot.send_message(merchant.telegram_id, text)
+    except Exception as exc:  # noqa: BLE001 — уведомление не отменяет решение
+        logger.warning(
+            "мерчанту %s не отправлено уведомление по заявке: %s", merchant.id, exc
+        )
 
 
 def _admin_id(target) -> int:  # noqa: ANN001 — сообщение или нажатие
