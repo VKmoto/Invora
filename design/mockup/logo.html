@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Invora — знак и логотип</title>
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Golos+Text:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="assets/style.css">
+<style>
+  .logo-page { padding: var(--s-8) 0 var(--s-9); }
+  .logo-hero { display: grid; grid-template-columns: 280px 1fr; gap: var(--s-8); align-items: center; }
+  .logo-tile {
+    display: grid; place-items: center; padding: var(--s-7);
+    background: var(--paper-2); border: 1px solid var(--line); border-radius: var(--radius-lg);
+  }
+  .logo-tile.is-dark { background: var(--ink); border-color: var(--ink); }
+  .logo-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--s-4); margin-top: var(--s-6); }
+  .logo-card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: var(--s-5); }
+  .logo-card h3 { font-size: 17px; }
+  .logo-card p { margin: 0; color: var(--ink-2); font-size: 14.5px; }
+  .lockup { display: inline-flex; align-items: center; gap: 14px; font-weight: 700; letter-spacing: -0.03em; }
+  .lockup .word { font-size: 46px; line-height: 1; }
+  .lockup.is-dark .word { color: var(--paper-2); }
+  .sizes { display: flex; align-items: flex-end; gap: var(--s-5); }
+  .sizes figure { margin: 0; text-align: center; font: 500 11px/1.4 var(--mono); color: var(--muted); }
+  .sizes svg { display: block; margin: 0 auto 6px; }
+  .wordmark-alt { font-weight: 700; letter-spacing: -0.03em; font-size: 40px; line-height: 1; }
+  .wordmark-alt .tail { color: var(--accent); font-family: var(--mono); font-size: 0.55em; letter-spacing: 0; }
+</style>
+</head>
+<body class="page-doc">
+<header class="site-header" id="header">
+  <div class="wrap">
+    <a class="brand" href="index.html"><img class="brand-mark" src="assets/logo.svg" alt="" width="34" height="34"><span>Invora</span></a>
+    <nav class="nav" aria-label="Навигация">
+      <a href="index.html">Главная</a>
+      <a href="manual.html">Учебник</a>
+      <a href="docs.html">API</a>
+      <a href="logo.html" aria-current="page">Логотип</a>
+    </nav>
+    <div class="header-side"><a class="btn btn-ghost btn-sm" href="index.html">← К макетам</a></div>
+  </div>
+</header>
+
+<main class="logo-page">
+  <div class="wrap">
+    <div class="page-head">
+      <span class="kicker">Знак</span>
+      <h1>Логотип Invora</h1>
+      <p class="lead">Знак собран из двух смыслов: «i» — имя, галочка вместо нижней засечки — «платёж подтверждён». Точка сверху — монета в акцентом цвете. Один цвет, одна идея, читается с 16 пикселей.</p>
+    </div>
+
+    <div class="logo-hero">
+      <div class="logo-tile">
+        <img src="assets/logo.svg" alt="Знак Invora" width="180" height="180">
+      </div>
+      <div class="logo-tile is-dark">
+        <span class="lockup is-dark">
+          <img src="assets/logo.svg" alt="" width="52" height="52">
+          <span class="word">Invora</span>
+        </span>
+      </div>
+    </div>
+
+    <div class="logo-grid">
+      <article class="logo-card">
+        <h3>Горизонтальный лок-ап</h3>
+        <p style="margin:14px 0 18px">
+          <span class="lockup">
+            <img src="assets/logo.svg" alt="" width="40" height="40">
+            <span class="word" style="font-size:30px">Invora</span>
+          </span>
+        </p>
+        <p>В шапке сайта, в боте, в письмах. Отступ между знаком и словом — 0.35 высоты знака.</p>
+      </article>
+      <article class="logo-card">
+        <h3>Только знак</h3>
+        <p style="margin:14px 0 18px"><img src="assets/logo.svg" alt="" width="56" height="56"></p>
+        <p>Иконка, аватар, favicon. Скругление — 27 % стороны; в мелком размере скругление уменьшается до 9/32.</p>
+      </article>
+      <article class="logo-card">
+        <h3>Вариант «хвост»</h3>
+        <p style="margin:14px 0 18px"><span class="wordmark-alt">invora<span class="tail">·4271</span></span></p>
+        <p>Для промо: хвост цифр — та самая уникальная сумма, по которой находится платёж. В основном интерфейсе не используется.</p>
+      </article>
+    </div>
+
+    <h2 style="margin-top:64px">Размеры и носители</h2>
+    <p class="lead" style="max-width:640px">Знак рассчитан на 16 пикселей: точка и галочка остаются различимыми, поэтому отдельная «упрощённая» версия не нужна.</p>
+    <div class="logo-grid">
+      <article class="logo-card">
+        <h3>Шкала</h3>
+        <div class="sizes" style="margin-top:18px">
+          <figure><img src="assets/logo.svg" alt="" width="64" height="64">64</figure>
+          <figure><img src="assets/logo.svg" alt="" width="32" height="32">32</figure>
+          <figure><img src="assets/logo.svg" alt="" width="24" height="24">24</figure>
+          <figure><img src="assets/logo.svg" alt="" width="16" height="16">16</figure>
+        </div>
+      </article>
+      <article class="logo-card">
+        <h3>В тёмной теме</h3>
+        <p style="margin:18px 0 0; display:flex; gap:18px; align-items:center; background:var(--ink); border-radius:12px; padding:18px">
+          <img src="assets/logo.svg" alt="" width="44" height="44">
+          <img src="assets/favicon.svg" alt="" width="24" height="24">
+          <span style="color:#F5F3ED; font-weight:700; font-size:24px; letter-spacing:-0.03em">Invora</span>
+        </p>
+      </article>
+      <article class="logo-card">
+        <h3>Чего не делаем</h3>
+        <ul class="small" style="margin:12px 0 0; padding-left:18px; color:var(--ink-2); display:grid; gap:6px">
+          <li>не растягиваем и не наклоняем знак;</li>
+          <li>не кладём на пёстрый фон — только бумага или чернила;</li>
+          <li>не меняем цвет галочки: он и есть «подтверждено».</li>
+        </ul>
+      </article>
+    </div>
+
+    <h2 style="margin-top:64px">Альтернативы, которые не выбраны</h2>
+    <div class="logo-grid">
+      <article class="logo-card">
+        <h3>«Квитанция с галочкой»</h3>
+        <p style="margin:16px 0 14px">
+          <svg width="72" height="72" viewBox="0 0 64 64" aria-hidden="true">
+            <rect x="4" y="4" width="56" height="56" rx="17" fill="#14161B"/>
+            <path d="M20 18h18a4 4 0 0 1 4 4v20l-4-3-4 3-4-3-4 3-4-3-4 3V22a4 4 0 0 1 4-4Z" fill="#F5F3ED"/>
+            <path d="M24 28h10M24 34h7" stroke="#14161B" stroke-width="2.4" stroke-linecap="round"/>
+            <path d="M38 36l4 4 7-8" stroke="#17A97C" stroke-width="3.4" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </p>
+        <p>Слишком много деталей: на 24 пикселях строки и зубчатый край сливаются в пятно.</p>
+      </article>
+      <article class="logo-card">
+        <h3>Монета с буквой «I»</h3>
+        <p style="margin:16px 0 14px">
+          <svg width="72" height="72" viewBox="0 0 64 64" aria-hidden="true">
+            <circle cx="32" cy="32" r="28" fill="#14161B"/>
+            <circle cx="32" cy="32" r="21" fill="none" stroke="#17A97C" stroke-width="2.5"/>
+            <rect x="28.5" y="22" width="7" height="20" rx="3.5" fill="#F5F3ED"/>
+          </svg>
+        </p>
+        <p>Читается как «монета», но не отличима от десятков крипто-знаков: буква в круге — общее место.</p>
+      </article>
+      <article class="logo-card">
+        <h3>Стрелка в кошелёк</h3>
+        <p style="margin:16px 0 14px">
+          <svg width="72" height="72" viewBox="0 0 64 64" aria-hidden="true">
+            <rect x="4" y="4" width="56" height="56" rx="17" fill="#14161B"/>
+            <path d="M18 26h28a4 4 0 0 1 4 4v12a4 4 0 0 1-4 4H18a4 4 0 0 1-4-4V30a4 4 0 0 1 4-4Z" fill="none" stroke="#F5F3ED" stroke-width="3"/>
+            <path d="M32 12v20M26 26l6 6 6-6" fill="none" stroke="#17A97C" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </p>
+        <p>Означает «деньги пришли», но не означает «подтверждено» — а для нас важно именно второе.</p>
+      </article>
+    </div>
+
+    <div class="callout" style="margin-top:40px; max-width:760px">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 16v-4M12 8h.01"/><circle cx="12" cy="12" r="9"/></svg>
+      <p>Цвета знака — из палитры интерфейса: чернила <code>#14161B</code>, бумага <code>#F5F3ED</code>, акцент <code>#17A97C</code>. Поэтому логотип не нужно «подгонять» под страницы: он собран из тех же токенов.</p>
+    </div>
+  </div>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <div class="footer-bottom">
+      <span>© 2026 Invora</span>
+      <span>Знак и логотип — часть дизайн-системы «Тихий реестр»</span>
+    </div>
+  </div>
+</footer>
+
+<script src="assets/app.js"></script>
+</body>
+</html>

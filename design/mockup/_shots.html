@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head><meta charset="utf-8"><title>Снимки макетов</title>
+<style>
+  html, body { margin: 0; background: #fff; overflow: hidden; }
+  iframe { border: 0; display: block; width: 100vw; height: 100vh; }
+</style>
+</head>
+<body>
+<iframe id="frame" title="макет"></iframe>
+<script>
+  // Служебная страница для снимков: показывает макет во весь экран и
+  // прокручивает его к нужному блоку. В сам дизайн не входит.
+  const params = new URLSearchParams(location.search);
+  const page = params.get("page") ?? "index";
+  const to = params.get("to");
+  const y = Number(params.get("y") ?? "0");
+  const frame = document.getElementById("frame");
+  frame.src = page + ".html?shot=" + Date.now();
+  frame.addEventListener("load", () => {
+    const go = () => {
+      const view = frame.contentWindow;
+      const anchor = to ? frame.contentDocument.getElementById(to) : null;
+      if (anchor) anchor.scrollIntoView();
+      else view.scrollTo(0, y);
+    };
+    // Дважды и с паузой: браузер восстанавливает прокрутку кадра после load,
+    // и единственный вызов успевает «уехать».
+    go();
+    setTimeout(go, 250);
+    setTimeout(go, 700);
+  });
+</script>
+</body>
+</html>

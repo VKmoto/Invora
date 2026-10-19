@@ -1,0 +1,308 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Invora API — подключение и справочник</title>
+<meta name="description" content="Всё, что нужно, чтобы принимать крипту в своём боте: подключение, авторизация, создание счёта, вебхуки, статусы, ошибки и пределы.">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Golos+Text:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body class="page-doc">
+<a class="skip" href="#content">К содержанию</a>
+
+<header class="site-header" id="header">
+  <div class="wrap">
+    <a class="brand" href="index.html" aria-label="Invora — на главную">
+      <img class="brand-mark" src="assets/logo.svg" alt="" width="34" height="34">
+      <span>Invora</span>
+    </a>
+    <nav class="nav" id="nav" aria-label="Основная навигация">
+      <a href="index.html#problems">Зачем</a>
+      <a href="index.html#pricing">Сколько стоит</a>
+      <a href="docs.html" aria-current="page">API</a>
+      <a href="manual.html">Учебник</a>
+    </nav>
+    <div class="header-side">
+      <div class="lang" aria-label="Язык">
+        <span class="is-on">ru</span>
+        <a href="#">en</a>
+      </div>
+      <a class="btn btn-primary btn-sm" href="index.html#start">Подключить бота</a>
+      <button class="nav-toggle" id="navToggle" aria-label="Меню" aria-expanded="false">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+      </button>
+    </div>
+  </div>
+</header>
+
+<div class="wrap">
+  <div class="api-layout">
+
+    <nav class="side-nav" data-spy aria-label="Разделы документации">
+      <div class="side-group">
+        <h4>Начало</h4>
+        <a href="#how" class="is-active">Как это работает</a>
+        <a href="#setup">Подключение за вечер</a>
+        <a href="#auth">Авторизация</a>
+      </div>
+      <div class="side-group">
+        <h4>API</h4>
+        <a href="#invoices">Создание счёта</a>
+        <a href="#statuses">Статусы счёта</a>
+        <a href="#links">Ссылки на кошелёк</a>
+        <a href="#webhooks">Вебхуки</a>
+        <a href="#stars">Звёзды Telegram</a>
+        <a href="#account">Аккаунт</a>
+      </div>
+      <div class="side-group">
+        <h4>Справочник</h4>
+        <a href="#errors">Ошибки</a>
+        <a href="#limits">Пределы и правила</a>
+        <a href="#service">Служебные адреса</a>
+      </div>
+    </nav>
+
+    <main class="api-main" id="content">
+      <div class="page-head">
+        <span class="kicker">API · v1</span>
+        <h1>Подключение и API</h1>
+        <p class="lead">Всё, что нужно, чтобы принимать крипту в своём боте: как подключиться за вечер, куда отправлять запросы, что приходит в вебхуке и что делать, когда что-то не сходится.</p>
+        <div class="row" style="margin-top:24px">
+          <a class="btn btn-primary btn-sm" href="#">Песочница запросов</a>
+          <a class="btn btn-ghost btn-sm" href="/openapi.json">OpenAPI JSON</a>
+        </div>
+      </div>
+
+      <div class="prose">
+
+        <h2 id="how">Как это работает</h2>
+        <p>Схема в четыре шага. Ключевое: <b>деньги идут мимо нас</b> — на адрес, который вы добавили.</p>
+        <ol>
+          <li><b>Ваш бот</b> вызывает <code>POST /v1/invoices</code> с ключом и получает адрес и точную сумму.</li>
+          <li><b>Клиент платит</b> ровно эту сумму на адрес вашего кошелька.</li>
+          <li><b>Invora читает цепь</b>, находит платёж по сумме и подтверждает нужное число подтверждений.</li>
+          <li><b>Вебхук вам</b> — приходит <code>payment.confirmed</code> с подписью; по нему вы выдаёте товар.</li>
+        </ol>
+
+        <h2 id="setup">Подключение за вечер</h2>
+        <p>Аккаунт в Telegram — всё, что нужно: документов мы не спрашиваем.</p>
+        <ol>
+          <li>Откройте бота и нажмите «Подключить». Заполните заявку: что продаёте, ссылка, как устроен поток.</li>
+          <li>Добавьте кошелёк — адрес проверяется сразу.</li>
+          <li>Проверьте тестовым платежом: бот выставит счёт на минимальную сумму вам же.</li>
+          <li>Выпустите API-ключ и укажите URL вебхука в том же разделе бота.</li>
+        </ol>
+        <div class="callout">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 16v-4M12 8h.01"/><circle cx="12" cy="12" r="9"/></svg>
+          <p>Тестовый платёж — не формальность. Он проверяет сразу три вещи, каждая из которых иначе всплывёт на живом клиенте: кошелёк принимает переводы, сеть читается, ваш бот получает вебхук.</p>
+        </div>
+
+        <h2 id="auth">Авторизация</h2>
+        <p>Ключ передаётся одним из двух способов — как удобнее:</p>
+        <div class="code" data-lang="http">
+          <pre>X-API-Key: inv_live_…
+Authorization: Bearer inv_live_…</pre>
+        </div>
+        <p>Ключ виден в боте один раз при выпуске. Храните его на сервере, а не в коде бота, который уезжает клиентам.</p>
+
+        <h2 id="invoices">Создание счёта</h2>
+        <div class="endpoint">
+          <span class="method is-post">POST</span>
+          <code class="path">/v1/invoices</code>
+          <span class="spacer"></span>
+          <button class="btn btn-ghost btn-sm copy" data-copy="#curl-invoice">копировать</button>
+        </div>
+        <div class="code" data-tabs data-lang="bash">
+          <div class="code-tabs">
+            <button class="code-tab is-on" data-tab="curl">curl</button>
+            <button class="code-tab" data-tab="httpx">httpx</button>
+          </div>
+          <pre data-pane="curl" id="curl-invoice">curl -X POST https://invora.example/v1/invoices \
+  -H "X-API-Key: inv_live_…" \
+  -H "Content-Type: application/json" \
+  -H "Idempotency-Key: order-1042" \
+  -d '{
+    "network": "tron",
+    "asset": "USDT",
+    "amount": "10.00",
+    "ttl_seconds": 1800,
+    "description": "Подписка на месяц"
+  }'</pre>
+          <pre data-pane="httpx" hidden>import httpx
+
+async with httpx.AsyncClient(base_url="https://invora.example") as client:
+    response = await client.post(
+        "/v1/invoices",
+        headers={
+            "X-API-Key": "inv_live_…",
+            "Idempotency-Key": "order-1042",
+        },
+        json={
+            "network": "tron",
+            "asset": "USDT",
+            "amount": "10.00",
+            "description": "Подписка на месяц",
+        },
+    )
+    invoice = response.json()
+    print(invoice["amount"], invoice["address"])</pre>
+        </div>
+        <p><code>Idempotency-Key</code> необязателен, но с ним повтор запроса при обрыве связи вернёт <b>тот же</b> счёт, а не создаст второй.</p>
+        <p>Ответ — <code>201</code> с суммой, которую надо заплатить:</p>
+        <div class="code" data-lang="json">
+          <pre id="json-invoice">{
+  "public_id": "C8Ow-aj5TyVpUtg1IqoB4Q",
+  "status": "pending",
+  "network": "tron",
+  "asset": "USDT",
+  "address": "TQ5d…8fKa",
+  "amount": "10.004271",
+  "amount_raw": 10004271,
+  "decimals": 6,
+  "amount_base": "10.000000",
+  "received": "0.000000",
+  "overpaid": "0.000000",
+  "confirmations_required": 19,
+  "expires_at": "2026-10-15T11:30:00+00:00",
+  "paid_at": null,
+  "links": {
+    "eip681": "ethereum:0x55d3…@56/transfer?address=0x650b…&amp;uint256=5000348000000000000",
+    "trust": "trust://send?asset=c20000714_t0x55d3…&amp;amount=5.000348"
+  },
+  "links_go": {
+    "trust": "https://invora.example/go/dHJ1c3Q6Ly9zZW5k…"
+  }
+}</pre>
+        </div>
+
+        <h2 id="statuses">Статусы счёта</h2>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Статус</th><th>Значение</th></tr></thead>
+            <tbody>
+              <tr><td><code>pending</code></td><td>счёт создан, перевода ещё нет</td></tr>
+              <tr><td><code>partial</code></td><td>пришла часть суммы — ждём остаток</td></tr>
+              <tr><td><code>paid</code></td><td>сумма есть, подтверждений не хватает</td></tr>
+              <tr><td><code>confirmed</code></td><td>подтверждений достаточно, товар можно выдавать</td></tr>
+              <tr><td><code>expired</code></td><td>время вышло, перевода не было</td></tr>
+              <tr><td><code>cancelled</code></td><td>счёт отменён вручную</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h2 id="links">Ссылки на кошелёк</h2>
+        <p>Поля <code>links</code> и <code>links_go</code> содержат адрес и сумму уже подставленными: клиенту не нужно вводить их руками. Ключи одинаковые, чтобы можно было взять любое поле одним именем.</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Поле</th><th>Что с ним делать</th></tr></thead>
+            <tbody>
+              <tr><td><code>links</code></td><td>значения как есть. Всё, что начинается с <code>https://</code>, можно ставить кнопкой в Telegram; схемы (<code>ethereum:</code>, <code>solana:</code>, <code>ton://</code>, <code>trust://</code>) — только для QR или текста</td></tr>
+              <tr><td><code>links_go</code></td><td>те же схемы, но https-адресами нашего редиректа: ставится кнопкой и уводит в кошелёк. Пустое поле означает, что адрес сервиса неизвестен или локальный</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="small muted">Проверено на живых телефонах 17.10.2026: Tonkeeper открывает экран отправки с адресом и суммой; Trust Wallet через <code>links_go</code> — тоже, но сумму приходится вводить вручную. MetaMask-ссылки и https-форма Trust до экрана отправки не доводят — не стройте на них интерфейс.</p>
+
+        <h2 id="webhooks">Вебхуки</h2>
+        <p>Событие приходит POST-запросом с JSON и подписью <code>X-Invora-Signature</code> — HMAC-SHA256 от времени и тела. Подпись проверяется до разбора тела: неподписанный запрос не должен ничего менять в вашей базе.</p>
+        <div class="code" data-lang="json">
+          <pre>{
+  "event": "payment.confirmed",
+  "invoice": {
+    "public_id": "C8Ow-aj5TyVpUtg1IqoB4Q",
+    "status": "confirmed",
+    "amount": "10.004271",
+    "received": "10.004271"
+  },
+  "occurred_at": "2026-10-15T11:12:04+00:00"
+}</pre>
+        </div>
+        <h3>Повторы и откаты</h3>
+        <ul>
+          <li>Не ответили <code>2xx</code> — доставим заново с нарастающей паузой.</li>
+          <li>Одно событие не придёт дважды как новое: ключ идемпотентности в заголовке.</li>
+          <li>Платёж исчез после реорга — придёт <code>payment.reverted</code>: товар надо отозвать.</li>
+        </ul>
+
+        <h2 id="stars">Звёзды Telegram</h2>
+        <p>Звёзды принимает ваш бот, а мы учитываем: отдаём события, показываем суммы, считаем возвраты. Провести платёж звёздами через нас нельзя.</p>
+
+        <h2 id="account">Подключение и статусы аккаунта</h2>
+        <p>Пока заявка ждёт проверки, API отвечает <code>403 merchant_pending</code>. Приостановленный аккаунт — <code>403 merchant_inactive</code>. Оба кода разбираются одинаково: покажите владельцу бота, что делать.</p>
+
+        <h2 id="errors">Ошибки</h2>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Код</th><th>Когда</th><th>Что делать</th></tr></thead>
+            <tbody>
+              <tr><td><code>401</code></td><td>ключ не передан или отозван</td><td>выпустить новый в боте</td></tr>
+              <tr><td><code>403 merchant_pending</code></td><td>заявка ещё не одобрена</td><td>ждать проверки</td></tr>
+              <tr><td><code>403 merchant_inactive</code></td><td>аккаунт приостановлен</td><td>написать в поддержку из бота</td></tr>
+              <tr><td><code>422</code></td><td>неверная сеть, актив или сумма</td><td>исправить тело запроса</td></tr>
+              <tr><td><code>429</code></td><td>превышен лимит запросов</td><td>подождать и повторить</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h2 id="limits">Пределы и правила</h2>
+        <ul>
+          <li>Лимит запросов — по ключу и по IP; ошибки авторизации считаются отдельно.</li>
+          <li>Один счёт живёт до истечения срока; после — <code>expired</code>, создавайте новый.</li>
+          <li>Комиссии с оборота нет: платите за счёт, а не за сумму продажи.</li>
+        </ul>
+
+        <h2 id="service">Служебные адреса</h2>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Адрес</th><th>Что отдаёт</th></tr></thead>
+            <tbody>
+              <tr><td><code>/healthz</code></td><td>процесс жив</td></tr>
+              <tr><td><code>/readyz</code></td><td>база доступна и схема готова</td></tr>
+              <tr><td><code>/version</code></td><td>отпечаток кода</td></tr>
+              <tr><td><code>/openapi.json</code></td><td>спецификация для генераторов клиентов</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <hr>
+        <div class="row" style="justify-content:space-between">
+          <a href="manual.html">← Учебник</a>
+          <a href="index.html">На главную →</a>
+        </div>
+      </div>
+    </main>
+
+    <aside class="on-page" data-spy aria-label="На этой странице">
+      <h4>На этой странице</h4>
+      <a href="#how" class="is-active">Как это работает</a>
+      <a href="#setup">Подключение за вечер</a>
+      <a href="#auth">Авторизация</a>
+      <a href="#invoices">Создание счёта</a>
+      <a href="#statuses">Статусы счёта</a>
+      <a href="#links">Ссылки на кошелёк</a>
+      <a href="#webhooks">Вебхуки</a>
+      <a href="#stars">Звёзды Telegram</a>
+      <a href="#account">Аккаунт</a>
+      <a href="#errors">Ошибки</a>
+      <a href="#limits">Пределы и правила</a>
+      <a href="#service">Служебные адреса</a>
+    </aside>
+  </div>
+</div>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <div class="footer-bottom">
+      <span>© 2026 Invora</span>
+      <span>Некастодиальный платёжный шлюз для Telegram-ботов</span>
+    </div>
+  </div>
+</footer>
+
+<script src="assets/app.js"></script>
+</body>
+</html>

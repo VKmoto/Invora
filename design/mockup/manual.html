@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Учебник: как устроен Invora</title>
+<meta name="description" content="Как устроен Invora изнутри: сети, путь платежа, API, панели, безопасность и эксплуатация — простым языком.">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Golos+Text:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body class="page-doc">
+<a class="skip" href="#content">К содержанию</a>
+
+<header class="site-header" id="header">
+  <div class="wrap">
+    <a class="brand" href="index.html" aria-label="Invora — на главную">
+      <img class="brand-mark" src="assets/logo.svg" alt="" width="34" height="34">
+      <span>Invora</span>
+    </a>
+    <nav class="nav" id="nav" aria-label="Основная навигация">
+      <a href="index.html#problems">Зачем</a>
+      <a href="index.html#pricing">Сколько стоит</a>
+      <a href="docs.html">API</a>
+      <a href="manual.html" aria-current="page">Учебник</a>
+    </nav>
+    <div class="header-side">
+      <div class="lang" aria-label="Язык">
+        <span class="is-on">ru</span>
+        <a href="#">en</a>
+      </div>
+      <a class="btn btn-primary btn-sm" href="index.html#start">Подключить бота</a>
+      <button class="nav-toggle" id="navToggle" aria-label="Меню" aria-expanded="false">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+      </button>
+    </div>
+  </div>
+</header>
+
+<div class="wrap">
+  <div class="doc-layout">
+
+    <aside class="toc" data-spy aria-label="Содержание">
+      <p class="toc-title">Учебник</p>
+      <a href="#ch-1" class="is-active">1. О чём этот учебник</a>
+      <a href="#ch-2">2. Большая картина</a>
+      <a href="#ch-3">3. Четыре сети</a>
+      <a href="#ch-4">4. Путь платежа</a>
+      <a href="#ch-5">5. API: зачем и как</a>
+      <a href="#ch-6">6. Панели</a>
+      <a href="#ch-7">7. Безопасность</a>
+      <a href="#ch-8">8. Эксплуатация</a>
+      <a href="#ch-9">9. Карта кода</a>
+      <a href="#ch-10">10. Словарь</a>
+      <a href="#check">Проверка перед подключением</a>
+      <div class="toc-sub">
+        <a href="docs.html">Справочник API →</a>
+      </div>
+    </aside>
+
+    <main class="doc-main" id="content">
+      <div class="page-head">
+        <span class="kicker">Учебник</span>
+        <h1>Как это устроено</h1>
+        <p class="lead">Один раз прочитать целиком — и станет понятно, где ходят деньги, почему платёж находится по хвосту суммы и что именно делает Invora, а что остаётся на вашей стороне.</p>
+      </div>
+
+      <div class="prose">
+
+        <h2 id="ch-1">1. О чём этот учебник</h2>
+        <p>Invora — платёжный шлюз для Telegram-ботов. Владелец бота создаёт счёт, его клиент переводит USDT в одной из сетей, а бот получает событие «оплачено» и выдаёт товар.</p>
+        <p>Слово «шлюз» обычно означает, что сервис держит ваши деньги и отдаёт их по заявке. Здесь наоборот: <b>деньги идут прямо на ваш кошелёк</b>. У Invora нет ни ключей, ни средств, ни возможности заморозить выручку. Наша работа — прочитать блокчейн и сообщить об этом вашему боту.</p>
+        <div class="callout">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 16v-4M12 8h.01"/><circle cx="12" cy="12" r="9"/></svg>
+          <p>Если вы ищете эквайринг с картами, фиатом и возвратами — это не сюда. Мы про крипту, и возвратов не делаем: перевод в цепи необратим.</p>
+        </div>
+
+        <h2 id="ch-2">2. Большая картина</h2>
+        <p>Три участника, и только у одного из них есть ключи.</p>
+        <div class="flow">
+          <div class="flow-node">
+            <strong>Клиент</strong>
+            <span>платит USDT из своего кошелька</span>
+          </div>
+          <svg class="flow-arrow" viewBox="0 0 34 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M0 6h30M26 2l4 4-4 4"/></svg>
+          <div class="flow-node is-accent">
+            <strong>Ваш кошелёк</strong>
+            <span>ключи только у вас</span>
+          </div>
+          <svg class="flow-arrow" viewBox="0 0 34 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M0 6h30M26 2l4 4-4 4"/></svg>
+          <div class="flow-node">
+            <strong>Ваш бот</strong>
+            <span>получает событие от Invora</span>
+          </div>
+        </div>
+        <p>Invora стоит сбоку: она читает цепь и знает про платёж, но денег не касается. Поэтому фраза «выведите средства» здесь не имеет смысла — выводить нечего, они уже на вашем адресе.</p>
+
+        <h2 id="ch-3">3. Четыре сети</h2>
+        <p>Сеть — это отдельная «кухня» со своими правилами, комиссиями и способом чтения. Один и тот же USDT в разных сетях — разные токены: адрес получателя и контракт отличаются.</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Сеть</th><th>Как читаем</th><th>Комиссия перевода</th><th>Состояние</th></tr></thead>
+            <tbody>
+              <tr><td><b>Tron</b></td><td>по адресам и по блокам, два узла</td><td>≈ 1–2 USDT</td><td><span class="tag">Живые платежи</span></td></tr>
+              <tr><td><b>BSC</b></td><td>логи контракта пачкой адресов</td><td>≈ 0.3 USDT</td><td><span class="tag is-muted">Код готов</span></td></tr>
+              <tr><td><b>TON</b></td><td>Jetton-переводы и комментарий</td><td>≈ 0.05 USDT</td><td><span class="tag is-muted">Код готов</span></td></tr>
+              <tr><td><b>Solana</b></td><td>переводы SPL-токена и memo</td><td>≈ 0.001 USDT</td><td><span class="tag is-muted">Код готов</span></td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>Платить монетой сети (TRX, BNB, TON, SOL) мы не умеем: если она придёт вместо токена, перевод попадёт в «Несопоставленные» с пометкой, но зачислить его нельзя. Это осознанное ограничение: иначе пришлось бы считать курс в момент платежа, а курс — это спор.</p>
+
+        <h2 id="ch-4">4. Путь платежа</h2>
+        <p>Один счёт живёт от создания до подтверждения, и на каждом шаге у него есть статус. Их немного, и они честные: «ждёт» — значит, действительно ждёт.</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Статус</th><th>Что значит</th><th>Что делает бот</th></tr></thead>
+            <tbody>
+              <tr><td><code>pending</code></td><td>счёт создан, перевода ещё нет</td><td>показывает сумму и адрес</td></tr>
+              <tr><td><code>partial</code></td><td>пришла часть суммы</td><td>ждёт остаток, товар не выдаёт</td></tr>
+              <tr><td><code>paid</code></td><td>сумма есть, подтверждений не хватает</td><td>ничего не делайте</td></tr>
+              <tr><td><code>confirmed</code></td><td>подтверждений достаточно</td><td>выдаёт товар по событию</td></tr>
+              <tr><td><code>expired</code></td><td>время вышло, перевода не было</td><td>может создать новый счёт</td></tr>
+              <tr><td><code>cancelled</code></td><td>счёт отменён вручную</td><td>—</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>Хвост суммы — например <code>10.004271</code> вместо <code>10.00</code> — нужен, чтобы найти платёж без участия клиента: сумма с четырьмя случайными знаками почти наверняка уникальна среди ожидающих счетов. Если клиент округлил сумму, платёж не теряется: он уходит в «Несопоставленные», откуда его привязывают одной кнопкой.</p>
+        <div class="callout is-warn">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9 2.6 17a2 2 0 0 0 1.7 3h15.4a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/></svg>
+          <p>Откат блока. Если блок перепишут и платёж исчезнет, придёт <code>payment.reverted</code> — товар нужно отозвать. Поэтому платёж не считается окончательным раньше нужного числа подтверждений.</p>
+        </div>
+
+        <h2 id="ch-5">5. API: зачем и как</h2>
+        <p>API нужен ровно для двух вещей: создать счёт и узнать, что с ним стало. Всё остальное — панель.</p>
+        <div class="endpoint">
+          <span class="method is-post">POST</span>
+          <code class="path">/v1/invoices</code>
+        </div>
+        <div class="code" data-lang="bash">
+          <pre id="code-curl">curl -X POST https://invora.example/v1/invoices \
+  -H "X-API-Key: inv_live_…" \
+  -H "Idempotency-Key: order-1042" \
+  -d '{"network":"tron","asset":"USDT","amount":"10.00"}'</pre>
+        </div>
+        <p>Ответ содержит адрес и сумму, которую надо заплатить. Дальше клиент платит, а вы ждёте вебхук — запрос с подписью, который приходит на ваш сервер.</p>
+        <p>Полный справочник — в <a href="docs.html">документации API</a>: там все поля, коды ошибок и примеры для <code>curl</code> и <code>httpx</code>.</p>
+
+        <h2 id="ch-6">6. Панели</h2>
+        <p>Их две, и они не пересекаются: мерчант видит себя, владелец сервиса — всех.</p>
+        <div class="grid grid-2" style="margin-top:24px">
+          <div class="card">
+            <h3>Бот мерчанта</h3>
+            <p>Кошельки, API-ключи, вебхук, счета, тариф и баланс, поддержка. Один экран на чат, кнопки вместо команд.</p>
+          </div>
+          <div class="card">
+            <h3>Админ-пульт</h3>
+            <p>Сводка, мерчанты и заявки, платежи, несопоставленные, очередь вебхуков, наши адреса, журнал действий.</p>
+          </div>
+        </div>
+
+        <h2 id="ch-7">7. Безопасность</h2>
+        <p>Три правила, которые определяют всё остальное.</p>
+        <ul>
+          <li><b>Ключи не попадают к нам.</b> В базе храним адреса, а не приватные ключи.</li>
+          <li><b>Секреты в базе зашифрованы.</b> Вебхук-секрет и xpub лежат в зашифрованном виде; потеря ключа шифрования означает перевыпуск, а не компрометацию.</li>
+          <li><b>Входящий запрос проверяется по подписи.</b> HMAC-SHA256 от времени и тела; повторная доставка защищена ключом идемпотентности.</li>
+        </ul>
+
+        <h2 id="ch-8">8. Эксплуатация</h2>
+        <p>Сервис живёт на Amvera: три роли (API, воркеры, бот) в одном процессе, PostgreSQL рядом. Состояние видно по адресам <code>/healthz</code>, <code>/readyz</code> и <code>/version</code> — последний отдаёт отпечаток кода, чтобы не гадать, что выкатилось.</p>
+
+        <h2 id="ch-9">9. Карта кода</h2>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Папка</th><th>Что внутри</th></tr></thead>
+            <tbody>
+              <tr><td><code>core/</code></td><td>деньги, тарифы, ссылки на кошельки, настройки</td></tr>
+              <tr><td><code>db/</code></td><td>модели и сессии, миграции в <code>alembic/</code></td></tr>
+              <tr><td><code>chains/</code></td><td>адаптеры сетей: Tron, BSC, TON, Solana</td></tr>
+              <tr><td><code>services/</code></td><td>матчер, конфирмер, доставка, биллинг, копии</td></tr>
+              <tr><td><code>api/</code></td><td>HTTP: инвойсы, звёзды, страницы и лендинг</td></tr>
+              <tr><td><code>bot/</code></td><td>бот мерчанта и админ-пульт, тексты <code>i18n/</code></td></tr>
+              <tr><td><code>workers/</code></td><td>точки входа фоновых ролей</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h2 id="ch-10">10. Словарь</h2>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Слово</th><th>Значение</th></tr></thead>
+            <tbody>
+              <tr><td><b>Инвойс</b></td><td>счёт: адрес, сумма и срок, по которым ждём платёж</td></tr>
+              <tr><td><b>Хвост</b></td><td>случайные знаки после запятой, по которым платёж находит свой счёт</td></tr>
+              <tr><td><b>Подтверждение</b></td><td>блок поверх того, где лежит платёж; чем больше, тем надёжнее</td></tr>
+              <tr><td><b>Несопоставленный</b></td><td>перевод, который не удалось привязать к счёту автоматически</td></tr>
+              <tr><td><b>Вебхук</b></td><td>запрос от нас на ваш сервер с событием об оплате</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h2 id="check">Проверка перед подключением</h2>
+        <ul>
+          <li>Есть кошелёк, который принимает USDT в нужной сети.</li>
+          <li>Понятно, что выдаётся клиенту и по какому событию.</li>
+          <li>Есть сервер, который примет вебхук и ответит 200.</li>
+        </ul>
+        <div class="callout">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M20 6 9 17l-5-5"/></svg>
+          <p>Всё это проверяется тестовым платежом до первой продажи — на минимальную сумму себе же.</p>
+        </div>
+
+        <hr>
+        <div class="row" style="justify-content:space-between">
+          <a href="index.html">← На главную</a>
+          <a href="docs.html">Справочник API →</a>
+        </div>
+      </div>
+    </main>
+  </div>
+</div>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <div class="footer-bottom">
+      <span>© 2026 Invora</span>
+      <span>Некастодиальный платёжный шлюз для Telegram-ботов</span>
+    </div>
+  </div>
+</footer>
+
+<script src="assets/app.js"></script>
+</body>
+</html>
