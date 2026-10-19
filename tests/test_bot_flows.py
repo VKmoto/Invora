@@ -88,9 +88,12 @@ class TestMenu:
         assert len(message.bot.sent) == 2, "меню должно быть отправлено заново"
 
     async def test_help_available(self, session) -> None:
+        from invora.bot import rich
+
         message = FakeMessage()
         await menu.cmd_help(message, FakeState())
-        assert "X-Invora-Signature" in message.last_sent.text
+        # Экран помощи теперь rich-сообщение: у него заголовки и куски кода.
+        assert "X-Invora-Signature" in rich.plain_text(message.bot.rich[-1][1])
 
     async def test_cancel_clears_state(self, session, merchant) -> None:
         state = FakeState()

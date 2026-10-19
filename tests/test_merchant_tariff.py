@@ -598,21 +598,27 @@ class TestStarsTopUp:
 
 class TestTariffScreen:
     async def test_screen_shows_quota_balance_and_prices(self, session, merchant) -> None:
+        from invora.bot import rich
+
         state = await billing.quota_state(session, merchant)
         movements = await billing.ledger_movements(session, merchant.id)
 
-        text = texts.tariff_text(state, movements, packages=packages())
+        text = rich.plain_text(texts.tariff_screen(state, movements, packages=packages()))
 
         assert f"из {FREE_INVOICES_PER_MONTH}" in text
         assert format_price(packages()[0].price_minor) in text
-        assert "за инвойс" in text
+        # В rich-версии «за инвойс» — заголовок столбца таблицы, поэтому
+        # с заглавной: проверка ловит и пропажу таблицы, и пропажу столбца.
+        assert "За инвойс" in text
 
     async def test_blocked_reason_is_shown(self, session, merchant) -> None:
+        from invora.bot import rich
+
         wallet = await _wallet(session, merchant)
         await _spend_free_quota(session, merchant, wallet)
         state = await billing.quota_state(session, merchant)
 
-        text = texts.tariff_text(state, [], packages=packages())
+        text = rich.plain_text(texts.tariff_screen(state, [], packages=packages()))
 
         assert "нельзя" in text
         assert "исчерпаны" in text
@@ -620,25 +626,29 @@ class TestTariffScreen:
     async def test_grace_deadline_is_shown(self, session, merchant) -> None:
         from dataclasses import replace
 
+        from invora.bot import rich
+
         state = await billing.quota_state(session, merchant)
         state = replace(state, grace_until=utcnow() + timedelta(days=2))
 
-        text = texts.tariff_text(state, [], packages=packages())
+        text = rich.plain_text(texts.tariff_screen(state, [], packages=packages()))
 
         assert "продолжает" in text
 
     async def test_screen_opens_and_offers_both_payments(self, session, merchant) -> None:
+        from invora.bot import rich
+
         callback = FakeCallbackQuery(data="menu:tariff", message=FakeMessage())
         await _service_wallet(session)
         settings = Settings(secret_key="", telegram_bot_token="123:abc")
 
         await handler.show_tariff(callback, session, merchant, settings)
 
-        text = callback.message.last_edit.text
+        _, _, content, markup = callback.message.bot.edited[-1]
+        text = rich.plain_text(content)
         assert "Тариф и баланс" in text
-        markup = str(callback.message.last_edit.markup)
-        assert "tariff:pay:crypto:start" in markup
-        assert "tariff:pay:stars:start" in markup
+        assert "tariff:pay:crypto:start" in str(markup)
+        assert "tariff:pay:stars:start" in str(markup)
 
     async def test_no_payment_methods_means_no_buttons(self, session, merchant) -> None:
         """Кнопка оплаты, которая ведёт в отказ, хуже её отсутствия."""
@@ -647,9 +657,8 @@ class TestTariffScreen:
 
         await handler.show_tariff(callback, session, merchant, settings)
 
-        markup = str(callback.message.last_edit.markup)
-        assert "tariff:pay:crypto" not in markup
-        assert "tariff:pay:stars" not in markup
+        assert "tariff:pay:crypto" not in str(callback.message.bot.edited[-1][3])
+        assert "tariff:pay:stars" not in str(callback.message.bot.edited[-1][3])
 
     async def test_two_networks_means_a_question_not_a_guess(
         self, session, merchant
@@ -727,7 +736,7 @@ class TestTariffScreen:
 
         await handler.show_tariff(callback, session, merchant, settings)
 
-        assert "tariff:pay:crypto:start" in str(callback.message.last_edit.markup)
+        assert "tariff:pay:crypto:start" in str(callback.message.bot.edited[-1][3])
 
     async def test_crypto_button_shows_the_invoice(self, session, merchant) -> None:
         callback = FakeCallbackQuery(

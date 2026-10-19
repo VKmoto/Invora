@@ -349,7 +349,7 @@ async def _announce_new_merchant(session, bot, settings, merchant) -> None:  # n
             bot,
             owner_ids=list(getattr(settings, "admin_telegram_ids", []) or []),
             build=lambda: (
-                admin_texts.new_merchant_notice_text(merchant),
+                admin_texts.new_merchant_notice(merchant),
                 admin_keyboards.pending_jump(),
             ),
         )

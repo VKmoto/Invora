@@ -415,12 +415,14 @@ MESSAGES: dict[str, str] = {
     "tariff.movements_title": "<b>Движения баланса</b>",
     "tariff.movement_line": "· {sign}{amount} {currency} — {description}",
     "tariff.packages_title": "<b>Пакеты инвойсов</b>",
-    "tariff.package_line": (
-        "· <b>{title}</b> — {invoices} инвойсов за <b>{price} {currency}</b>{stars}"
-    ),
-    "tariff.per_invoice": "   это {price} {currency} за инвойс",
+    # Заголовки таблицы пакетов. Таблица — это rich-сообщение: строки
+    # «пакет · счетов · цена · за инвойс» сравнивают глазами по столбцу,
+    # а в тексте приходилось перечитывать.
+    "tariff.table_package": "Пакет",
+    "tariff.table_invoices": "Счетов",
+    "tariff.table_price": "Цена",
+    "tariff.table_per_invoice": "За инвойс",
     "tariff.footer": "<i>Купленный пакет начисляется на баланс сразу после оплаты.</i>",
-    "tariff.stars_suffix": ", {stars} ⭐",
     "topup.invoice": (
         "🧾 <b>Оплата пакета «{title}»</b>\n\n"
         "Сумма: <b>{amount} {asset}</b>\n"
@@ -1103,23 +1105,17 @@ MESSAGES: dict[str, str] = {
         "Причина: {reason}\n\n"
         "Исправьте заявку и отправьте заново — это разрешено."
     ),
-    # Уведомление владельцу о заявке. Текст заявки в нём целиком, а не «зайдите
+    # Уведомление владельцу о заявке. Заявка в нём целиком, а не «зайдите
     # в пульт»: решение принимается по сообщению, и лишний переход — это
     # отложенная заявка, то есть человек, который ждёт без доступа.
-    "adm.notice.application": (
-        "🆕 <b>Новая заявка</b>\n\n"
-        "Мерчант: <b>{title}</b> (<code>{telegram_id}</code>)\n\n"
-        "🧾 Что продаёт: {what}\n"
-        "🔗 Ссылка: {link}\n"
-        "🧵 Поток: {flow}"
-    ),
-    "adm.notice.application_updated": (
-        "✏️ <b>Заявка обновлена</b>\n\n"
-        "Мерчант: <b>{title}</b> (<code>{telegram_id}</code>)\n\n"
-        "🧾 Что продаёт: {what}\n"
-        "🔗 Ссылка: {link}\n"
-        "🧵 Поток: {flow}"
-    ),
+    # Заголовок, строка о мерчанте и подписи полей — отдельными ключами:
+    # в rich-сообщении это блоки, а не одна строка с переводами строк.
+    "adm.notice.application_title": "🆕 Новая заявка",
+    "adm.notice.application_updated_title": "✏️ Заявка обновлена",
+    "adm.notice.from": "Мерчант: <b>{title}</b> (<code>{telegram_id}</code>)",
+    "adm.notice.field_what": "Что продаёт",
+    "adm.notice.field_link": "Ссылка",
+    "adm.notice.field_flow": "Поток",
     "adm.notice.application_open": "📥 Очередь заявок",
     # Владелец не должен проверять очередь сам: о приходе человека сообщаем
     # сразу, о заполненной заявке — отдельно, а раз в сутки — сводка.

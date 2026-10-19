@@ -59,7 +59,7 @@ async def cmd_help(message: Message, state: FSMContext) -> None:
     await state.clear()
     await ui.drop_incoming(message)
     await ui.show_screen(
-        message, texts.help_text(), keyboards.back_to_menu()
+        message, texts.help_screen(), keyboards.back_to_menu()
     )
 
 
@@ -98,7 +98,7 @@ async def show_main(
 @router.callback_query(F.data == "menu:help")
 async def show_help(callback: CallbackQuery) -> None:
     if callback.message is not None:
-        await ui.safe_edit(callback.message, texts.help_text(), keyboards.help_menu())
+        await ui.safe_edit(callback.message, texts.help_screen(), keyboards.help_menu())
     await callback.answer()
 
 

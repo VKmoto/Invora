@@ -58,7 +58,7 @@ async def send_pending_digest(
             bot,
             owner_ids=owner_ids,
             build=lambda: (
-                admin_texts.pending_digest_text(digest),
+                admin_texts.pending_digest(digest),
                 admin_keyboards.pending_jump(),
             ),
         )

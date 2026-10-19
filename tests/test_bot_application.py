@@ -374,11 +374,13 @@ class TestSubmission:
 
         await application.submit(callback, merchant, state, session, SETTINGS)
 
-        sent = [item for item in callback.bot.sent if item.chat.id == ADMIN_ID]
+        from invora.bot import rich
+
+        sent = [item for item in callback.bot.rich if item[0] == ADMIN_ID]
         assert sent, "владелец не узнал о заявке"
-        text = sent[-1].text
+        text = rich.plain_text(sent[-1][1])
         assert FILLED.what in text and "@signal_bot" in text and FILLED.flow in text
-        assert "admin:pending:0" in callback_data_of(sent[-1].reply_markup)
+        assert "admin:pending:0" in callback_data_of(sent[-1][2])
         assert merchant.status is MerchantStatus.PENDING
         assert state.state is None
 
@@ -396,7 +398,9 @@ class TestSubmission:
         await application.submit(callback, merchant, state, session, SETTINGS)
 
         assert callback.last_answer[1] is True, "не сказали, что менять нечего"
-        assert callback.bot.sent == [], "владельцу ушло уведомление без изменений"
+        assert callback.bot.rich == [] and callback.bot.sent == [], (
+            "владельцу ушло уведомление без изменений"
+        )
 
     async def test_too_soon_is_refused_with_the_time(self, session) -> None:
         merchant = await seed(
@@ -626,7 +630,9 @@ class TestOwnerScreens:
             application_flow=FILLED.flow,
         )
 
-        text = admin_texts.application_notice_text(merchant, updated=False)
+        from invora.bot import rich
+
+        text = rich.plain_text(admin_texts.application_notice(merchant, updated=False))
 
         assert "Новая заявка" in text
         assert FILLED.what in text and FILLED.link in text and FILLED.flow in text

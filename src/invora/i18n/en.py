@@ -406,12 +406,11 @@ MESSAGES: dict[str, str] = {
     "tariff.movements_title": "<b>Balance movements</b>",
     "tariff.movement_line": "· {sign}{amount} {currency} — {description}",
     "tariff.packages_title": "<b>Invoice packages</b>",
-    "tariff.package_line": (
-        "· <b>{title}</b> — {invoices} invoices for <b>{price} {currency}</b>{stars}"
-    ),
-    "tariff.per_invoice": "   that is {price} {currency} per invoice",
+    "tariff.table_package": "Package",
+    "tariff.table_invoices": "Invoices",
+    "tariff.table_price": "Price",
+    "tariff.table_per_invoice": "Per invoice",
     "tariff.footer": "<i>A purchased package is credited to the balance right after payment.</i>",
-    "tariff.stars_suffix": ", {stars} ⭐",
     "topup.invoice": (
         "🧾 <b>Buying the “{title}” package</b>\n\n"
         "Amount: <b>{amount} {asset}</b>\n"
@@ -1052,20 +1051,12 @@ MESSAGES: dict[str, str] = {
         "Reason: {reason}\n\n"
         "Fix the request and send it again — that is allowed."
     ),
-    "adm.notice.application": (
-        "🆕 <b>New request</b>\n\n"
-        "Merchant: <b>{title}</b> (<code>{telegram_id}</code>)\n\n"
-        "🧾 What they sell: {what}\n"
-        "🔗 Link: {link}\n"
-        "🧵 Flow: {flow}"
-    ),
-    "adm.notice.application_updated": (
-        "✏️ <b>Request updated</b>\n\n"
-        "Merchant: <b>{title}</b> (<code>{telegram_id}</code>)\n\n"
-        "🧾 What they sell: {what}\n"
-        "🔗 Link: {link}\n"
-        "🧵 Flow: {flow}"
-    ),
+    "adm.notice.application_title": "🆕 New request",
+    "adm.notice.application_updated_title": "✏️ Request updated",
+    "adm.notice.from": "Merchant: <b>{title}</b> (<code>{telegram_id}</code>)",
+    "adm.notice.field_what": "What they sell",
+    "adm.notice.field_link": "Link",
+    "adm.notice.field_flow": "Flow",
     "adm.notice.application_open": "📥 Request queue",
     "adm.notice.new_merchant": (
         "🆕 <b>New merchant</b>\n\n"

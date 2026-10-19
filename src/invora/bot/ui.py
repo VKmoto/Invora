@@ -33,12 +33,15 @@ from aiogram import Bot
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 
-from invora.bot import texts
+from invora.bot import rich, texts
 
 logger = logging.getLogger(__name__)
 
 #: Telegram ограничивает текст всплывающего ответа 200 символами.
 ALERT_LIMIT = 190
+
+#: Содержимое экрана: обычный текст либо rich-сообщение из блоков.
+Screen = str | rich.RichContent
 
 #: Номер последней служебной реплики по каждому чату.
 #:
@@ -54,11 +57,19 @@ _transient: dict[int, int] = {}
 #: превращается в стопку одинаковых меню, и в ней теряется актуальное.
 _screen: dict[int, int] = {}
 
+#: Вид текущего экрана: `text` или `rich`.
+#:
+#: Нужен потому, что rich-сообщение правится другим способом, чем обычное.
+#: Без памяти каждый переход между видами стоил бы лишнего запроса: правка
+#: заведомо чужого вида отклоняется, и только потом показывается новое.
+_screen_kind: dict[int, str] = {}
+
 
 def reset_transient_tracking() -> None:
     """Забыть все запомненные реплики и экраны. Нужно тестам и перезапуску."""
     _transient.clear()
     _screen.clear()
+    _screen_kind.clear()
 
 
 def remember_transient(chat_id: int, message_id: int) -> None:
@@ -69,12 +80,18 @@ def known_transient(chat_id: int) -> int | None:
     return _transient.get(chat_id)
 
 
-def remember_screen(chat_id: int, message_id: int) -> None:
+def remember_screen(chat_id: int, message_id: int, *, kind: str = rich.KIND_TEXT) -> None:
     _screen[chat_id] = message_id
+    _screen_kind[chat_id] = kind
 
 
 def known_screen(chat_id: int) -> int | None:
     return _screen.get(chat_id)
+
+
+def known_screen_kind(chat_id: int) -> str:
+    """Вид текущего экрана; неизвестен — считаем обычным текстом."""
+    return _screen_kind.get(chat_id, rich.KIND_TEXT)
 
 
 async def drop_screen(bot: Bot, chat_id: int, keep: int | None = None) -> None:
@@ -94,80 +111,122 @@ async def drop_screen(bot: Bot, chat_id: int, keep: int | None = None) -> None:
     if message_id is None or message_id == keep:
         return
     _screen.pop(chat_id, None)
+    _screen_kind.pop(chat_id, None)
     try:
         await bot.delete_message(chat_id, message_id)
     except Exception as exc:  # noqa: BLE001 — уборка не должна ломать сценарий
         logger.debug("прошлый экран %s не удалён: %s", message_id, exc)
 
 
+async def _send_screen(
+    bot: Bot,
+    chat_id: int,
+    content: Screen,
+    reply_markup: InlineKeyboardMarkup | None,
+    *,
+    message: Message | None = None,
+) -> Message:
+    """Отправить экран: богатое сообщение — своим методом, текст — ответом.
+
+    Rich-сообщение отправляется методом бота (`sendRichMessage`), а не
+    ответом на сообщение: у `Message.answer` такого способа нет. Ответом
+    отправляем текст — так сохраняется и цитирование в личном чате, и
+    привычная проверкам запись «бот ответил».
+    """
+    if rich.kind_of(content) == rich.KIND_RICH:
+        return await bot.send_rich_message(
+            chat_id=chat_id,
+            rich_message=content,  # type: ignore[arg-type]
+            reply_markup=reply_markup,
+        )
+    if message is not None:
+        return await message.answer(content, reply_markup=reply_markup)
+    return await bot.send_message(chat_id, content, reply_markup=reply_markup)
+
+
+async def _edit_screen(
+    message: Message, content: Screen, reply_markup: InlineKeyboardMarkup | None
+) -> None:
+    """Изменить экран на месте — тем способом, который подходит его виду."""
+    if rich.kind_of(content) == rich.KIND_RICH:
+        await message.bot.edit_message_text(
+            chat_id=message.chat.id,
+            message_id=message.message_id,
+            rich_message=content,  # type: ignore[arg-type]
+            reply_markup=reply_markup,
+        )
+        return
+    await message.edit_text(content, reply_markup=reply_markup)
+
+
 async def show_screen(
-    message: Message, text: str, reply_markup: InlineKeyboardMarkup | None = None
+    message: Message, content: Screen, reply_markup: InlineKeyboardMarkup | None = None
 ) -> None:
     """Показать экран по команде: правит прошлый экран, иначе отправляет новый.
 
     Так повторный `/start` не оставляет за собой второе меню: в переписке
     всегда ровно один экран, по которому и ходят кнопками.
+
+    ВИД ЭКРАНА ВАЖЕН. Rich-сообщение правится другим способом, а экран
+    другого вида править нельзя вовсе — поэтому вид хранится рядом с номером
+    (`known_screen_kind`). Не совпал вид — не тратим заведомо неудачный
+    запрос, а сразу показываем новый экран и убираем прежний.
     """
     bot = message.bot
     chat_id = message.chat.id
+    kind = rich.kind_of(content)
     await drop_transient(bot, chat_id)
 
-    screen_id = _screen.get(chat_id)
-    if screen_id is not None:
+    # Прежний экран запоминаем ДО всего остального: после отправки нового
+    # номера в памяти уже не будет, а убрать его надо именно по старому.
+    previous = _screen.get(chat_id)
+    if previous is not None and known_screen_kind(chat_id) == kind:
         try:
             await bot.edit_message_text(
                 chat_id=chat_id,
-                message_id=screen_id,
-                text=text,
+                message_id=previous,
+                **(
+                    {"rich_message": content}
+                    if kind == rich.KIND_RICH
+                    else {"text": content}
+                ),
                 reply_markup=reply_markup,
             )
             return
         except TelegramBadRequest as exc:
             if "message is not modified" in str(exc):
                 return
-        # Экран мог быть удалён вручную — тогда просто отправим новый.
-        # Прежний при этом убираем: если правка не удалась по другой причине
-        # (например, сообщение слишком старое), он остался бы висеть вторым
-        # меню, а это ровно та стопка, от которой мы уходим.
-        #
-        # И НОМЕР ЗАБЫВАЕМ. Иначе после очистки переписки в памяти остаётся
-        # идентификатор несуществующего сообщения, и КАЖДОЕ следующее действие
-        # сначала бьётся в него, получает отказ и только потом отправляет
-        # новое. Снаружи это выглядит как поток новых меню вместо одного
-        # обновляющегося, и лишние запросы к Telegram делает именно он.
-        _screen.pop(chat_id, None)
-        await drop_screen(bot, chat_id)
+            # Экран мог быть удалён вручную — тогда просто отправим новый.
+            # Прежний при этом убираем: если правка не удалась по другой причине
+            # (например, сообщение слишком старое), он остался бы висеть вторым
+            # меню, а это ровно та стопка, от которой мы уходим.
+            logger.info(
+                "экран не отредактировать (%s) — отправляю новым сообщением",
+                str(exc)[:80],
+            )
 
     # Номер нажатого сообщения фиксируем ДО отправки нового: убирать надо
     # именно его, а после отправки объект сообщения уже не наш ориентир.
     pressed_id = message.message_id
-    sent = await message.answer(text, reply_markup=reply_markup)
-    remember_screen(chat_id, sent.message_id)
-    # ЭКРАН ОДИН, и это не пожелание, а инвариант. Сюда попадают, когда
-    # править нажатое сообщение нельзя (слишком старое, удалено, недоступно).
-    # Тогда мы отправляем новый экран — но нажатое сообщение остаётся в чате
-    # и это ТОЖЕ экран с тем же меню. Именно так у владельца появлялось
-    # «второе начальное меню, идентичное первому», после чего начинался
-    # разбор «бот не отвечает». Убираем нажатое: сначала показали новое,
-    # потом убрали старое — при сбое удаления пользователь увидит хотя бы
-    # новое меню, а не пустоту.
-    # Здесь всегда отправили НОВОЕ сообщение, значит нажатое — прошлый экран,
-    # и его надо убрать: иначе в чате окажутся два одинаковых меню. Проверять
-    # «не тот же ли это номер» не нужно: новое сообщение не может совпасть
-    # с нажатым, а лишнее условие только маскировало ошибку в проверках.
-    try:
-        await bot.delete_message(chat_id=chat_id, message_id=pressed_id)
-        logger.info("прежний экран %s убран после отправки нового", pressed_id)
-    except Exception as exc:  # noqa: BLE001 — убрать не вышло, экран уже есть
-        logger.warning(
-            "прежний экран %s не убран (%s): в чате может остаться второе меню",
-            pressed_id,
-            exc,
-        )
+    sent = await _send_screen(
+        bot, chat_id, content, reply_markup, message=message
+    )
+    remember_screen(chat_id, sent.message_id, kind=kind)
+    # ЭКРАН ОДИН, и это не пожелание, а инвариант. Сюда попадают в трёх
+    # случаях: экрана не было, править его нельзя (старое, удалённое) или
+    # сменился ВИД (rich против обычного) — тогда старый экран остаётся
+    # в чате вторым меню. Именно так у владельца появлялось «второе
+    # начальное меню, идентичное первому», после чего начинался разбор
+    # «бот не отвечает». Убираем прежний: сначала показали новое, потом
+    # убрали старое — при сбое удаления человек увидит хотя бы новое меню.
+    for message_id in (previous, pressed_id):
+        if message_id is None or message_id == sent.message_id:
+            continue
+        await _delete_quietly(bot, chat_id, message_id)
 
 
 async def restart_screen(
-    bot: Bot, chat_id: int, text: str, reply_markup: InlineKeyboardMarkup | None = None
+    bot: Bot, chat_id: int, content: Screen, reply_markup: InlineKeyboardMarkup | None = None
 ) -> Message | None:
     """Показать экран БЕЗУСЛОВНО: новый отправить, прежний убрать.
 
@@ -192,13 +251,14 @@ async def restart_screen(
     случай после очистки переписки.
     """
     previous = (_screen.get(chat_id), _transient.get(chat_id))
-    sent = await bot.send_message(chat_id, text, reply_markup=reply_markup)
+    kind = rich.kind_of(content)
+    sent = await _send_screen(bot, chat_id, content, reply_markup)
     if sent is None:
         # Дальше идти некуда: меню должно быть видно. Прежний экран при этом
         # НЕ трогаем — он лучше пустоты.
         logger.error("меню не отправлено в чат %s: Telegram не вернул сообщение", chat_id)
         return None
-    remember_screen(chat_id, sent.message_id)
+    remember_screen(chat_id, sent.message_id, kind=kind)
     _transient.pop(chat_id, None)
     for message_id in previous:
         if message_id is None or message_id == sent.message_id:
@@ -255,7 +315,7 @@ async def drop_incoming(message: Message) -> None:
 
 
 async def safe_edit(
-    message: Message, text: str, reply_markup: InlineKeyboardMarkup | None = None
+    message: Message, content: Screen, reply_markup: InlineKeyboardMarkup | None = None
 ) -> None:
     """Показать экран. Перед этим убирается прошлая служебная реплика.
 
@@ -266,13 +326,25 @@ async def safe_edit(
     Здесь же убирается и прошлый ЭКРАН, если нажали кнопку на другом
     сообщении: экраном становится то, по чему нажали, а прежнее уходит.
     Без этого панели копились стопкой (см. `drop_screen`).
+
+    ВИД ЭКРАНА. Если нажатое сообщение — экран другого вида (rich против
+    обычного), править его этим способом нельзя: сразу показываем новый
+    экран и убираем нажатый, не тратя заведомо неудачный запрос.
     """
+    kind = rich.kind_of(content)
+    if (
+        message.chat is not None
+        and _screen.get(message.chat.id) == message.message_id
+        and known_screen_kind(message.chat.id) != kind
+    ):
+        await show_screen(message, content, reply_markup)
+        return
     if message.bot is not None and message.chat is not None:
         await drop_transient(message.bot, message.chat.id)
         await drop_screen(message.bot, message.chat.id, keep=message.message_id)
-        remember_screen(message.chat.id, message.message_id)
+        remember_screen(message.chat.id, message.message_id, kind=kind)
     try:
-        await message.edit_text(text, reply_markup=reply_markup)
+        await _edit_screen(message, content, reply_markup)
         logger.info("экран обновлён: сообщение %s", message.message_id)
     except TelegramBadRequest as exc:
         if "message is not modified" in str(exc):
@@ -296,11 +368,12 @@ async def safe_edit(
         # покажем новый экран и уберём нажатый (это делает `show_screen`).
         if message.chat is not None:
             _screen.pop(message.chat.id, None)
+            _screen_kind.pop(message.chat.id, None)
         logger.info(
             "экран не отредактировать (%s) — отправляю новым сообщением",
             str(exc)[:80],
         )
-        await show_screen(message, text, reply_markup)
+        await show_screen(message, content, reply_markup)
 
 
 async def say(

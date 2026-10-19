@@ -65,6 +65,10 @@ async def message_owners(
 
     Ошибка отправки одному получателю не мешает остальным и не отменяет
     действие: она остаётся строкой в журнале.
+
+    ЧТО ИМЕННО ОТПРАВЛЯТЬ, решает `build`: строку — обычным сообщением,
+    rich-сообщение из блоков — методом `sendRichMessage`. Сервис не знает,
+    что такое блоки, и не должен: он лишь различает «строка или нет».
     """
     ids = list(owner_ids)
     if not ids or bot is None:
@@ -81,9 +85,14 @@ async def message_owners(
     delivered = 0
     for owner_id in ids:
         with language(languages.get(owner_id) or DEFAULT_LANGUAGE):
-            text, markup = build()
+            payload, markup = build()
         try:
-            await bot.send_message(owner_id, text, reply_markup=markup)  # type: ignore[attr-defined]
+            if isinstance(payload, str):
+                await bot.send_message(owner_id, payload, reply_markup=markup)  # type: ignore[attr-defined]
+            else:
+                await bot.send_rich_message(  # type: ignore[attr-defined]
+                    chat_id=owner_id, rich_message=payload, reply_markup=markup
+                )
         except Exception as exc:  # noqa: BLE001 — решение уже принято
             logger.warning("сообщение владельцу %s не доставлено: %s", owner_id, exc)
             continue

@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 from invora.i18n import t
+from invora.bot import rich
 from invora.bot.texts import esc, short_hash
 from invora.core.money import format_raw
 from invora.core.tariffs import CURRENCY, DECIMALS
@@ -403,57 +404,87 @@ def _application_block(merchant) -> list[str]:  # noqa: ANN001 — запись 
     return lines
 
 
-def application_notice_text(merchant, *, updated: bool) -> str:  # noqa: ANN001
-    """Уведомление владельцу о новой или обновлённой заявке.
+def application_notice(merchant, *, updated: bool) -> rich.RichContent:  # noqa: ANN001
+    """Уведомление владельцу о новой или обновлённой заявке — rich-сообщение.
 
     Заявка в сообщении целиком — по той же причине, по которой она вообще
-    появилась: владелец решает по ней, а не по названию бота. Кнопка «в
+    появилась: владелец решает по ней, а не по названию бота. Поля идут
+    ТАБЛИЦЕЙ: три пары «подпись — значение» глазами читаются как карточка,
+    а в тексте это была бы простыня с эмодзи вместо столбцов. Кнопка «в
     очередь» прилагается: сообщение говорит «что», кнопка отвечает «где».
     """
-    key = "adm.notice.application_updated" if updated else "adm.notice.application"
-    return t(
-        key,
-        title=esc(merchant.title or t("adm.merchant.unnamed")),
-        telegram_id=merchant.telegram_id,
-        what=esc(merchant.application_what or "—"),
-        link=esc(merchant.application_link or "—"),
-        flow=esc(merchant.application_flow or "—"),
+    title = (
+        t("adm.notice.application_updated_title")
+        if updated
+        else t("adm.notice.application_title")
+    )
+    return rich.message(
+        rich.heading(title, size=3),
+        rich.paragraph(
+            rich.from_html(
+                t(
+                    "adm.notice.from",
+                    title=esc(merchant.title or t("adm.merchant.unnamed")),
+                    telegram_id=merchant.telegram_id,
+                )
+            )
+        ),
+        rich.table(
+            [
+                (t("adm.notice.field_what"), esc(merchant.application_what or "—")),
+                (t("adm.notice.field_link"), esc(merchant.application_link or "—")),
+                (t("adm.notice.field_flow"), esc(merchant.application_flow or "—")),
+            ],
+            headers=None,
+            compact=True,
+        ),
     )
 
 
-def new_merchant_notice_text(merchant) -> str:  # noqa: ANN001 — запись мерчанта
+def new_merchant_notice(merchant) -> rich.RichContent:  # noqa: ANN001 — запись мерчанта
     """Уведомление «пришёл новый человек».
 
     Отправляется ОДИН раз — при создании записи, то есть по первому /start.
     Заявки может ещё не быть, и это честно сказано: владелец узнаёт, что
     кто-то пришёл, а не что есть что проверять. Заполненная заявка придёт
     отдельным уведомлением со своим текстом.
+
+    Текст каталога режется на абзацы по пустой строке: заголовок, строка
+    о человеке и подсказка живут отдельными блоками, а не склеенной
+    простынёй с `\n\n` внутри.
     """
-    return t(
+    text = t(
         "adm.notice.new_merchant",
         title=esc(merchant.title or t("adm.merchant.unnamed")),
         telegram_id=merchant.telegram_id,
     )
+    return rich.message(*rich.blocks_from_text(text))
 
 
-def pending_digest_text(digest: PendingDigest) -> str:
-    """Утренняя сводка очереди: сколько ждёт и сколько уже ждёт слишком долго.
+def pending_digest(digest: PendingDigest) -> rich.RichContent:
+    """Утренняя сводка очереди — rich-сообщение.
 
     Числа разделены намеренно: «с заполненной заявкой» — это работа, которую
     можно сделать сейчас, «открыли и не заполнили» — люди, которым можно
     написать (кнопка в карточке). Одно общее число заставляло бы каждый раз
     выяснять, что именно ждёт.
     """
-    lines = [t("adm.digest.title"), ""]
-    lines.append(t("adm.digest.submitted", count=digest.submitted))
+    blocks: list[object] = [rich.heading_text(t("adm.digest.title"), size=3)]
+    blocks.append(
+        rich.paragraph_html(t("adm.digest.submitted", count=digest.submitted))
+    )
     if digest.started:
-        lines.append(t("adm.digest.started", count=digest.started))
+        blocks.append(
+            rich.paragraph_html(t("adm.digest.started", count=digest.started))
+        )
     if digest.oldest is not None:
-        lines.append("")
-        lines.append(t("adm.digest.oldest", moment=format_moment(digest.oldest)))
-    lines.append("")
-    lines.append(t("adm.digest.hint"))
-    return "\n".join(lines)
+        blocks.append(
+            rich.paragraph_html(
+                t("adm.digest.oldest", moment=format_moment(digest.oldest))
+            )
+        )
+    blocks.append(rich.paragraph_html(t("adm.digest.hint")))
+    return rich.message(*blocks)
 
 
 def write_prompt_text(merchant) -> str:  # noqa: ANN001 — запись мерчанта

@@ -342,7 +342,7 @@ async def _notify_owners(
         bot,
         owner_ids=list(settings.admin_telegram_ids or []),
         build=lambda: (
-            admin_texts.application_notice_text(merchant, updated=updated),
+            admin_texts.application_notice(merchant, updated=updated),
             admin_keyboards.pending_jump(),
         ),
     )

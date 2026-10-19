@@ -128,7 +128,7 @@ async def show_tariff(
     if callback.message is not None:
         await ui.safe_edit(
             callback.message,
-            texts.tariff_text(state, movements, packages=catalog),
+            texts.tariff_screen(state, movements, packages=catalog),
             keyboards.tariff_menu(
                 packages=catalog,
                 can_pay_crypto=bool(networks),

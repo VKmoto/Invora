@@ -18,6 +18,7 @@ from __future__ import annotations
 from datetime import datetime
 from html import escape
 
+from invora.bot import rich
 from invora.i18n import package_title, t
 from invora.chains.base import NATIVE_CONTRACT
 from invora.core.assets import NATIVE_DECIMALS, NATIVE_SYMBOLS
@@ -102,26 +103,39 @@ def main_menu_summary(stats: MerchantStats) -> str:
     return "\n".join(lines)
 
 
-def help_text(*, bot_username: str | None = None) -> str:
-    lines = [
-        t("help.title"),
-        t("help.intro"),
-        t("help.order_title"),
-        t("help.step1"),
-        t("help.step2"),
-        t("help.step3"),
-        t("help.step4"),
-        t("help.amount_title"),
-        t("help.amount_body"),
-        t("help.events_title"),
-        t("help.event_confirmed"),
-        t("help.event_reverted"),
-        t("help.event_expired"),
-        t("help.note"),
+def help_screen(*, bot_username: str | None = None) -> rich.RichContent:
+    """Экран «Как это работает» — rich-версия.
+
+    ЧТО ДАЁТ. Тот же текст, но с настоящими заголовками: раньше «Порядок
+    подключения» и «Важно про сумму» были жирной строкой внутри текста, и
+    на длинном экране их не было видно при прокрутке. Разметка (`<b>`,
+    `<code>`) переводится в куски rich-текста, а не выбрасывается: код
+    в ответе API — это код, его читают глазами.
+
+    ПОЧЕМУ НЕ СВОРАЧИВАЕМ ПОДРОБНОСТИ. Блок `details` умеет прятать текст,
+    и соблазн убрать туда «Как проверить подпись» есть. Но именно эта часть
+    нужна человеку, который пишет обработчик, — прятать её значит заставлять
+    искать. Сворачивать имеет смысл справочник, а не инструкцию.
+    """
+    blocks: list[object] = [
+        rich.heading_text(t("help.title"), size=2),
+        rich.paragraph_html(t("help.intro")),
+        rich.heading_text(t("help.order_title"), size=3),
+        rich.paragraph_html(t("help.step1")),
+        rich.paragraph_html(t("help.step2")),
+        rich.paragraph_html(t("help.step3")),
+        rich.paragraph_html(t("help.step4")),
+        rich.heading_text(t("help.amount_title"), size=3),
+        rich.paragraph_html(t("help.amount_body")),
+        rich.heading_text(t("help.events_title"), size=3),
+        rich.paragraph_html(t("help.event_confirmed")),
+        rich.paragraph_html(t("help.event_reverted")),
+        rich.paragraph_html(t("help.event_expired")),
+        rich.paragraph_html(t("help.note")),
     ]
     if bot_username:
-        lines.append(t("help.docs"))
-    return "\n".join(lines)
+        blocks.append(rich.paragraph_html(t("help.docs")))
+    return rich.message(*blocks)
 
 
 def application_fields(application: Application) -> list[str]:
@@ -655,83 +669,101 @@ def topup_network_ask_text(package) -> str:  # noqa: ANN001 — Package из cor
     )
 
 
-def tariff_text(state, movements: list, *, packages) -> str:  # noqa: ANN001
-    """Экран «Тариф и баланс».
+def tariff_screen(state, movements: list, *, packages) -> rich.RichContent:  # noqa: ANN001
+    """Экран «Тариф и баланс» — rich-версия: цены таблицей, а не строками.
 
-    Показывает РОВНО то, что нужно, чтобы решить «платить или нет»: сколько
-    осталось бесплатных, сколько на балансе, сколько стоит счёт дальше и что
-    даёт каждый пакет. Никаких «свяжитесь с нами» вместо цены.
+    ЧТО ДАЁТ. Пакеты — это таблица по своей природе: три строки, четыре
+    колонки, и сравнивают их глазами по столбцу. В текстовой версии каждый
+    пакет занимал две строки («Старт: 500 инвойсов — 5 USDT» и «это 0.01
+    USDT за инвойс»), и сравнить 0.01 / 0.0075 / 0.005 можно было только
+    перечитывая. Теперь это столбец «за инвойс».
+
+    Остальное — те же строки каталога, переведённые в абзацы: заголовок,
+    тариф, бесплатные, баланс, причина блокировки, движения, сноска.
     """
-    lines = [
-        t("tariff.title"),
-        "",
-        t("tariff.plan", plan=esc(state.plan)),
-        t("tariff.free", left=state.free_left, limit=state.free_limit),
+    blocks: list[object] = [
+        rich.heading_text(t("tariff.title"), size=2),
+        rich.paragraph_html(t("tariff.plan", plan=esc(state.plan))),
+        rich.paragraph_html(
+            t("tariff.free", left=state.free_left, limit=state.free_limit)
+        ),
     ]
     if state.free_left == 0:
-        lines.append(
+        blocks.append(
+            rich.paragraph_html(
+                t(
+                    "tariff.price_after",
+                    price=format_price(state.price_per_invoice_minor),
+                    currency=esc(CURRENCY),
+                )
+            )
+        )
+    blocks.append(
+        rich.paragraph_html(
             t(
-                "tariff.price_after",
-                price=format_price(state.price_per_invoice_minor),
+                "tariff.balance",
+                balance=format_amount(state.balance_minor),
                 currency=esc(CURRENCY),
             )
         )
-    lines += [
-        "",
-        t(
-            "tariff.balance",
-            balance=format_amount(state.balance_minor),
-            currency=esc(CURRENCY),
-        ),
-    ]
+    )
 
     if state.blocked:
-        lines += [
-            "",
-            t("tariff.blocked", reason=esc(state.reason or "")),
-            t("tariff.refill"),
-        ]
+        blocks.append(
+            rich.paragraph_html(t("tariff.blocked", reason=esc(state.reason or "")))
+        )
+        blocks.append(rich.paragraph_html(t("tariff.refill")))
     elif state.in_grace and state.grace_until is not None:
-        lines += [
-            "",
-            t("tariff.grace", until=state.grace_until.strftime("%d.%m %H:%M UTC")),
-        ]
+        blocks.append(
+            rich.paragraph_html(
+                t("tariff.grace", until=state.grace_until.strftime("%d.%m %H:%M UTC"))
+            )
+        )
     elif state.beyond_free:
-        lines += ["", t("tariff.beyond_free", count=state.beyond_free)]
+        blocks.append(
+            rich.paragraph_html(t("tariff.beyond_free", count=state.beyond_free))
+        )
 
     if movements:
-        lines += ["", t("tariff.movements_title")]
+        blocks.append(rich.heading_text(t("tariff.movements_title"), size=3))
         for entry in movements:
             sign = "+" if entry.amount_minor >= 0 else "−"
-            lines.append(
-                t(
-                    "tariff.movement_line",
-                    sign=sign,
-                    amount=format_amount(abs(entry.amount_minor)),
-                    currency=esc(entry.currency),
-                    description=esc((entry.description or "")[:60]),
+            blocks.append(
+                rich.paragraph_html(
+                    t(
+                        "tariff.movement_line",
+                        sign=sign,
+                        amount=format_amount(abs(entry.amount_minor)),
+                        currency=esc(entry.currency),
+                        description=esc((entry.description or "")[:60]),
+                    )
                 )
             )
 
-    lines += ["", t("tariff.packages_title")]
-    for package in packages:
-        per = format_price(package.per_invoice_minor)
-        stars = (
-            t("tariff.stars_suffix", stars=package.stars) if package.stars else ""
+    blocks.append(rich.heading_text(t("tariff.packages_title"), size=3))
+    blocks.append(
+        rich.table(
+            [
+                (
+                    package_title(package.id, package.title),
+                    str(package.invoices),
+                    format_price(package.price_minor)
+                    + f" {CURRENCY}"
+                    + (f" · {package.stars} ⭐" if package.stars else ""),
+                    format_price(package.per_invoice_minor),
+                )
+                for package in packages
+            ],
+            headers=(
+                t("tariff.table_package"),
+                t("tariff.table_invoices"),
+                t("tariff.table_price"),
+                t("tariff.table_per_invoice"),
+            ),
         )
-        lines.append(
-            t(
-                "tariff.package_line",
-                title=esc(package_title(package.id, package.title)),
-                invoices=package.invoices,
-                price=format_price(package.price_minor),
-                currency=esc(CURRENCY),
-                stars=stars,
-            )
-        )
-        lines.append(t("tariff.per_invoice", price=per, currency=esc(CURRENCY)))
-    lines += ["", t("tariff.footer")]
-    return "\n".join(lines)
+    )
+    blocks.append(rich.paragraph_html(t("tariff.footer")))
+    return rich.message(*blocks)
 
 
 def topup_invoice_text(invoice, package, *, network: str, address: str, links=()) -> str:  # noqa: ANN001

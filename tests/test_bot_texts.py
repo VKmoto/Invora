@@ -342,7 +342,9 @@ class TestFormatting:
         assert "abc123" in text
 
     def test_help_mentions_signature_and_reorg(self) -> None:
-        text = texts.help_text()
+        from invora.bot import rich
+
+        text = rich.plain_text(texts.help_screen())
         assert "X-Invora-Signature" in text
         assert "payment.reverted" in text
         assert "ровно её" in text
