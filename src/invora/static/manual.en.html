@@ -976,6 +976,16 @@ Idempotency-Key: order-1042
     otherwise they would simply stop receiving payment notifications without
     knowing about it.
   </p>
+  <p>
+    The signature secret lives in the bot: “Show secret” displays it, “Rotate
+    secret” issues a new one and the old one stops working immediately. If the
+    encryption key on the server has changed (for example, after a redeploy
+    without an explicit variable), the secret cannot be read: the webhook screen
+    says so directly and offers to issue a new one, and until then events are
+    <b>not delivered</b> — there is nothing to sign them with. The screen says
+    this itself, without waiting for the first delivery to fail: the event
+    cannot be signed, so it is not sent.
+  </p>
   <p class="up"><a href="#toc">↑ back to contents</a></p>
 </section>
 
@@ -1024,7 +1034,12 @@ Idempotency-Key: order-1042
           (up to five) with a retry button. The number delivered is shown next to
           the failures, not instead of them: "a hundred delivered" without the number of failures
           would read as "everything is fine", and an empty list cannot be told apart
-          from a disabled webhook.</td></tr>
+          from a disabled webhook. The secret can be shown (“Show secret”) and
+          rotated (“Rotate secret”) — both buttons live separately from the
+          address. If the encryption key on the server has changed, the old secret
+          cannot be read: the screen says so directly and offers to issue a new
+          one, and until then events are <b>not delivered</b> — there is nothing
+          to sign them with.</td></tr>
       <tr><th>Unmatched</th><td>Transfers that could not be linked
           to an invoice, with a hint and an attribution button.</td></tr>
       <tr><th>Plan and balance</th><td>The consumed free quota, the balance,
@@ -1042,6 +1057,17 @@ Idempotency-Key: order-1042
           examples for the bot.</td></tr>
     </tbody>
   </table>
+  <p>
+    <b>While access is not open</b>, the merchant has no menu: the bot shows the
+    request screen. The request is three questions: what you sell, a link to the
+    bot or site, and how the flow works (what the buyer gets, how and when after
+    payment). The fields are checked immediately, and any of them is edited
+    separately — with one button, not by filling everything in again. An approved
+    merchant no longer needs the request and is not shown it; a rejected one sees
+    the reason and the “Fix and send again” button. Resubmitting is allowed, but
+    not more than once a day — and only while the request is waiting for a
+    decision: after a rejection it can be fixed at once.
+  </p>
   <p class="muted">
     A wallet can be added on any of the four networks: Tron, BSC, TON, Solana.
     Assets come from the registry of verified ones, so on Tron it is USDT (TRC20),
@@ -1066,10 +1092,28 @@ Idempotency-Key: order-1042
     writes to the journal whom it considers the owner: "admin console: N owners".
   </p>
   <p>
-    In the console: a list of merchants with suspend and resume, all invoices,
-    unmatched transfers, the delivery queue with retry, a <b>live check of
-    networks</b> (cursor, lag behind the tip, node availability), an action
-    journal and the "Our addresses" section.
+    In the console: a list of merchants with suspend and resume,
+    <b>requests for review</b> — the queue shows what the merchant sells, the
+    link and the flow, not just the bot name; all invoices, unmatched transfers,
+    the delivery queue with retry, a <b>live check of networks</b> (cursor, lag
+    behind the tip, node availability), an action journal and the "Our
+    addresses" section.
+  </p>
+  <p>
+    A request can be approved or rejected right from the queue. A rejection
+    requires a reason: it goes to the merchant in the chat and stays on their
+    request screen — so that there is something to fix. The merchant card has a
+    <b>“✉️ Message the merchant”</b> button: the message goes to their chat from
+    the bot, the frame of the message is in their language, and the text is
+    yours without translation. The fact of the message goes to the journal, the
+    text itself does not: a conversation is not service data.
+  </p>
+  <p>
+    A pause is not a silent mode. A paused person sees that the data is kept and
+    that the pause is lifted where it was set, and can write to support: there is
+    a button on the pause screen, the request goes to the owner, and the answer
+    comes to the same chat. Otherwise "paused until clarified" would mean silence
+    on both sides — exactly when the conversation is needed.
   </p>
   <p>
     The "Our addresses" section is about the service's own money: the addresses that

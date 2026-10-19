@@ -278,8 +278,21 @@ def key_issued_text(full_key: str) -> str:
 
 
 def webhook_text(
-    merchant: Merchant, *, secret: str | None, delivered: int = 0, failed: int = 0
+    merchant: Merchant,
+    *,
+    secret: str | None,
+    delivered: int = 0,
+    failed: int = 0,
+    broken: bool = False,
 ) -> str:
+    """Экран вебхука.
+
+    `broken` — секрет лежит в базе, но прочитать его нельзя: ключ шифрования
+    сменился. Это не косметика: подписывать события нечем, и доставки в это
+    время НЕ уходят. Поэтому предупреждение стоит прямо на экране, рядом
+    с секретом, а не только всплывает ответом на нажатие: ответ исчезает
+    через пару секунд, а сломанный вебхук остаётся.
+    """
     lines = [t("webhook.title")]
     if merchant.webhook_url:
         lines.append(t("webhook.url", url=esc(merchant.webhook_url)))
@@ -292,6 +305,8 @@ def webhook_text(
         lines.append(t("webhook.secret_set"))
     else:
         lines.append(t("webhook.secret_missing"))
+    if broken:
+        lines.append(t("webhook.secret_broken"))
 
     if merchant.webhook_url:
         lines.append(t("webhook.check"))

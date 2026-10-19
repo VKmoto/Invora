@@ -50,6 +50,7 @@ async def _render(
     merchant: Merchant,
     *,
     secret: str | None = None,
+    broken: bool = False,
 ) -> None:
     failed = await _failed_deliveries(session, merchant)
     # Доставленные показываются вместе с провалами: мерчант должен видеть,
@@ -61,7 +62,11 @@ async def _render(
         await ui.safe_edit(
             callback.message,
             texts.webhook_text(
-                merchant, secret=None, delivered=delivered, failed=len(failed)
+                merchant,
+                secret=None,
+                delivered=delivered,
+                failed=len(failed),
+                broken=broken,
             ),
             keyboards.webhook_menu(merchant, failed),
         )
@@ -156,8 +161,13 @@ async def show_secret(
     (а при переразвёртывании без явной переменной ключ генерируется заново),
     расшифровка падает — и раньше это выходило наружу как «внутренняя ошибка,
     попробуйте ещё раз». Владелец видел бесполезный текст и не знал, что
-    секрет больше не прочитать и его надо перевыпустить. Теперь он видит
-    причину и что делать.
+    секрет больше не прочитать и его надо перевыпустить.
+
+    Теперь причина попадает И НА ЭКРАН, а не только во всплывающий ответ:
+    ответ исчезает через пару секунд, а сломанный вебхук остаётся — и пока
+    секрет не сменён, события не доставляются вовсе (подписывать их нечем).
+    На экране рядом с секретом стоит предупреждение и объяснение, кнопка
+    «Сменить секрет» — там же (см. `keyboards.webhook_menu`).
     """
     try:
         secret = await get_webhook_secret(merchant, secret_box=secret_box)
@@ -167,6 +177,7 @@ async def show_secret(
             "не тот, что при создании (менялся ли ключ при перезапуске?)",
             merchant.id,
         )
+        await _render(callback, session, merchant, broken=True)
         await ui.alert(callback, t("hook.secret_broken_alert"))
         return
     if secret is None:

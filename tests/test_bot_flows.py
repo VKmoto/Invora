@@ -375,6 +375,13 @@ class TestWebhookFlow:
         прежним ключом, а при переразвёртывании без явной переменной ключ
         генерируется заново — расшифровка падает, и наружу выходило общее
         сообщение об ошибке вместо указания, что делать.
+
+        ПОЧЕМУ ПРОВЕРЯЕТСЯ И ЭКРАН, А НЕ ТОЛЬКО ОТВЕТ. Всплывающий ответ
+        исчезает через пару секунд, а сломанный вебхук остаётся: до смены
+        секрета события не доставляются вовсе. Поэтому предупреждение обязано
+        быть на экране, а кнопка «Сменить секрет» — на месте: раньше её не было
+        в состоянии «секрет есть, URL сброшен», и человек читал «нажмите
+        «Перевыпустить»» рядом с пустым местом.
         """
         merchant.webhook_secret_enc = "не-токен-фернета"
         await session.flush()
@@ -384,7 +391,44 @@ class TestWebhookFlow:
 
         answer = callback.last_answer[0] or ""
         assert "ключ" in answer, f"нет объяснения причины: {answer!r}"
-        assert "Перевыпустить" in answer, "не сказано, что делать"
+        assert "Сменить секрет" in answer, "не названа кнопка, которую надо нажать"
+        screen = callback.message.last_edit.text
+        assert "не читается" in screen, "на экране нет предупреждения"
+        assert "не доставляются" in screen, "не сказано, что события не идут"
+        assert "hook:rotate" in callback_data_of(callback.message.last_edit.markup)
+
+    async def test_rotate_button_survives_a_cleared_url(
+        self, session, merchant, secret_box
+    ) -> None:
+        """Секрет есть, URL сброшен — «Сменить секрет» обязана быть на экране.
+
+        Это ровно то состояние, в котором её не было: кнопка жила в ветке
+        «URL задан», а секрет остаётся после сброса адреса — и именно его
+        нужно перевыпустить, когда ключ шифрования сменился.
+        """
+        from invora.bot import keyboards
+
+        await set_webhook(session, merchant, url=PUBLIC_URL, secret_box=secret_box)
+        merchant.webhook_url = None
+        await session.flush()
+
+        markup = callback_data_of(keyboards.webhook_menu(merchant))
+
+        assert "hook:rotate" in markup, "кнопки «Сменить секрет» нет"
+        assert "hook:show" in markup, "кнопки «Показать секрет» нет"
+        assert "hook:set" in markup, "кнопки «Указать URL» нет"
+
+    async def test_no_secret_means_no_rotate_button(
+        self, session, merchant, secret_box
+    ) -> None:
+        """Без секрета менять нечего: кнопка не нужна."""
+        from invora.bot import keyboards
+
+        merchant.webhook_url = None
+        merchant.webhook_secret_enc = None
+        await session.flush()
+
+        assert "hook:rotate" not in callback_data_of(keyboards.webhook_menu(merchant))
 
     async def test_no_secret_means_no_show_button(
         self, session, merchant, secret_box

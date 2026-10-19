@@ -225,6 +225,11 @@ MESSAGES: dict[str, str] = {
     "webhook.secret": "\nSecret for signature checks:\n<code>{secret}</code>",
     "webhook.secret_set": "\nSecret: <b>set</b> (press “Show secret” to see it)",
     "webhook.secret_missing": "\nSecret: <i>not created</i>",
+    "webhook.secret_broken": (
+        "\n⚠️ <b>The secret cannot be read</b>: the encryption key has changed.\n"
+        "Until the secret is rotated, events are <b>not delivered</b> — there is "
+        "nothing to sign them with. Press “🔑 Rotate secret”."
+    ),
     "webhook.check": (
         "\nSignature check:\n"
         "<code>HMAC-SHA256(secret, f\"{{t}}.{{body}}\")</code>,\n"
@@ -246,7 +251,7 @@ MESSAGES: dict[str, str] = {
     "hook.rotated": "The secret is rotated — update it in your bot",
     "hook.secret_broken_alert": (
         "The secret cannot be read: the encryption key changed. "
-        "Press Rotate — the old secret cannot be restored."
+        "Press “🔑 Rotate secret” — the old one cannot be restored."
     ),
     "hook.secret_missing_alert": "No secret yet — set the webhook URL first",
     "hook.disabled": "Notification delivery is disabled",

@@ -362,11 +362,18 @@ def verify(secret: str, header: str, raw_body: bytes) -> bool:
       <tr><th><code>pending</code></th><td>Invoices are not created, the answer
           is <code>403</code> with <code>merchant_pending</code>. This is neither
           a rejection nor a block: the request is waiting for a decision. You can
-          fill it in inside the bot.</td></tr>
+          fill it in inside the bot — three questions: what you sell, a link to
+          the bot or site, and how the flow works.</td></tr>
       <tr><th><code>active</code></th><td>Everything works.</td></tr>
       <tr><th><code>suspended</code></th><td>Invoices are not created, the answer
           is <code>403</code> with <code>merchant_inactive</code>. That is how the
-          owner pauses an account without deleting it or its data.</td></tr>
+          owner pauses an account without deleting it or its data. Only the owner
+          can lift the pause; if the reason is unclear, write to support from the
+          bot — there is a button on the pause screen.</td></tr>
+      <tr><th><code>rejected</code></th><td>The request was rejected with a
+          reason: invoices are not created, the answer is <code>403</code> with
+          <code>merchant_inactive</code>. The request can be fixed in the bot and
+          sent again — the account becomes <code>pending</code> again.</td></tr>
     </tbody>
   </table>
   <p class="muted">
