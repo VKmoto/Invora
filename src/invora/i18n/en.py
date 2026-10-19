@@ -1067,6 +1067,17 @@ MESSAGES: dict[str, str] = {
         "🧵 Flow: {flow}"
     ),
     "adm.notice.application_open": "📥 Request queue",
+    "adm.notice.new_merchant": (
+        "🆕 <b>New merchant</b>\n\n"
+        "{title} (<code>{telegram_id}</code>) started onboarding.\n"
+        "<i>No request yet — a separate notification will come when it is "
+        "filled in.</i>"
+    ),
+    "adm.digest.title": "🗂 <b>Requests waiting for a decision</b>",
+    "adm.digest.submitted": "With a filled-in request: <b>{count}</b>",
+    "adm.digest.started": "Opened the bot but did not fill it in: {count}",
+    "adm.digest.oldest": "The oldest — since {moment}",
+    "adm.digest.hint": "<i>Open: “🛠 Console” → “👥 Requests”.</i>",
     # --- Админ-пульт: инвойсы ------------------------------------------
     "adm.invoices.empty": "🧾 <b>Invoices</b>\n\nNone yet.",
     "adm.invoices.title": "🧾 <b>Invoices</b> — {total} in total, page {page} of {pages}",

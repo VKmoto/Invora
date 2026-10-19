@@ -169,7 +169,7 @@ async def show_screen(
 async def restart_screen(
     bot: Bot, chat_id: int, text: str, reply_markup: InlineKeyboardMarkup | None = None
 ) -> Message | None:
-    """Показать экран БЕЗУСЛОВНО: старый убрать, новый отправить.
+    """Показать экран БЕЗУСЛОВНО: новый отправить, прежний убрать.
 
     ЗАЧЕМ ОТДЕЛЬНО ОТ `show_screen`. Тот сначала пытается ПРАВИТЬ прошлый
     экран, и на этом пути есть исходы, в которых человек не видит ничего:
@@ -177,29 +177,51 @@ async def restart_screen(
     сообщение слишком старое. Для кнопочных переходов это приемлемо — экран
     уже есть, он просто не меняется. Для `/start` неприемлемо: человек нажал
     «Начать» и обязан увидеть меню, даже если в памяти остался номер давно
-    удалённого сообщения. Поэтому команда не правит ничего: она убирает
-    прежний экран и отправляет новый.
+    удалённого сообщения. Поэтому команда не правит ничего: она отправляет
+    новый экран и убирает прежний.
+
+    ПОРЯДОК: СНАЧАЛА НОВОЕ, ПОТОМ УБОРКА. Обратный порядок давал ровно то,
+    на что пожаловался владелец: на полсекунды чат пустел — в нём оставался
+    только «/start», — и лишь потом появлялось меню. Между удалением
+    и отправкой всегда есть сетевой зазор, и он виден. Теперь новый экран
+    появляется сразу, а прежний исчезает следующим запросом.
+    Побочная выгода: если отправка не удалась, прежний экран остаётся —
+    человек видит меню, а не пустой чат с ошибкой.
 
     Уборка — без исключений: если сообщения уже нет, это не ошибка, а обычный
     случай после очистки переписки.
     """
-    for message_id in (_screen.pop(chat_id, None), _transient.pop(chat_id, None)):
-        if message_id is None:
-            continue
-        try:
-            await bot.delete_message(chat_id=chat_id, message_id=message_id)
-            logger.info("прежний экран %s убран", message_id)
-        except Exception as exc:  # noqa: BLE001 — удалять уже нечего
-            logger.debug("прежний экран %s не убран: %s", message_id, exc)
-
+    previous = (_screen.get(chat_id), _transient.get(chat_id))
     sent = await bot.send_message(chat_id, text, reply_markup=reply_markup)
     if sent is None:
-        # Дальше идти некуда: меню должно быть видно, иначе команда бессмысленна.
+        # Дальше идти некуда: меню должно быть видно. Прежний экран при этом
+        # НЕ трогаем — он лучше пустоты.
         logger.error("меню не отправлено в чат %s: Telegram не вернул сообщение", chat_id)
         return None
     remember_screen(chat_id, sent.message_id)
+    _transient.pop(chat_id, None)
+    for message_id in previous:
+        if message_id is None or message_id == sent.message_id:
+            continue
+        await _delete_quietly(bot, chat_id, message_id)
     logger.info("меню отправлено: сообщение %s в чат %s", sent.message_id, sent.chat.id)
     return sent
+
+
+async def _delete_quietly(bot: Bot, chat_id: int, message_id: int) -> None:
+    """Удалить сообщение, не считая его отсутствие ошибкой.
+
+    Удалять нечего — обычный случай: человек мог очистить переписку, а
+    сообщение старше 48 часов Telegram не отдаёт вовсе. Ни то, ни другое
+    не повод ломать сценарий, ради которого нажали кнопку.
+    """
+    try:
+        await bot.delete_message(chat_id, message_id)
+        logger.info("прежнее сообщение %s убрано", message_id)
+    except TelegramBadRequest as exc:
+        logger.debug("сообщение %s не удалено: %s", message_id, exc)
+    except Exception as exc:  # noqa: BLE001 — уборка не должна ломать сценарий
+        logger.debug("сообщение %s не удалено: %s", message_id, exc)
 
 
 async def drop_transient(bot: Bot, chat_id: int) -> None:
@@ -289,11 +311,22 @@ async def say(
     Используется для результатов, которые не являются экраном: подтверждений,
     предупреждений, ошибок. Прошлая реплика при этом удаляется, поэтому
     в переписке всегда не больше одной.
+
+    ПОРЯДОК ТОТ ЖЕ, ЧТО У ЭКРАНА: сначала новая реплика, потом уборка старой.
+    Наоборот на полсекунды оставался пустой низ чата — тот же видимый зазор
+    между удалением и отправкой, что и при перерисовке меню.
     """
-    if message.bot is not None and message.chat is not None:
-        await drop_transient(message.bot, message.chat.id)
+    chat_id = message.chat.id if message.chat is not None else None
+    previous = _transient.get(chat_id) if chat_id is not None else None
     sent = await message.answer(text, reply_markup=reply_markup)
     remember_transient(sent.chat.id, sent.message_id)
+    if (
+        chat_id is not None
+        and previous is not None
+        and previous != sent.message_id
+        and message.bot is not None
+    ):
+        await _delete_quietly(message.bot, chat_id, previous)
     return sent
 
 
@@ -314,10 +347,14 @@ async def finish_scenario(
     Теперь это одно место. Приглашение убирается через `drop_screen`, и его
     отсутствие не считается ошибкой: сценарий мог начаться с команды, когда
     экрана не было вовсе.
+
+    ПОРЯДОК: итог отправляется ПЕРВЫМ, приглашение убирается вторым. Наоборот
+    оставляло полсекунды, когда в чате нет ни приглашения, ни результата.
     """
+    sent = await say(message, text, reply_markup=reply_markup)
     if message.bot is not None and message.chat is not None:
         await drop_screen(message.bot, message.chat.id)
-    return await say(message, text, reply_markup=reply_markup)
+    return sent
 
 
 async def alert(callback: CallbackQuery, message: str) -> None:

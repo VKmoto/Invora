@@ -240,7 +240,13 @@ class Merchant(TimestampMixin, Base):
     application_what: Mapped[str | None] = mapped_column(String(500), nullable=True)
     application_link: Mapped[str | None] = mapped_column(String(300), nullable=True)
     application_flow: Mapped[str | None] = mapped_column(Text, nullable=True)
-    application_at: Mapped[datetime | None] = mapped_column(nullable=True)
+    #: Время отправки заявки. Тип — `UtcDateTime`, а не обычный `DateTime`:
+    #: SQLite не хранит зону времени, и без этого типа значение возвращалось
+    #: без зоны, а сравнение «сейчас» с ним падало TypeError. То есть повторная
+    #: отправка заявки отвечала бы «внутренняя ошибка» вместо «подождите
+    #: сутки». Ошибка невидима в проверках, которые держат объект в той же
+    #: сессии: до перезагрузки из базы значение ещё с зоной.
+    application_at: Mapped[datetime | None] = mapped_column(UtcDateTime, nullable=True)
     #: Причина последнего отказа. Хранится затем, что решение модерации —
     #: не разовое сообщение в чате, которое человек пролистает и потеряет:
     #: заявку правят, глядя именно на неё. Живёт до следующего решения

@@ -25,6 +25,7 @@ from invora.services.admin import (
     MerchantCard,
     MerchantRow,
     NetworkState,
+    PendingDigest,
     PendingRow,
     QueueState,
     ServiceSummary,
@@ -418,6 +419,41 @@ def application_notice_text(merchant, *, updated: bool) -> str:  # noqa: ANN001
         link=esc(merchant.application_link or "—"),
         flow=esc(merchant.application_flow or "—"),
     )
+
+
+def new_merchant_notice_text(merchant) -> str:  # noqa: ANN001 — запись мерчанта
+    """Уведомление «пришёл новый человек».
+
+    Отправляется ОДИН раз — при создании записи, то есть по первому /start.
+    Заявки может ещё не быть, и это честно сказано: владелец узнаёт, что
+    кто-то пришёл, а не что есть что проверять. Заполненная заявка придёт
+    отдельным уведомлением со своим текстом.
+    """
+    return t(
+        "adm.notice.new_merchant",
+        title=esc(merchant.title or t("adm.merchant.unnamed")),
+        telegram_id=merchant.telegram_id,
+    )
+
+
+def pending_digest_text(digest: PendingDigest) -> str:
+    """Утренняя сводка очереди: сколько ждёт и сколько уже ждёт слишком долго.
+
+    Числа разделены намеренно: «с заполненной заявкой» — это работа, которую
+    можно сделать сейчас, «открыли и не заполнили» — люди, которым можно
+    написать (кнопка в карточке). Одно общее число заставляло бы каждый раз
+    выяснять, что именно ждёт.
+    """
+    lines = [t("adm.digest.title"), ""]
+    lines.append(t("adm.digest.submitted", count=digest.submitted))
+    if digest.started:
+        lines.append(t("adm.digest.started", count=digest.started))
+    if digest.oldest is not None:
+        lines.append("")
+        lines.append(t("adm.digest.oldest", moment=format_moment(digest.oldest)))
+    lines.append("")
+    lines.append(t("adm.digest.hint"))
+    return "\n".join(lines)
 
 
 def write_prompt_text(merchant) -> str:  # noqa: ANN001 — запись мерчанта

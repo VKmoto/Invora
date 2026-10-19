@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from invora.bot import keyboards, ui
 from invora.bot.handlers import build_router
+from invora.bot.pending_digest import pending_digest_forever
 from invora.i18n import t as tr
 from invora.bot.middlewares import (
     DbSessionMiddleware,
@@ -192,6 +193,11 @@ async def run(settings: Settings) -> None:
     backup = asyncio.create_task(
         backup_forever(session_factory, settings, bot), name="backup"
     )
+    # Утренняя сводка о заявках — рядом и по той же причине: у неё кнопка
+    # «в очередь», а кнопки умеет только бот.
+    digest = asyncio.create_task(
+        pending_digest_forever(session_factory, settings, bot), name="pending-digest"
+    )
     try:
         me = await bot.get_me()
         logger.info("бот @%s запущен (окружение %s)", me.username, settings.env)
@@ -203,6 +209,7 @@ async def run(settings: Settings) -> None:
     finally:
         beat.cancel()
         backup.cancel()
+        digest.cancel()
         await bot.session.close()
         await engine.dispose()
         logger.info("бот остановлен")

@@ -26,7 +26,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping, Sequence
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -41,6 +41,54 @@ logger = logging.getLogger(__name__)
 #: Вид уведомления для тревог. Отдельно от прочих: владелец должен видеть,
 #: что это тревога сервиса, а не сообщение о его собственных платежах.
 ALERT_KIND = "service_alert"
+
+
+async def message_owners(
+    session: AsyncSession,
+    bot: object,
+    *,
+    owner_ids: Sequence[int],
+    build: Callable[[], tuple[str, object]],
+) -> int:
+    """Написать владельцам напрямую — каждому на его языке.
+
+    ЧЕМ ОТЛИЧАЕТСЯ ОТ `alert_owners`. Тот ставит сообщение в очередь: это
+    правильно для тревог, которые рождаются в фоне и обязаны пережить
+    перезапуск. Здесь сообщение несёт КНОПКУ («открыть очередь заявок»),
+    а очередь хранит только текст — поэтому отправка прямая.
+
+    ЯЗЫК БЕРЁТСЯ У ПОЛУЧАТЕЛЯ, а не у того, кто действие совершил: владельцев
+    может быть несколько, и у каждого свой язык. `build` вызывается внутри
+    языка получателя и возвращает текст и разметку — собрать их один раз
+    значило бы отдать второму владельцу язык первого (та же ошибка уже
+    разбиралась в тревогах сервиса).
+
+    Ошибка отправки одному получателю не мешает остальным и не отменяет
+    действие: она остаётся строкой в журнале.
+    """
+    ids = list(owner_ids)
+    if not ids or bot is None:
+        logger.warning("сообщение владельцам не отправлено: получатели не настроены")
+        return 0
+
+    rows = (
+        await session.execute(select(Merchant).where(Merchant.telegram_id.in_(ids)))
+    ).scalars()
+    languages = {
+        owner.telegram_id: owner.language for owner in rows if owner.language
+    }
+
+    delivered = 0
+    for owner_id in ids:
+        with language(languages.get(owner_id) or DEFAULT_LANGUAGE):
+            text, markup = build()
+        try:
+            await bot.send_message(owner_id, text, reply_markup=markup)  # type: ignore[attr-defined]
+        except Exception as exc:  # noqa: BLE001 — решение уже принято
+            logger.warning("сообщение владельцу %s не доставлено: %s", owner_id, exc)
+            continue
+        delivered += 1
+    return delivered
 
 
 async def alert_owners(

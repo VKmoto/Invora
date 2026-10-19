@@ -610,6 +610,47 @@ async def pending_page(
     ], total
 
 
+@dataclass(frozen=True, slots=True)
+class PendingDigest:
+    """Что ждёт решения: заполненные заявки и просто начатые подключения."""
+
+    submitted: int = 0
+    started: int = 0
+    oldest: datetime | None = None
+
+    @property
+    def total(self) -> int:
+        return self.submitted + self.started
+
+
+async def pending_digest(session: AsyncSession) -> PendingDigest:
+    """Сводка очереди для напоминания владельцу.
+
+    РАЗДЕЛЕНИЕ НЕ КОСМЕТИКА. «Заполнил заявку» — это решение, которое владелец
+    может принять сейчас. «Открыл бота и ушёл» — человек, которому можно
+    написать (кнопка «Написать мерчанту» в карточке) или которого пока рано
+    проверять. Слить их в одно число значило бы каждый раз выяснять, что
+    именно ждёт решения, — а напоминание существует ровно затем, чтобы
+    этого не выяснять вручную.
+    """
+    rows = (
+        await session.execute(
+            select(Merchant.application_at, Merchant.created_at).where(
+                Merchant.status == MerchantStatus.PENDING
+            )
+        )
+    ).all()
+    submitted = [
+        application_at for application_at, _ in rows if application_at is not None
+    ]
+    moments = submitted or [created for _, created in rows if created is not None]
+    return PendingDigest(
+        submitted=len(submitted),
+        started=len(rows) - len(submitted),
+        oldest=min(moments) if moments else None,
+    )
+
+
 async def set_merchant_status(
     session: AsyncSession,
     merchant: Merchant,

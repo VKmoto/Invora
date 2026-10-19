@@ -33,6 +33,12 @@ class FakeBot:
     edited: list[tuple[int, int, str]] = field(default_factory=list)
     #: Отправленные новые сообщения: их читают проверки `/start` и меню.
     sent: list[Any] = field(default_factory=list)
+    #: Последовательность вызовов: ("send" | "edit" | "delete", номер сообщения).
+    #:
+    #: Нужна проверкам ПОРЯДКА. Списки `sent` и `deleted` независимы, и по ним
+    #: не видно, показывали ли новое до того, как убрали старое, — а именно
+    #: от этого зависела видимая владельцу вспышка пустого экрана.
+    calls: list[tuple[str, int]] = field(default_factory=list)
     #: Выставленные счета Telegram: (chat_id, payload, currency, сумма).
     invoices: list[tuple[int, str, str, int]] = field(default_factory=list)
     #: Полные вызовы выставления счёта: нужны там, где важны заголовок,
@@ -42,6 +48,8 @@ class FakeBot:
     fail_invoice: str | None = None
     fail_delete: bool = False
     fail_edit: bool = False
+    #: Если задано — отправка нового сообщения падает, как при обрыве сети.
+    fail_send: bool = False
 
     async def send_message(
         self, chat_id: int, text: str, reply_markup: Any = None, **kwargs: Any
@@ -55,11 +63,14 @@ class FakeBot:
         """
         from types import SimpleNamespace
 
+        if self.fail_send:
+            raise RuntimeError("сеть недоступна")
         sent = FakeMessage(text=text, message_id=900 + len(self.sent))
         sent.bot = self
         sent.chat = SimpleNamespace(id=chat_id)
         sent.reply_markup = reply_markup
         self.sent.append(sent)
+        self.calls.append(("send", sent.message_id))
         return sent
 
     async def send_invoice(
@@ -95,6 +106,7 @@ class FakeBot:
 
             raise TelegramBadRequest(method=None, message="message to delete not found")
         self.deleted.append((chat_id, message_id))
+        self.calls.append(("delete", message_id))
 
     async def edit_message_text(
         self,
@@ -109,6 +121,7 @@ class FakeBot:
 
             raise TelegramBadRequest(method=None, message="message can't be edited")
         self.edited.append((chat_id, message_id, text))
+        self.calls.append(("edit", message_id))
 
 
 @dataclass
@@ -147,6 +160,10 @@ class FakeMessage:
             message_id=self._next_id,
         )
         child.bot = self.bot
+        # Ответ — тоже отправка: без этой записи проверки порядка «сначала
+        # показать, потом убрать» не увидели бы реплики, отправленные ответом
+        # на сообщение (а так работает `ui.say`).
+        self.bot.calls.append(("send", self._next_id))
         return child
 
     async def edit_text(

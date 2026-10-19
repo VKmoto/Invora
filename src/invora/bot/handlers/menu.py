@@ -33,9 +33,11 @@ async def cmd_start(
     is_admin: bool,
 ) -> None:
     await state.clear()
-    # Команда — это тоже введённые данные: после неё в переписке остаётся
-    # ровно один экран, а не «/start» и меню под ним.
-    await ui.drop_incoming(message)
+    # ПОРЯДОК: сначала меню, потом уборка команды. Раньше «/start» удалялся
+    # первым, и между удалением и отправкой на полсекунды оставался пустой
+    # чат с самой командой — владелец описал это как «виден пустой экран
+    # и /start». Команда — тоже введённые данные, но её уборка может
+    # подождать, пока человек увидит ответ.
     # МЕНЮ СОЗДАЁТСЯ БЕЗУСЛОВНО. Никакой правки прошлого экрана: если в памяти
     # остался номер удалённого сообщения (а после «очистить переписку» это
     # обычное дело), правка падает, и человек остаётся с пустым чатом —
@@ -43,15 +45,13 @@ async def cmd_start(
     # нажатие, и снова пустой экран. Теперь старый экран убирается,
     # новый отправляется, и меню видно всегда.
     if merchant_created:
-        await ui.restart_screen(
-            message.bot,
-            message.chat.id,
-            texts.welcome(merchant, created=True),
-            keyboards.main_menu(admin=is_admin),
-        )
-        return
-    text, markup = await _render_main(session, merchant, is_admin=is_admin)
-    await ui.restart_screen(message.bot, message.chat.id, text, markup)
+        text = texts.welcome(merchant, created=True)
+        markup = keyboards.main_menu(admin=is_admin)
+    else:
+        text, markup = await _render_main(session, merchant, is_admin=is_admin)
+    sent = await ui.restart_screen(message.bot, message.chat.id, text, markup)
+    if sent is not None:
+        await ui.drop_incoming(message)
 
 
 @router.message(Command("help"))
@@ -72,10 +72,12 @@ async def cmd_menu(
     is_admin: bool,
 ) -> None:
     await state.clear()
-    await ui.drop_incoming(message)
     text, markup = await _render_main(session, merchant, is_admin=is_admin)
-    # `/menu` — тоже команда «покажи меню»: работает так же безусловно, как /start.
-    await ui.restart_screen(message.bot, message.chat.id, text, markup)
+    # `/menu` — тоже команда «покажи меню»: работает так же безусловно, как /start,
+    # и в том же порядке: сначала меню, потом уборка команды.
+    sent = await ui.restart_screen(message.bot, message.chat.id, text, markup)
+    if sent is not None:
+        await ui.drop_incoming(message)
 
 
 @router.callback_query(F.data == "menu:main")

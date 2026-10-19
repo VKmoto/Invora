@@ -19,7 +19,7 @@ from aiogram import BaseMiddleware
 from aiogram.types import InlineKeyboardMarkup, TelegramObject, Update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from invora.bot import keyboards, texts, ui
+from invora.bot import admin_keyboards, admin_texts, keyboards, texts, ui
 from invora.bot.states import state_name
 from invora.i18n import (
     current_language,
@@ -29,6 +29,7 @@ from invora.i18n import (
     t,
 )
 from invora.db.models import MerchantStatus
+from invora.services.alerts import message_owners
 from invora.services.merchants import application_of, get_or_create_merchant
 
 logger = logging.getLogger(__name__)
@@ -270,6 +271,11 @@ class MerchantMiddleware(BaseMiddleware):
         # объект мерчанта.
         if merchant.language != current_language():
             merchant.language = current_language()
+        # Новый человек без доступа — сразу сказать владельцу. Одно сообщение
+        # на мерчанта, при создании записи: это ответ на вопрос «не появился
+        # ли кто-то», который владелец иначе проверяет сам каждые полчаса.
+        if created and merchant.status is MerchantStatus.PENDING:
+            await _announce_new_merchant(session, data.get("bot"), settings, merchant)
         # Владельца сервиса приостановка не останавливает: иначе он не сможет
         # снять приостановку — ни с себя, ни с кого-либо ещё. Это не лазейка,
         # а условие восстановления после ошибки.
@@ -328,6 +334,29 @@ class MerchantMiddleware(BaseMiddleware):
         data["merchant"] = merchant
         data["merchant_created"] = created
         return await handler(event, data)
+
+
+async def _announce_new_merchant(session, bot, settings, merchant) -> None:  # noqa: ANN001
+    """Сказать владельцу, что пришёл новый человек.
+
+    Отправка обёрнута в try: регистрация важнее уведомления. Если Telegram
+    отказал, человек всё равно попадает в очередь, а строка о неудаче
+    остаётся в журнале — по ней видно, что уведомления не было.
+    """
+    try:
+        await message_owners(
+            session,
+            bot,
+            owner_ids=list(getattr(settings, "admin_telegram_ids", []) or []),
+            build=lambda: (
+                admin_texts.new_merchant_notice_text(merchant),
+                admin_keyboards.pending_jump(),
+            ),
+        )
+    except Exception as exc:  # noqa: BLE001 — уведомление не отменяет регистрацию
+        logger.warning(
+            "уведомление о новом мерчанте %s не отправлено: %s", merchant.id, exc
+        )
 
 
 #: Префикс callback-данных формы заявки. Один на все её кнопки, чтобы

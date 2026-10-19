@@ -197,6 +197,68 @@ class TestSaving:
         assert saved.changed and not saved.first
 
 
+class TestDatesFromTheDatabase:
+    """Дата заявки, прочитанная ИЗ БАЗЫ, обязана быть сравнимой.
+
+    Живой риск, найденный при проверке утренней сводки: поле `application_at`
+    одно время объявлялось без типа времени. SQLite не хранит зону, значение
+    возвращалось без неё — и сравнение с «сейчас» падало TypeError. Снаружи это
+    выглядело бы как «внутренняя ошибка» при повторной отправке заявки вместо
+    честного «подождите сутки». Проверки ниже читают строку в НОВОЙ сессии:
+    в той же сессии объект ещё держит значение с зоной, и ошибки не видно.
+    """
+
+    async def test_fresh_row_can_be_compared_and_refused(self, session_factory) -> None:
+        async with session_factory() as session:
+            merchant = Merchant(
+                telegram_id=424_242,
+                title="Бот «Ромашка»",
+                status=MerchantStatus.PENDING,
+                application_what=FILLED.what,
+                application_link=FILLED.link,
+                application_flow=FILLED.flow,
+                application_at=utcnow() - timedelta(hours=2),
+            )
+            session.add(merchant)
+            await session.commit()
+            merchant_id = merchant.id
+
+        async with session_factory() as session:
+            loaded = await session.get(Merchant, merchant_id)
+            changed = Application(
+                what=loaded.application_what, link=loaded.application_link, flow="Другой"
+            )
+            with pytest.raises(MerchantError) as error:
+                await merchant_service.save_application(session, loaded, changed)
+
+        assert "сутки" in str(error.value), "вместо отказа вышла ошибка сравнения дат"
+
+    async def test_fresh_day_old_row_is_updated(self, session_factory) -> None:
+        async with session_factory() as session:
+            merchant = Merchant(
+                telegram_id=424_243,
+                title="Бот «Ромашка»",
+                status=MerchantStatus.PENDING,
+                application_what=FILLED.what,
+                application_link=FILLED.link,
+                application_flow=FILLED.flow,
+                application_at=utcnow() - timedelta(days=2),
+            )
+            session.add(merchant)
+            await session.commit()
+            merchant_id = merchant.id
+
+        async with session_factory() as session:
+            loaded = await session.get(Merchant, merchant_id)
+            saved = await merchant_service.save_application(
+                session,
+                loaded,
+                Application(what="Другое", link=FILLED.link, flow=FILLED.flow),
+            )
+
+        assert saved.changed, "заявка старше суток не обновилась"
+
+
 class TestApproval:
     """Одобрение стирает причину отказа: она относилась к старому решению."""
 

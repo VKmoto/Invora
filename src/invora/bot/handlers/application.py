@@ -26,14 +26,14 @@ from aiogram import F, Router
 from aiogram.filters import StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from invora.bot import admin_keyboards, admin_texts, keyboards, texts, ui
 from invora.bot.states import ApplicationForm, state_name
 from invora.core.config import Settings
 from invora.db.models import Merchant, MerchantStatus
-from invora.i18n import DEFAULT_LANGUAGE, language, t
+from invora.i18n import t
+from invora.services.alerts import message_owners
 from invora.services.merchants import (
     Application,
     MerchantError,
@@ -330,28 +330,19 @@ async def _notify_owners(
 
     Каждому отдельно, а не одной строкой на всех: язык берётся у получателя,
     и общая строка была бы на языке первого владельца (та же ошибка уже
-    разбиралась в тревогах сервиса, см. `services/alerts`).
+    разбиралась в тревогах сервиса). Сама рассылка — общая с остальными
+    сообщениями владельцам, см. `services.alerts.message_owners`: язык,
+    кнопка и глотание ошибки живут там, в одном месте.
 
     Ошибку отправки не пробрасываем: заявка уже записана. Владелец увидит её
     в очереди, а в журнале останется строка о неудаче.
     """
-    owners = list(settings.admin_telegram_ids or [])
-    if not owners or bot is None:
-        logger.warning("уведомление о заявке не отправлено: владельцы не настроены")
-        return
-
-    rows = (
-        await session.execute(select(Merchant).where(Merchant.telegram_id.in_(owners)))
-    ).scalars()
-    languages = {
-        owner.telegram_id: owner.language for owner in rows if owner.language
-    }
-    for owner_id in owners:
-        with language(languages.get(owner_id) or DEFAULT_LANGUAGE):
-            text = admin_texts.application_notice_text(merchant, updated=updated)
-        try:
-            await bot.send_message(
-                owner_id, text, reply_markup=admin_keyboards.pending_jump()
-            )
-        except Exception as exc:  # noqa: BLE001 — заявка уже записана
-            logger.warning("уведомление о заявке не ушло владельцу %s: %s", owner_id, exc)
+    await message_owners(
+        session,
+        bot,
+        owner_ids=list(settings.admin_telegram_ids or []),
+        build=lambda: (
+            admin_texts.application_notice_text(merchant, updated=updated),
+            admin_keyboards.pending_jump(),
+        ),
+    )

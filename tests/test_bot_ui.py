@@ -152,6 +152,72 @@ class TestTransientNotices:
         assert message.last_edit.text == "экран"
 
 
+class TestOrderOfOperations:
+    """Сначала новое, потом уборка старого: иначе виден пустой чат.
+
+    Живое замечание владельца: при перерисовке меню на полсекунды оставался
+    пустой экран с «/start» — между удалением прежнего экрана и отправкой
+    нового всегда есть сетевой зазор, и он виден. Проверки ниже смотрят
+    на ПОСЛЕДОВАТЕЛЬНОСТЬ вызовов, а не на их состав: списки отправленных
+    и удалённых сообщений по отдельности о порядке ничего не говорят.
+    """
+
+    async def test_new_screen_is_shown_before_the_old_is_removed(self) -> None:
+        message = FakeMessage()
+        await ui.restart_screen(message.bot, message.chat.id, "меню 1")
+        first = message.bot.sent[-1].message_id
+
+        await ui.restart_screen(message.bot, message.chat.id, "меню 2")
+        second = message.bot.sent[-1].message_id
+
+        calls = message.bot.calls
+        assert calls.index(("send", second)) < calls.index(("delete", first)), (
+            "старый экран убрали раньше, чем показали новый"
+        )
+
+    async def test_failed_send_keeps_the_old_screen(self) -> None:
+        """Отправка сорвалась — прежний экран остаётся: он лучше пустоты."""
+        message = FakeMessage()
+        await ui.restart_screen(message.bot, message.chat.id, "меню 1")
+        first = message.bot.sent[-1].message_id
+        message.bot.fail_send = True
+
+        with pytest.raises(RuntimeError):
+            await ui.restart_screen(message.bot, message.chat.id, "меню 2")
+
+        assert ui.known_screen(message.chat.id) == first
+        assert message.bot.deleted == [], "экран убрали, хотя новый не показали"
+
+    async def test_new_notice_is_shown_before_the_old_is_removed(self) -> None:
+        message = FakeMessage()
+        await ui.say(message, "готово 1")
+        first = message.message_id
+
+        await ui.say(message, "готово 2")
+        second = message.message_id
+
+        calls = message.bot.calls
+        assert calls.index(("send", second)) < calls.index(("delete", first)), (
+            "прошлую реплику убрали раньше, чем показали новую"
+        )
+        assert message.sent[-1].text == "готово 2"
+
+    async def test_finish_scenario_shows_the_result_before_removing_the_prompt(
+        self,
+    ) -> None:
+        message = FakeMessage()
+        await ui.safe_edit(message, "пришлите адрес")
+        prompt = message.message_id
+
+        await ui.finish_scenario(message, "кошелёк добавлен")
+
+        calls = message.bot.calls
+        sent = [call for call in calls if call[0] == "send"][-1]
+        assert calls.index(sent) < calls.index(("delete", prompt)), (
+            "приглашение убрали раньше, чем показали итог"
+        )
+
+
 class TestScreen:
     async def test_repeated_command_edits_the_same_screen(self) -> None:
         """Повторный /start не должен оставлять второе меню."""
