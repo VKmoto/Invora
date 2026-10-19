@@ -15,9 +15,11 @@
   const page = params.get("page") ?? "index";
   const to = params.get("to");
   const y = Number(params.get("y") ?? "0");
+  const palette = params.get("palette");
   const frame = document.getElementById("frame");
   frame.src = page + ".html?shot=" + Date.now();
   frame.addEventListener("load", () => {
+    if (palette) frame.contentDocument.documentElement.dataset.palette = palette;
     const go = () => {
       const view = frame.contentWindow;
       const anchor = to ? frame.contentDocument.getElementById(to) : null;
