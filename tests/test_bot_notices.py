@@ -218,3 +218,47 @@ class TestDigestText:
         assert "<b>2</b>" in text
         assert "не заполнили: 1" in text
         assert "Самая старая" in text
+
+
+class TestDigestOnDemand:
+    """Сводку можно получить не дожидаясь утра — командой /digest."""
+
+    async def test_owner_gets_the_digest_at_once(self, session) -> None:
+        from invora.bot.handlers import admin
+
+        session.add(
+            Merchant(
+                telegram_id=777,
+                title="Владелец",
+                status=MerchantStatus.ACTIVE,
+            )
+        )
+        session.add(
+            Merchant(
+                telegram_id=555,
+                title="Бот «Ромашка»",
+                status=MerchantStatus.PENDING,
+                application_at=utcnow() - timedelta(hours=4),
+                application_what="доступ к каналу",
+                application_link="@signal_bot",
+                application_flow="оплата → ссылка",
+            )
+        )
+        await session.flush()
+        message = FakeMessage(user_id=777, text="/digest")
+
+        await admin.cmd_digest(message, session, True)
+
+        assert "ждут решения" in message.last_sent.text
+        assert "admin:pending:0" in callback_data_of(message.last_sent.markup)
+        assert message.deleted == 1, "команда осталась в переписке"
+
+    async def test_outsider_gets_silence(self, session) -> None:
+        from invora.bot.handlers import admin
+
+        message = FakeMessage(text="/digest")
+
+        await admin.cmd_digest(message, session, False)
+
+        assert message.sent == [], "постороннему ответили"
+        assert message.deleted == 0

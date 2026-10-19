@@ -101,6 +101,28 @@ async def cmd_admin(
     await _render_menu(message, session)
 
 
+@router.message(Command("digest"))
+async def cmd_digest(
+    message: Message, session: AsyncSession, is_admin: bool
+) -> None:
+    """Прислать сводку о заявках немедленно.
+
+    Сводка приходит сама каждый день в 10:00 МСК, но проверить её на живом
+    боте иначе можно только на следующее утро — а проверять надо тогда,
+    когда о ней вспомнили. Посторонним — молчание, как у `/admin`: «нельзя»
+    само сообщает, что дверь есть.
+    """
+    if not is_admin:
+        return
+    await ui.drop_incoming(message)
+    digest = await service.pending_digest(session)
+    await ui.say(
+        message,
+        texts.pending_digest_text(digest),
+        reply_markup=keyboards.pending_jump(),
+    )
+
+
 @router.callback_query(F.data == "admin:main")
 async def show_menu(
     callback: CallbackQuery, session: AsyncSession, is_admin: bool
