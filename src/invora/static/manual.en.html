@@ -3,21 +3,38 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Golos+Text:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
 <title>The manual: how Invora works</title>
 <meta name="description" content="Internal manual on Invora: how cryptocurrency payments are accepted, how the four blockchains are read, how the API, the panels, security and hosting work.">
 <meta name="robots" content="noindex, nofollow">
-<meta name="theme-color" content="#0e1116">
+<meta name="theme-color" content="#f5f3ed">
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
 
+<header class="site-header">
+  <div class="wrap">
+    <a class="brand" href="/" aria-label="Invora — home">
+      <img class="brand-mark" src="/static/logo.svg" alt="" width="34" height="34">
+      <span>Invora</span>
+    </a>
+    <nav class="nav" aria-label="Home">
+      <a href="/">Home</a><a href="/docs">API</a><a href="/manual" aria-current="page">Manual</a>
+    </nav>
+    <div class="header-side">
+      <div class="lang" aria-label="Language">
+        <a href="?lang=ru">ru</a>
+        <a href="?lang=en" class="is-on" aria-current="page">en</a>
+      </div>
+      <a class="btn btn-primary btn-sm" href="{{ bot_url }}"{{ bot_attrs }}>Connect a bot</a>
+    </div>
+  </div>
+</header>
 <header class="hero">
   <div class="wrap">
-    <p class="logo">Invora</p>
-    <nav class="up" aria-label="Language">
-      <a href="?lang=ru">ru</a>
-      <a href="?lang=en" aria-current="page">en</a>
-    </nav>
     <h1>The manual: how it works</h1>
     <p class="lead">
       A detailed breakdown of the whole application: how a payment in a blockchain
@@ -1659,20 +1676,6 @@ v1 = HMAC-SHA256(secret, "{t}.{raw request body}")</code></pre>
 </div>
 </div>
 
-<footer class="wrap">
-  <p>
-    <a href="/">Home</a> ·
-    <a href="/docs">API documentation</a> ·
-    <a href="/swagger">Sandbox</a> ·
-    <a href="/readyz">Service status</a>
-  </p>
-  <p class="muted">
-    Invora is a non-custodial payment gateway for Telegram bots.
-    We do not store funds or private keys and we do not handle fiat.
-  </p>
-</footer>
-
-
 <section class="wrap" id="moderation">
   <h2>Review before onboarding</h2>
   <p>
@@ -1707,5 +1710,24 @@ v1 = HMAC-SHA256(secret, "{t}.{raw request body}")</code></pre>
     </tbody>
   </table>
 </section>
+<footer class="site-footer">
+  <div class="wrap">
+    <div class="footer-grid">
+      <div class="footer-col">
+        <a class="brand" href="/">
+          <img class="brand-mark" src="/static/logo.svg" alt="" width="34" height="34">
+          <span>Invora</span>
+        </a>
+        <p class="footer-note">A non-custodial payment gateway for Telegram bots. We never hold funds or private keys and do not process fiat.</p>
+      </div>
+      <div class="footer-col"><h4>Product</h4><a href="/">Home</a><a href="/docs">API</a></div><div class="footer-col"><h4>Service</h4><a href="/readyz">Status</a><a href="/swagger">Sandbox</a><a href="/openapi.json">OpenAPI</a></div><div class="footer-col"><h4>Documentation</h4><a href="/docs">API reference</a><a href="/manual">Manual</a></div>
+    </div>
+    <div class="footer-bottom">
+      <span>© 2026 Invora</span>
+      <span>A non-custodial payment gateway for Telegram bots</span>
+    </div>
+  </div>
+</footer>
+
 </body>
 </html>

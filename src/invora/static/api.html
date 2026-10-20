@@ -3,20 +3,37 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Golos+Text:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
 <title>Invora API — подключение и справочник</title>
 <meta name="description" content="Как подключить Invora к своему Telegram-боту: выпуск ключа, создание счёта, вебхуки с подписью, звёзды Telegram. С примерами запросов.">
-<meta name="theme-color" content="#0e1116">
+<meta name="theme-color" content="#f5f3ed">
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
 
+<header class="site-header">
+  <div class="wrap">
+    <a class="brand" href="/" aria-label="Invora — на главную">
+      <img class="brand-mark" src="/static/logo.svg" alt="" width="34" height="34">
+      <span>Invora</span>
+    </a>
+    <nav class="nav" aria-label="Главная">
+      <a href="/">Главная</a><a href="/docs" aria-current="page">API</a>
+    </nav>
+    <div class="header-side">
+      <div class="lang" aria-label="Язык">
+        <a href="?lang=ru" class="is-on" aria-current="page">ru</a>
+        <a href="?lang=en">en</a>
+      </div>
+      <a class="btn btn-primary btn-sm" href="{{ bot_url }}"{{ bot_attrs }}>Подключить бота</a>
+    </div>
+  </div>
+</header>
 <header class="hero">
   <div class="wrap">
-    <p class="logo">Invora</p>
-    <nav class="up" aria-label="Language">
-      <a href="?lang=ru" aria-current="page">ru</a>
-      <a href="?lang=en">en</a>
-    </nav>
     <h1>Подключение и API</h1>
     <p class="lead">
       Всё, что нужно, чтобы принимать крипту в своём боте: как подключиться
@@ -461,17 +478,23 @@ def verify(secret: str, header: str, raw_body: bytes) -> bool:
 
 </main>
 
-<footer class="wrap">
-  <p>
-    <a href="/">Главная</a> ·
-    <a href="{{ bot_url }}"{{ bot_attrs }}>Бот</a> ·
-    <a href="/swagger">Песочница</a> ·
-    <a href="/readyz">Состояние сервиса</a>
-  </p>
-  <p class="muted">
-    Invora — некастодиальный платёжный шлюз для Telegram-ботов.
-    Мы не храним средства и приватные ключи и не проводим фиат.
-  </p>
+<footer class="site-footer">
+  <div class="wrap">
+    <div class="footer-grid">
+      <div class="footer-col">
+        <a class="brand" href="/">
+          <img class="brand-mark" src="/static/logo.svg" alt="" width="34" height="34">
+          <span>Invora</span>
+        </a>
+        <p class="footer-note">Некастодиальный платёжный шлюз для Telegram-ботов. Мы не храним средства и приватные ключи и не проводим фиат.</p>
+      </div>
+      <div class="footer-col"><h4>Продукт</h4><a href="/">Главная</a><a href="/docs">API</a></div><div class="footer-col"><h4>Сервис</h4><a href="/readyz">Состояние</a><a href="/swagger">Песочница</a><a href="/openapi.json">OpenAPI</a></div><div class="footer-col"><h4>Документация</h4><a href="/docs">Справочник</a></div>
+    </div>
+    <div class="footer-bottom">
+      <span>© 2026 Invora</span>
+      <span>Некастодиальный платёжный шлюз для Telegram-ботов</span>
+    </div>
+  </div>
 </footer>
 
 </body>

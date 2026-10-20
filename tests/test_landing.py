@@ -162,19 +162,20 @@ class TestContentComesFromCode:
         assert "выключена" in off and "выключена" in on  # TON и Solana не заданы
 
     def test_no_external_resources(self, client: TestClient) -> None:
-        """Ни одного внешнего ресурса: ни шрифтов, ни картинок, ни скриптов.
+        """Внешних ресурсов почти нет: только шрифты и ссылка на бота.
 
-        Причины две, и обе важные: страница должна открываться быстро при
-        плохом соединении, а обращение к чужому CDN — это ещё и утечка того,
-        кто её открыл третей стороне. Плюс шрифты с CDN могут быть просто
-        недоступны из России.
+        Шрифты разрешены решением владельца: типографика — часть дизайна,
+        а без графического шрифта страница выглядит иначе на каждом
+        устройстве. Всё остальное (скрипты, картинки, аналитика) по-прежнему
+        запрещено: страница должна открываться быстро и не рассказывать
+        третьим сторонам, кто её смотрит.
         """
         import re
 
         body = client.get("/").text
         external = re.findall(r'(?:src|href)="(https?://[^"]+)"', body)
-        # Единственная допустимая внешняя ссылка — на нашего бота.
-        assert all("t.me/" in link for link in external), external
+        allowed = ("t.me/", "fonts.googleapis.com", "fonts.gstatic.com")
+        assert all(any(marker in link for marker in allowed) for link in external), external
         assert "<script" not in body.lower()
 
 

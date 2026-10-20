@@ -99,10 +99,18 @@ class TestPage:
         assert "{{" not in body and "}}" not in body
 
     def test_no_external_links(self, client: TestClient) -> None:
-        """Учебник читают и в закрытой сети: наружу он ходить не должен."""
+        """Наружу учебник ведёт только к нашему боту и за шрифтами.
+
+        Бот — наш собственный адрес, шрифты разрешил владелец. Любой третий
+        адрес означал бы, что внутренний документ уводит читателя в сторону.
+        """
         body = client.get("/manual").text
         external = re.findall(r'href="(https?://[^"]+)"', body)
-        assert external == [], f"внешние ссылки: {external}"
+        allowed = ("fonts.googleapis.com", "fonts.gstatic.com", "t.me/")
+        unexpected = [
+            link for link in external if not any(marker in link for marker in allowed)
+        ]
+        assert unexpected == [], f"внешние ссылки: {unexpected}"
 
     def test_no_scripts(self, client: TestClient) -> None:
         assert "<script" not in client.get("/manual").text

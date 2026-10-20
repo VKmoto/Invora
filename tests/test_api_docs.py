@@ -123,21 +123,22 @@ class TestLandingLinks:
 
     def test_api_link_points_to_the_guide(self, client: TestClient) -> None:
         body = client.get("/").text
-        assert '<a class="button ghost" href="/docs">Посмотреть API</a>' in body
-        assert '<a href="/docs">Документация API</a>' in body
+        # В шапке — короткая ссылка, в подвале — название раздела.
+        assert '<a href="/docs">API</a>' in body
+        assert '<a href="/docs">Справочник</a>' in body
 
     def test_bot_button_points_to_the_bot(self, client: TestClient) -> None:
         body = client.get("/").text
-        assert '<a class="button" href="https://t.me/IamInvora_bot"' in body
+        assert 'href="https://t.me/IamInvora_bot"' in body
 
     def test_state_link_shows_something_readable(self, client: TestClient) -> None:
-        """«Состояние сервиса» ведёт на /readyz, а не на /healthz.
+        """«Состояние» ведёт на /readyz, а не на /healthz.
 
         `/healthz` отвечает `{"status":"ok"}` — это для автоматических
         проверок. Человеку полезнее `/readyz`: там видно и состояние базы.
         """
         body = client.get("/").text
-        assert '<a href="/readyz">Состояние сервиса</a>' in body
+        assert '<a href="/readyz">Состояние</a>' in body
         assert "/healthz" not in body
 
     def test_machine_schema_is_not_offered_as_a_button(self, client: TestClient) -> None:
@@ -145,10 +146,14 @@ class TestLandingLinks:
 
         Нажав кнопку и увидев стену JSON, человек решит, что документации
         нет. Поэтому машинная схема упоминается только там, где её ищут
-        осознанно, — в списке служебных адресов.
+        осознанно, — текстовой ссылкой в подвале, рядом со «Состоянием».
         """
+        import re
+
         landing = client.get("/").text
-        assert "/openapi.json" not in landing
+        assert not re.search(
+            r'<a class="[^"]*(?:button|btn)[^"]*" href="/openapi\.json"', landing
+        ), "машинная схема предложена кнопкой"
         guide = client.get("/docs").text
         assert '<a class="button ghost" href="/openapi.json">' not in guide
         assert "человеку читать нечего" in guide
@@ -173,14 +178,20 @@ class TestLinkAudit:
 
     @pytest.mark.parametrize("page", ["/", "/docs"])
     def test_external_links_are_expected_ones(self, client: TestClient, page: str) -> None:
-        """Внешняя ссылка может быть только одна — на нашего бота.
+        """Наружу ведут только бот и шрифты.
 
-        Любая другая означала бы, что страница уводит клиента к третьим
-        лицам (или, того хуже, грузит оттуда ресурсы).
+        Бот — единственная внешняя ССЫЛКА. Шрифты — не ссылка для человека,
+        а ресурс оформления: их разрешил владелец, потому что типографика
+        часть дизайна. Любой другой адрес означал бы, что страница уводит
+        клиента к третьим лицам.
         """
         body = client.get(page).text
         external = sorted(set(re.findall(r'href="(https?://[^"]+)"', body)))
-        assert external == ["https://t.me/IamInvora_bot"], external
+        allowed = ("https://t.me/IamInvora_bot", "fonts.googleapis.com", "fonts.gstatic.com")
+        unexpected = [
+            link for link in external if not any(marker in link for marker in allowed)
+        ]
+        assert unexpected == [], unexpected
 
     @pytest.mark.parametrize("page", ["/", "/docs"])
     def test_no_anchors_to_nowhere(self, client: TestClient, page: str) -> None:
