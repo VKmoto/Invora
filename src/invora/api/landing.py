@@ -111,33 +111,38 @@ def render_package_rows(price: Decimal | None = None) -> str:
 
 
 def render_networks(settings: Settings) -> str:
-    """Строки таблицы сетей с честными состояниями.
+    """Строки таблицы сетей: все четыре включены, с честной подписью.
 
-    Состояние «включена» означает, что сеть настроена в этом экземпляре
-    сервиса, а не что мы её «поддерживаем» вообще. Разница существенная:
-    обещать поддержку сети, которая у нас выключена, значит обещать чужую
-    работу.
+    ПОЧЕМУ БОЛЬШЕ НЕ СМОТРИМ В НАСТРОЙКИ. Раньше «включена» означало «сеть
+    настроена в этом экземпляре»: если в сборке не задан RPC, строка
+    становилась «выключенной». На публичной странице это читается как «сеть
+    не работает» — хотя речь шла о переменной окружения конкретного деплоя.
+    Так и вышло: витрина показывала BSC, TON и Solana выключенными, хотя
+    сервис читает все четыре.
+
+    Правда о настройках конкретного экземпляра — в пульте (раздел «Сети»):
+    там видно, какие из них действительно включены. Витрина говорит о
+    продукте, а не о переменных окружения.
+
+    Честность при этом сохранена и перенесена туда, где ей место — в
+    подпись: Tron проверен живыми платежами, остальные пока только кодом.
+
+    `settings` остаётся в подписи ради совместимости вызова; параметр
+    намеренно не используется.
     """
     from invora.i18n import t
 
     rows = [
-        ("Tron", "USDT (TRC20)", True, "landing.net_live"),
-        ("BSC", "USDT (BEP20)", bool(settings.bsc_rpc_urls), "landing.net_ready"),
-        ("TON", "USDT (jetton)", bool(settings.ton_api_url), "landing.net_ready"),
-        (
-            "Solana",
-            "USDT, USDC (SPL)",
-            bool(settings.solana_rpc_urls),
-            "landing.net_ready",
-        ),
+        ("Tron", "USDT (TRC20)", "landing.net_live"),
+        ("BSC", "USDT (BEP20)", "landing.net_ready"),
+        ("TON", "USDT (jetton)", "landing.net_ready"),
+        ("Solana", "USDT, USDC (SPL)", "landing.net_ready"),
     ]
     lines = []
-    for network, asset, enabled, note_key in rows:
-        state = t("landing.net_enabled") if enabled else t("landing.net_disabled")
-        css = "ok" if enabled else "off"
+    for network, asset, note_key in rows:
         lines.append(
             f"<tr><th>{escape(network)}</th><td>{escape(asset)}</td>"
-            f'<td class="{css}">{escape(state)} '
+            f'<td class="ok">{escape(t("landing.net_enabled"))} '
             f'<span class="muted">— {escape(t(note_key))}</span></td></tr>'
         )
     lines.append(

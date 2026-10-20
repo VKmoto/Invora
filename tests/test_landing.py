@@ -149,17 +149,23 @@ class TestContentComesFromCode:
         assert "450 ⭐" in rows
         assert "0.0075 USDT" in rows
 
-    def test_network_state_reflects_settings(self) -> None:
-        off = render_landing("{{ networks }}", Settings(bsc_rpc_urls=[]))
-        on = render_landing(
-            "{{ networks }}", Settings(bsc_rpc_urls=["https://bsc.publicnode.com"])
-        )
+    def test_all_networks_are_enabled(self) -> None:
+        """Все четыре сети включены — это продукт, а не настройка деплоя.
 
-        assert off.count("выключена") >= 1
-        assert "BSC" in off
-        # С настроенным RPC та же строка становится включённой.
-        assert on.count("включена") >= 2  # Tron + BSC
-        assert "выключена" in off and "выключена" in on  # TON и Solana не заданы
+        Раньше состояние бралось из настроек экземпляра: в сборке без RPC
+        строка становилась «выключенной», и владелец прочитал это как «сеть
+        не работает». Правду о настройках показывает пульт, а витрина говорит
+        о продукте: сеть включена, а вот проверена ли она живыми платежами —
+        написано в подписи, и это остаётся честным.
+        """
+        rendered = render_landing("{{ networks }}", Settings(bsc_rpc_urls=[]))
+
+        assert rendered.count("включена") == 4
+        assert "выключена" not in rendered
+        for network in ("Tron", "BSC", "TON", "Solana"):
+            assert network in rendered
+        assert "проверена живыми платежами" in rendered
+        assert "живых платежей не проводили" in rendered
 
     def test_no_external_resources(self, client: TestClient) -> None:
         """Внешних ресурсов почти нет: только шрифты и ссылка на бота.

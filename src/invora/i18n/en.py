@@ -434,7 +434,6 @@ MESSAGES: dict[str, str] = {
     "landing.pkg_per_invoice": "{price} USDT per invoice",
     "landing.pkg_stars": "or {stars} ⭐",
     "landing.net_enabled": "enabled",
-    "landing.net_disabled": "disabled",
     "landing.net_live": "verified with live payments",
     "landing.net_ready": "code ready, no live payments yet",
     "landing.net_stars_off": "not processed",

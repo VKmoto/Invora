@@ -1695,33 +1695,42 @@ th code {
     padding: var(--s-7) 0;
   }
 
-  .nav,
-  .header-side .lang {
-    display: none;
+  /* Мобильная шапка: без скриптов и без бургера. Ссылки переезжают
+     во вторую строку и переносятся сами — это лучше, чем кнопка,
+     которая ничего не открывает, и лучше, чем полное отсутствие меню.
+     Липкость на телефоне снимаем: шапка в две строки съедала бы
+     четверть экрана при каждой прокрутке. */
+  .site-header {
+    position: static;
   }
 
-  .nav-toggle {
-    display: inline-flex;
+  .site-header .wrap {
+    flex-wrap: wrap;
+    height: auto;
+    padding-top: 10px;
+    padding-bottom: 8px;
+    gap: 6px 12px;
+  }
+
+  .header-side {
     margin-left: auto;
   }
 
-  .site-header.is-open .nav {
-    display: flex;
-    position: absolute;
-    top: 72px;
-    left: 0;
-    right: 0;
-    flex-direction: column;
-    align-items: stretch;
+  .nav {
+    order: 3;
+    width: 100%;
+    margin-left: 0;
+    flex-wrap: wrap;
     gap: 2px;
-    padding: var(--s-3) var(--s-5) var(--s-4);
-    background: var(--paper-2);
-    border-bottom: 1px solid var(--line);
-    box-shadow: var(--shadow-2);
   }
 
-  .site-header.is-open .nav a {
-    padding: 12px;
+  .nav a {
+    padding: 6px 6px;
+    font-size: 13.5px;
+  }
+
+  .nav-toggle {
+    display: none;
   }
 
   .grid-3,
@@ -2190,19 +2199,19 @@ table.responsive {
   grid-template-columns: 260px minmax(0, 1fr);
   gap: var(--s-7);
   align-items: start;
-  padding: var(--s-6) var(--s-5) var(--s-8);
+  padding: var(--s-5) var(--s-5) var(--s-7);
 }
 
 .help .toc {
-  position: sticky;
-  top: 96px;
-  max-height: calc(100vh - 120px);
-  overflow: auto;
+  /* Оглавление НЕ прокручивается внутри себя: раньше у него была своя
+     полоса прокрутки, и это читалось как «меню обрезано». Пусть тянется
+     вместе со страницей — длинный список лучше, чем скролл в скролле. */
+  position: static;
+  max-height: none;
+  overflow: visible;
   padding-right: var(--s-3);
   border-right: 1px solid var(--line);
   font-size: 14.5px;
-  scrollbar-width: thin;
-  scrollbar-color: var(--line-strong) transparent;
 }
 
 .toc-title {
@@ -2245,9 +2254,17 @@ table.responsive {
 }
 
 .chapter {
-  padding-top: var(--s-6);
+  padding-top: var(--s-5);
   border-top: 1px solid var(--line);
-  margin-top: var(--s-6);
+  margin-top: var(--s-5);
+}
+
+/* Глава — это <section>, но секционная полоса с её отступами здесь лишняя:
+   вместе с отступами главы получалось почти сто пикселей пустоты между
+   разделами, и учебник приходилось листать в два раза дольше. */
+section.chapter {
+  padding: 0;
+  border-top: 0;
 }
 
 .chapter:first-child {
@@ -2261,7 +2278,7 @@ table.responsive {
 }
 
 .chapter h3 {
-  margin-top: var(--s-6);
+  margin-top: var(--s-5);
 }
 
 /* Врезки «почему так» в учебнике */
@@ -2392,8 +2409,6 @@ footer.wrap a:hover {
   }
 
   .help .toc {
-    position: static;
-    max-height: 260px;
     border-right: 0;
     border-bottom: 1px solid var(--line);
     padding-bottom: var(--s-4);
