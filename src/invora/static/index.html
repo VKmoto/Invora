@@ -3,16 +3,17 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Invora — приём крипты в Telegram-боте, деньги сразу вам</title>
+<meta name="description" content="Некастодиальный приём USDT в Telegram-боте: платёж приходит на ваш кошелёк, а бот получает событие об оплате. Четыре сети, без KYC, без комиссии с оборота.">
+<meta name="theme-color" content="#f5f3ed">
 <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Golos+Text:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
-<title>Invora — приём крипты в Telegram-боте, деньги сразу вам</title>
-<meta name="description" content="Некастодиальный приём USDT в Telegram-боте: платёж идёт прямо в ваш кошелёк, комиссии с оборота нет, KYC не нужен. Подключение за 15 минут, есть тестовый платёж.">
-<meta name="theme-color" content="#f5f3ed">
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
+<a class="skip" href="#main">К содержанию</a>
 
 <header class="site-header">
   <div class="wrap">
@@ -20,8 +21,11 @@
       <img class="brand-mark" src="/static/logo.svg" alt="" width="34" height="34">
       <span>Invora</span>
     </a>
-    <nav class="nav" aria-label="Главная">
-      <a href="/" aria-current="page">Главная</a><a href="/docs">API</a>
+    <nav class="nav" aria-label="Основная навигация">
+      <a href="#problems">Зачем</a>
+      <a href="#client">Как платит клиент</a>
+      <a href="#pricing">Сколько стоит</a>
+      <a href="/docs">API</a>
     </nav>
     <div class="header-side">
       <div class="lang" aria-label="Язык">
@@ -32,328 +36,329 @@
     </div>
   </div>
 </header>
-<header class="hero">
-  <div class="wrap">
-    <h1>Принимайте крипту в&nbsp;своём боте.<br>Деньги идут сразу&nbsp;вам.</h1>
-    <p class="lead">
-      Эквайринг недоступен, а клиенты у вас в Telegram? Подключите приём USDT
-      за вечер. Мы <b>не держим ваши средства</b>: платёж приходит прямо на ваш
-      кошелёк, а мы сообщаем боту, когда можно выдавать товар.
-    </p>
-    <p class="cta">
-      <a class="button" href="{{ bot_url }}"{{ bot_attrs }}>Подключить бота</a>
-      <a class="button ghost" href="/docs">Документация API</a>
-    </p>
-    <p class="note">{{ beta_note }}</p>
-  </div>
-</header>
 
-<main>
+<main id="main">
 
-<section class="wrap">
-  <h2>Знакомо?</h2>
-  <div class="grid">
-    <div class="card">
-      <h3>«Карты не принимают»</h3>
-      <p>Для VPN, подписок и цифровых товаров эквайринг либо не дают, либо
-         отключают. Stripe и PayPal с Россией не работают, для нормального
-         эквайринга нужно юрлицо — и он всё равно дорогой.</p>
-      <p class="answer">Принимайте USDT: он есть почти у каждого вашего
-         клиента, а сеть Tron стоит копейки.</p>
+  <section class="hero-split">
+    <div class="wrap">
+      <div class="hero-copy">
+        <p class="eyebrow">Приём USDT в Telegram-боте</p>
+        <h1>Принимайте крипту в&nbsp;своём боте. <em>Деньги идут сразу вам.</em></h1>
+        <p class="lead">
+          Эквайринг недоступен, а клиенты уже в Telegram? Подключите приём USDT
+          за вечер. Мы <b>не держим ваши средства</b>: платёж приходит прямо на
+          ваш кошелёк, а мы сообщаем боту, когда можно выдавать товар.
+        </p>
+        <div class="hero-actions">
+          <a class="btn btn-primary" href="{{ bot_url }}"{{ bot_attrs }}>
+            Подключить бота
+            <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+          </a>
+          <a class="btn btn-ghost" href="/docs">Документация API</a>
+        </div>
+        <p class="note">{{ beta_note }}</p>
+        <ul class="hero-facts">
+          <li class="chip"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M20 6 9 17l-5-5"/></svg>Без комиссии с оборота</li>
+          <li class="chip"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 3v18M3 12h18"/></svg>4 сети: Tron, BSC, TON, Solana</li>
+          <li class="chip"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 2 4 6v6c0 5 3.4 9 8 10 4.6-1 8-5 8-10V6l-8-4Z"/></svg>Ключи только у вас</li>
+        </ul>
+      </div>
+
+      <div class="receipt" role="img" aria-label="Пример счёта: 10.004271 USDT в сети Tron, адрес кошелька и подсказка отправить ровно эту сумму">
+        <div class="receipt-head">
+          <p class="receipt-title">Счёт на подписку</p>
+          <span class="receipt-badge"><span class="dot-live"></span>ждёт оплаты</span>
+        </div>
+        <div class="receipt-amount">10.<b>004271</b> <span class="receipt-value">USDT</span></div>
+        <div class="receipt-row">
+          <span class="receipt-label">Сеть</span>
+          <span class="receipt-value">Tron · TRC-20</span>
+        </div>
+        <div class="receipt-row">
+          <span class="receipt-label">Адрес</span>
+          <span class="receipt-value">TQ5d…8fKa</span>
+        </div>
+        <div class="receipt-row">
+          <span class="receipt-label">Действует</span>
+          <span class="receipt-value">30 минут</span>
+        </div>
+        <p class="receipt-hint">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 16v-4M12 8h.01"/><circle cx="12" cy="12" r="9"/></svg>
+          Отправьте ровно эту сумму — по хвосту «4271» платёж найдёт ваш заказ.
+          Округлит — перевод попадёт в «Несопоставленные», и вы привяжете его одной кнопкой.
+        </p>
+        <div class="receipt-foot"><span class="dot-live"></span>кошелёк клиента откроется уже заполненным</div>
+      </div>
     </div>
-    <div class="card">
-      <h3>«Деньги лежат у сервиса»</h3>
-      <p>Процессинг копит вашу выручку на своём балансе: заморозка, KYC,
-         процент с оборота, ручной вывод и очередь на выплату.</p>
-      <p class="answer">С Invora копить нечего: платёж идёт на ваш адрес,
-         и забрать его у вас не может никто — у нас нет ключей.</p>
+  </section>
+
+  <section id="problems">
+    <div class="wrap">
+      <div class="section-head">
+        <p class="eyebrow">Знакомо?</p>
+        <h2>Три способа принимать деньги в&nbsp;боте — и все три плохие</h2>
+        <p class="lead">Пока не появился счёт, каждый из них стоит вам выручки — или времени, или и того и другого.</p>
+      </div>
+      <div class="grid grid-3">
+        <article class="card card-problem">
+          <p class="card-quote">«Карты не принимают»</p>
+          <p>Для VPN, подписок и цифровых товаров эквайринг либо не дают, либо отключают. Stripe и PayPal с Россией не работают, для нормального эквайринга нужно юрлицо — и он всё равно дорогой.</p>
+          <p class="card-answer"><b>Принимайте USDT:</b> он есть почти у каждого вашего клиента, а сеть Tron стоит копейки.</p>
+        </article>
+        <article class="card card-problem">
+          <p class="card-quote">«Деньги лежат у сервиса»</p>
+          <p>Процессинг копит вашу выручку на своём балансе: заморозка, KYC, процент с оборота, ручной вывод и очередь на выплату.</p>
+          <p class="card-answer"><b>С Invora копить нечего:</b> платёж идёт на ваш адрес, и забрать его у вас не может никто — у нас нет ключей.</p>
+        </article>
+        <article class="card card-problem">
+          <p class="card-quote">«Пришлите скриншот перевода»</p>
+          <p>Ручной приём в переписке: кто-то не заплатил, кто-то заплатил не туда, кто-то заплатил дважды. Товар выдан, а денег нет.</p>
+          <p class="card-answer"><b>Счёт создаётся кодом,</b> платёж находится в цепи сам, а непонятные переводы видны списком — их можно привязать вручную.</p>
+        </article>
+      </div>
     </div>
-    <div class="card">
-      <h3>«Пришлите скриншот перевода»</h3>
-      <p>Ручной приём в переписке: кто-то не заплатил, кто-то заплатил
-         не туда, кто-то заплатил дважды. Товар выдан, а денег нет.</p>
-      <p class="answer">Счёт создаётся кодом, платёж находится в цепи
-         автоматически, а непонятные переводы видны списком — их можно
-         привязать вручную, ничего не теряется.</p>
+  </section>
+
+  <section id="client">
+    <div class="wrap">
+      <div class="section-head">
+        <p class="eyebrow">Глазами клиента</p>
+        <h2>Как это выглядит для вашего клиента</h2>
+        <p class="lead">Ровно то, что он увидит в вашем боте. Ничего лишнего и никакой регистрации.</p>
+      </div>
+      <div class="steps">
+        <div class="step">
+          <h4>Счёт в чате</h4>
+          <p>Бот показывает сумму с «хвостом», сеть и адрес. Кошелёк клиента открывается с уже подставленными адресом и суммой — остаётся подтвердить.</p>
+        </div>
+        <div class="step">
+          <h4>Перевод</h4>
+          <p>Любой кошелёк, который понимает стандарт: EIP-681 для EVM, Solana Pay, ton://. Список не закрыт.</p>
+        </div>
+        <div class="step">
+          <h4>Событие вам</h4>
+          <p>Мы читаем цепь, ждём подтверждения и отправляем событие с подписью. По нему выдаётся товар.</p>
+        </div>
+        <div class="step">
+          <h4>Деньги у вас</h4>
+          <p>Перевод пришёл на ваш адрес, а не на наш. Наша часть — сообщить боту, что оплата есть.</p>
+        </div>
+      </div>
+      <p class="flow-side">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M20 6 9 17l-5-5"/></svg>
+        Проверено на живых телефонах: Tonkeeper открывает экран отправки с адресом и суммой;
+        Trust Wallet — через наш редирект (сумму приходится вводить руками);
+        MetaMask-ссылки до экрана отправки не доводят — их не обещаем.
+      </p>
     </div>
-  </div>
-</section>
+  </section>
 
-<section class="wrap alt">
-  <h2>Как это выглядит для вашего клиента</h2>
-  <p class="sub">Ровно то, что он увидит в вашем боте. Ничего лишнего
-     и никакой регистрации.</p>
-
-  <div class="phone">
-    <div class="bubble them">Подписка на месяц — 299 ₽</div>
-    <div class="bubble me">Оплата: <b>10.004271 USDT</b> (Tron)<br>
-      <span class="mono">TQ5d…8fKa</span><br>
-      <span class="dim">Отправьте ровно эту сумму — по хвосту платёж найдёт ваш заказ</span>
+  <section id="flow">
+    <div class="wrap">
+      <div class="section-head">
+        <p class="eyebrow">Куда идут деньги</p>
+        <h2>Мимо нас</h2>
+        <p class="lead">Это не маркетинговая формулировка, а схема: у сервиса нет ни ключей, ни средств.</p>
+      </div>
+      <div class="flow">
+        <div class="flow-node">
+          <strong>Клиент</strong>
+          <span>переводит USDT ровно по счёту</span>
+        </div>
+        <svg class="flow-arrow" viewBox="0 0 34 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M0 6h30M26 2l4 4-4 4"/></svg>
+        <div class="flow-node is-accent">
+          <strong>Ваш кошелёк</strong>
+          <span>ключи только у вас</span>
+        </div>
+        <svg class="flow-arrow" viewBox="0 0 34 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M0 6h30M26 2l4 4-4 4"/></svg>
+        <div class="flow-node">
+          <strong>Ваш бот</strong>
+          <span>получает событие и выдаёт товар</span>
+        </div>
+      </div>
+      <p class="flow-side">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 9v4M12 17h.01"/><circle cx="12" cy="12" r="9"/></svg>
+        Обратная сторона честно: <b>возврат платежа мы сделать не можем</b> — вернуть то, чем не владеешь, нельзя. Возвраты остаются на вашей стороне.
+      </p>
     </div>
-    <div class="bubble them">Отправил</div>
-    <div class="bubble me ok">✅ Оплата получена, доступ выдан</div>
-  </div>
+  </section>
 
-  <p class="sub">
-    Сумма содержит уникальный «хвост» — по нему платёж связывается
-    с заказом. Если клиент округлит сумму, перевод не потеряется:
-    он попадёт в «Несопоставленные», и вы привяжете его одной кнопкой.
-  </p>
-</section>
+  <section id="features">
+    <div class="wrap">
+      <div class="section-head">
+        <p class="eyebrow">Что вы получаете</p>
+        <h2>Четыре вещи, на которых обычно теряют деньги</h2>
+        <p class="lead">Каждая закрыта кодом, а не обещанием.</p>
+      </div>
+      <div class="feature-list">
+        <article class="feature">
+          <div class="feature-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2 4 6v6c0 5 3.4 9 8 10 4.6-1 8-5 8-10V6l-8-4Z"/><path d="m9 12 2 2 4-4"/></svg></div>
+          <div>
+            <h4>Подпись, а не «просто запрос»</h4>
+            <p>Каждое уведомление подписано секретом мерчанта. Товар выдаётся только по проверенному событию — подделать его не получится.</p>
+          </div>
+        </article>
+        <article class="feature">
+          <div class="feature-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 3v6h-6"/></svg></div>
+          <div>
+            <h4>Повтор без дублей</h4>
+            <p>Не ответил ваш сервер — доставим заново. Одно событие не придёт дважды как новое: ключ идемпотентности в заголовке.</p>
+          </div>
+        </article>
+        <article class="feature">
+          <div class="feature-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7h13l5 5-5 5H3z"/><path d="m9 10-2 2 2 2"/></svg></div>
+          <div>
+            <h4>Предупреждение об откате</h4>
+            <p>Блок перепишут и платёж исчезнет — приходит отдельное событие: товар надо отозвать. Большинство сервисов об этом молчат.</p>
+          </div>
+        </article>
+        <article class="feature">
+          <div class="feature-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h10M4 18h7"/></svg></div>
+          <div>
+            <h4>Разбор непонятных платежей</h4>
+            <p>Не та сумма, перевод без счёта, монета сети вместо токена — всё видно списком, с подсказкой плательщика и привязкой в одно нажатие.</p>
+          </div>
+        </article>
+      </div>
+    </div>
+  </section>
 
-<section class="wrap">
-  <h2>Кошелёк клиента открывается уже заполненным</h2>
-  <p class="sub">Самое дорогое место в оплате — не комиссия, а копирование
-     адреса и суммы руками. Для многих кошельков его нет: клиент нажимает
-     кнопку и попадает в свой кошелёк с уже подставленными адресом и суммой.
-     Остаётся подтвердить. Где приложение не принимает сумму из ссылки, адрес
-     и сумма всё равно есть в счёте — их можно скопировать.</p>
+  <section id="start">
+    <div class="wrap">
+      <div class="section-head">
+        <p class="eyebrow">Подключение</p>
+        <h2>Вечер, а не неделя</h2>
+        <p class="lead">Аккаунт в Telegram — всё, что нужно. Документов мы не спрашиваем.</p>
+      </div>
+      <div class="steps">
+        <div class="step">
+          <h4>Откройте бота</h4>
+          <p>Нажмите «Подключить» и заполните заявку: что продаёте, ссылка на бота или сайт, как устроен поток. Обычно проверка — меньше суток по рабочим дням.</p>
+        </div>
+        <div class="step">
+          <h4>Добавьте кошелёк</h4>
+          <p>Адрес проверяется сразу: опечатка или чужой формат записи — самая частая причина «потерянных» платежей.</p>
+        </div>
+        <div class="step">
+          <h4>Проверьте тестовым платежом</h4>
+          <p>Бот выставит счёт на минимальную сумму вам же. Заплатите — и увидите весь путь целиком, ничего не программируя.</p>
+        </div>
+        <div class="step">
+          <h4>Выпустите API-ключ</h4>
+          <p>Укажите адрес для уведомлений и создавайте счета из своего бота. Пример копируется целиком из документации.</p>
+        </div>
+      </div>
+    </div>
+  </section>
 
-  <div class="grid two">
-    <div class="card">
-      <h3>Поддерживаемые кошельки</h3>
-      <ul class="tick">
-        <li><b>MetaMask</b> — BSC</li>
-        <li><b>Trust Wallet</b> — BSC и Tron</li>
-        <li><b>Tonkeeper</b> — TON</li>
-        <li><b>Phantom</b> через Solana Pay — Solana</li>
+  <section id="pricing">
+    <div class="wrap">
+      <div class="section-head">
+        <p class="eyebrow">Сколько стоит</p>
+        <h2>Фиксированная плата за сервис, а не доля ваших продаж</h2>
+        <p class="lead">Бесплатно {{ free_invoices }} счетов в месяц. Дальше — {{ price_per_invoice }} USDT за счёт или пакет со скидкой. Комиссии с оборота нет и быть не может: деньги идут мимо нас.</p>
+      </div>
+      <ul class="packages">
+        <li class="package">
+          <p class="package-name">Бесплатно</p>
+          <p class="package-size">{{ free_invoices }} счетов в месяц</p>
+          <p class="package-price">0 USDT</p>
+          <p class="package-note">Все сети, уведомления и тестовые платежи</p>
+        </li>
+        {{ packages }}
       </ul>
-      <p class="note">Ссылку понимает любой кошелёк, поддерживающий
-         стандарт: EIP-681 для сетей на EVM, Solana Pay для Solana,
-         ton:// для TON. Поэтому список не закрыт: кошелёк, о котором
-         мы не написали, тоже откроет ссылку, если знает стандарт.</p>
+      <p class="note">Пакет начисляется на баланс сразу после оплаты. Пока баланс не исчерпан и бесплатные счета не кончились, списаний нет.</p>
     </div>
+  </section>
 
-    <div class="card">
-      <h3>Что это даёт вам</h3>
-      <ul class="tick">
-        <li>Меньше брошенных оплат: человек, который уже стоит
-            на экране подтверждения, платит чаще.</li>
-        <li>Меньше «оплатил не тот адрес»: адрес не копируют,
-            значит и опечаток в нём не бывает.</li>
-        <li>Ссылки приходят и в ответе API полем <span class="mono">links</span>,
-            если вы показываете оплату в своём интерфейсе, а не в боте.</li>
+  <section id="networks">
+    <div class="wrap">
+      <div class="section-head">
+        <p class="eyebrow">Сети и активы</p>
+        <h2>Пишем только то, что проверено</h2>
+        <p class="lead">Мы не пишем «поддерживается» там, где ничего не сделано.</p>
+      </div>
+      <div class="table-wrap">
+        <table class="plain responsive">
+          <thead>
+            <tr><th>Сеть</th><th>Актив</th><th>Состояние</th></tr>
+          </thead>
+          <tbody>
+            {{ networks }}
+          </tbody>
+        </table>
+      </div>
+      <p class="note">TON и Solana дополнительно понимают комментарий к переводу — если клиент указал в нём номер счёта, привязка надёжнее любого хвоста.</p>
+    </div>
+  </section>
+
+  <section id="limits">
+    <div class="wrap">
+      <div class="section-head">
+        <p class="eyebrow">Чего мы не делаем</p>
+        <h2>Этот блок важнее остальных</h2>
+        <p class="lead">Он экономит время и нам, и вам.</p>
+      </div>
+      <ul class="plain-list">
+        <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg><span><b>Не храним ваши средства и ключи.</b> Технически не можем: адрес и ключи только у вас.</span></li>
+        <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg><span><b>Не проводим фиат.</b> Ни карт, ни выплат на счёт, ни конвертации. Мы не эквайринг.</span></li>
+        <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg><span><b>Не принимаем звёзды Telegram за вас.</b> Их принимает ваш бот, а мы учитываем суммы и отдаём события.</span></li>
+        <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg><span><b>Не делаем возвратов.</b> Перевод в цепи необратим.</span></li>
+        <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg><span><b>Не работаем с непроверенными сетями.</b> Лучше выключенная сеть, чем включённая и теряющая платежи.</span></li>
+        <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg><span><b>Не спрашиваем документы.</b> Подключение — по аккаунту Telegram.</span></li>
       </ul>
     </div>
-  </div>
-</section>
+  </section>
 
-<section class="wrap alt">
-  <h2>Поддержка — человек, а не автоответчик</h2>
-  <p class="sub">В боте есть кнопка «Поддержка»: сообщение уходит владельцу
-     сервиса, ответ приходит в тот же чат. Мы не заводим тикетов
-     и не просим номер заявки — вопрос обычно решается перепиской.</p>
-</section>
-
-<section class="wrap">
-  <h2>Подключение — вечер, а не неделя</h2>
-  <ol class="steps">
-    <li><strong>Откройте бота</strong> и нажмите «Подключить». Аккаунт
-        в Telegram — всё, что нужно: документов мы не спрашиваем.
-        Подключение проходит <b>ручную проверку</b>: заполните заявку — что
-        продаёте, ссылка на бота или сайт, как устроен поток, — и мы посмотрим,
-        что за бот и откуда пойдут платежи. Обычно это меньше суток по рабочим
-        дням — так мы отсекаем криминальные потоки до первого платежа, а не
-        после.</li>
-    <li><strong>Добавьте кошелёк</strong> — адрес, куда принимать оплату.
-        Адрес проверяется сразу: опечатка или чужой формат записи —
-        самая частая причина «потерянных» платежей.</li>
-    <li><strong>Проверьте тестовым платежом.</strong> Бот выставит счёт
-        на минимальную сумму вам же. Заплатите — и увидите весь путь
-        целиком, ничего не программируя.</li>
-    <li><strong>Выпустите API-ключ</strong>, укажите URL вебхука — и вызывайте
-        <code>POST /v1/invoices</code> из своего бота. Пример лежит
-        в документации и копируется целиком.</li>
-  </ol>
-</section>
-
-<section class="wrap alt">
-  <h2>Куда идут деньги</h2>
-  <div class="flow">
-    <div class="flow-node">
-      <p class="flow-title">Клиент</p>
-      <p class="flow-note">переводит USDT</p>
+  <section id="faq">
+    <div class="wrap">
+      <div class="section-head">
+        <p class="eyebrow">Вопросы, которые задают первыми</p>
+        <h2>Коротко и без «свяжитесь с нами»</h2>
+      </div>
+      <div class="faq">
+        <details open>
+          <summary>А если вы закроетесь?</summary>
+          <div class="answer">Ничего не потеряется: средства лежат в вашем кошельке, а не у нас — мы физически не можем их удержать. Ключи и адрес у вас, историю счетов можно выгрузить через API. Перестанет работать только панель; приём оплаты на кошелёк от неё не зависит.</div>
+        </details>
+        <details>
+          <summary>Как я узнаю, что заплатил именно этот клиент?</summary>
+          <div class="answer">Сумма счёта содержит случайный «хвост» — например 10.004271 вместо 10.00. Такую сумму вряд ли отправит кто-то другой. Дополнительно мы читаем комментарий к переводу, если клиент указал там номер счёта. Если совпадение спорное, платёж не угадывается, а попадает в «Несопоставленные» — решаете вы.</div>
+        </details>
+        <details>
+          <summary>Что если клиент переведёт не ту сумму или не тот токен?</summary>
+          <div class="answer">Перевод не потеряется: он попадёт в «Несопоставленные» с суммой, адресом отправителя и комментарием, и его можно привязать к счёту вручную. Недостача зачитывается как частичная оплата, переплата записывается отдельно. Если вместо USDT пришла монета сети (TRX, BNB, TON или SOL) — мы предупредим, но зачислить её не сможем.</div>
+        </details>
+        <details>
+          <summary>А если блокчейн «откатит» платёж?</summary>
+          <div class="answer">Такое бывает, и мы это обрабатываем: приходит событие payment.reverted — значит, товар нужно отозвать. Мы не считаем платёж окончательным раньше нужного числа подтверждений, поэтому в большинстве случаев откат случится до выдачи товара.</div>
+        </details>
+        <details>
+          <summary>Нужно ли юридическое лицо и документы?</summary>
+          <div class="answer">Для подключения — нет: мы не проводим фиат и не выступаем эквайрингом, документов не спрашиваем и данных третьим лицам не передаём. Вопросы налогов — ваши отношения с налоговой, а не наше требование.</div>
+        </details>
+        <details>
+          <summary>Сколько работы на интеграцию?</summary>
+          <div class="answer">Один вызов, чтобы создать счёт, и один обработчик уведомлений у себя. Примеры для curl и httpx лежат в боте и в документации — копируются целиком. Проверить всё можно тестовым платежом до того, как писать код.</div>
+        </details>
+      </div>
     </div>
-    <div class="flow-arrow" aria-hidden="true">→</div>
-    <div class="flow-node accent">
-      <p class="flow-title">Ваш кошелёк</p>
-      <p class="flow-note">ключи только у вас</p>
+  </section>
+
+  <section id="cta">
+    <div class="wrap">
+      <div class="cta-band">
+        <div>
+          <h2>Попробуйте на своём боте</h2>
+          <p>Подключение бесплатное, {{ free_invoices }} счетов в месяц — тоже. Первым подключившимся дарим пакет «Старт»: 500 счетов.</p>
+        </div>
+        <p class="cta">
+          <a class="btn btn-primary" href="{{ bot_url }}"{{ bot_attrs }}>Подключить бота</a>
+          <a class="btn btn-ghost" href="/docs">Посмотреть API</a>
+        </p>
+      </div>
     </div>
-    <div class="flow-arrow" aria-hidden="true">·</div>
-    <div class="flow-node">
-      <p class="flow-title">Invora</p>
-      <p class="flow-note">читает цепь и говорит боту «оплачено»</p>
-    </div>
-  </div>
-  <p class="honest">
-    Обратная сторона честно: <strong>возврат платежа мы сделать не можем</strong> —
-    вернуть то, чем не владеешь, нельзя. Возвраты остаются на вашей стороне,
-    и это стоит учитывать при продаже товаров, которые можно вернуть.
-  </p>
-</section>
-
-<section class="wrap">
-  <h2>Что вы получаете</h2>
-  <div class="grid two">
-    <div class="card">
-      <h3>Событие на ваш сервер</h3>
-      <p><code>payment.confirmed</code> с подписью <code>X-Invora-Signature</code>
-         (HMAC-SHA256 от времени и тела). Товар выдаётся только по нему.</p>
-    </div>
-    <div class="card">
-      <h3>Повтор без дублей</h3>
-      <p>Если ваш сервер не ответил, мы повторим доставку. Одно и то же
-         событие не придёт дважды как новое — ключ идемпотентности в заголовке.</p>
-    </div>
-    <div class="card">
-      <h3>Предупреждение об откате</h3>
-      <p>Если блок перепишут и платёж исчезнет, придёт
-         <code>payment.reverted</code>: товар надо отозвать. Молча мы об этом
-         не умолчим — большинство сервисов об этом не сообщают вовсе.</p>
-    </div>
-    <div class="card">
-      <h3>Разбор непонятных платежей</h3>
-      <p>Перевод не той суммы, перевод без счёта, перевод монеты сети вместо
-         токена — всё это видно списком, с подсказкой плательщика
-         и привязкой к счёту в одно нажатие.</p>
-    </div>
-  </div>
-</section>
-
-<section class="wrap alt">
-  <h2>Сколько стоит</h2>
-  <p class="big">
-    Бесплатно {{ free_invoices }} счетов в месяц. Дальше —
-    {{ price_per_invoice }} USDT за счёт или пакет со скидкой.
-  </p>
-  <p class="sub">
-    <strong>Комиссии с оборота нет и быть не может:</strong> деньги идут мимо
-    нас. Мы берём фиксированную плату за сервис, а не долю ваших продаж.
-  </p>
-  <ul class="packages">
-    {{ packages }}
-  </ul>
-  <p class="note">
-    Пакет начисляется на баланс сразу после оплаты. Пока баланс не исчерпан
-    и бесплатные счета не кончились, списаний нет.
-  </p>
-</section>
-
-<section class="wrap">
-  <h2>Сети и активы</h2>
-  <table class="plain responsive">
-    <thead>
-      <tr><th>Сеть</th><th>Актив</th><th>Состояние</th></tr>
-    </thead>
-    <tbody>
-      {{ networks }}
-    </tbody>
-  </table>
-  <p class="honest">
-    Мы не пишем «поддерживается» там, где ничего не сделано. Tron проверен
-    живыми платежами. BSC, TON и Solana написаны и проверены чтением
-    настоящих переводов и балансов, но платежей через них мы пока
-    не проводили — и говорим об этом прямо.
-  </p>
-</section>
-
-<section class="wrap alt">
-  <h2>Кому подходит</h2>
-  <div class="grid two">
-    <ul class="tick">
-      <li>VPN, прокси, доступ к нейросетям</li>
-      <li>Подписки и закрытые каналы</li>
-      <li>Курсы, гайды, инфопродукты</li>
-      <li>Игровая валюта, аккаунты, бусты</li>
-    </ul>
-    <ul class="tick">
-      <li>Разовые цифровые товары в боте</li>
-      <li>SaaS и утилиты с оплатой в боте</li>
-      <li>Сайты и сервисы без бота — через тот же API</li>
-      <li>Разработчики: один ключ на несколько клиентов</li>
-    </ul>
-  </div>
-</section>
-
-<section class="wrap">
-  <h2>Чего мы не делаем</h2>
-  <p class="sub">
-    Этот блок важнее остальных: он экономит время и нам, и вам.
-  </p>
-  <ul class="cross">
-    <li><strong>Не храним ваши средства и ключи.</strong> Технически не можем:
-        адрес и ключи только у вас.</li>
-    <li><strong>Не проводим фиат.</strong> Ни карт, ни выплат на счёт, ни
-        конвертации. Мы не эквайринг, и вопросы налогов — ваши отношения
-        с налоговой, а не наше требование.</li>
-    <li><strong>Не принимаем звёзды Telegram за вас.</strong> Их принимает ваш
-        бот, а мы учитываем: показываем суммы и отдаём события. Провести
-        платёж звёздами через нас нельзя.</li>
-    <li><strong>Не делаем возвратов.</strong> Перевод в цепи необратим.</li>
-    <li><strong>Не работаем с сетями, которые не проверили.</strong> Лучше
-        выключенная сеть, чем включённая и теряющая платежи.</li>
-  </ul>
-</section>
-
-<section class="wrap alt">
-  <h2>Вопросы, которые задают первыми</h2>
-  <details>
-    <summary>А если вы закроетесь?</summary>
-    <p>Ничего не потеряется. Средства лежат в вашем кошельке, а не у нас:
-       мы физически не можем их удержать. Ключи и адрес у вас, историю счетов
-       можно выгрузить через API. Перестанет работать только панель — приём
-       оплаты на кошелёк от неё не зависит.</p>
-  </details>
-  <details>
-    <summary>Как я узнаю, что заплатил именно этот клиент?</summary>
-    <p>Сумма счёта содержит случайный «хвост» — например
-       <code>10.004271</code> вместо <code>10.00</code>. Такую сумму вряд ли
-       отправит кто-то другой. Дополнительно мы читаем комментарий к переводу,
-       если клиент указал там номер счёта. Если совпадение спорное,
-       платёж не угадывается, а попадает в «Несопоставленные» — решаете вы.</p>
-  </details>
-  <details>
-    <summary>Что если клиент переведёт не ту сумму или не тот токен?</summary>
-    <p>Перевод не потеряется: он попадёт в «Несопоставленные» с суммой,
-       адресом отправителя и комментарием, и его можно привязать к счёту
-       вручную. Недостача зачитывается как частичная оплата, переплата
-       записывается отдельно. Если вместо USDT пришла монета сети
-       (TRX, BNB, TON или SOL) — мы об этом предупредим, но зачислить
-       её не сможем: платить монетой сети мы не умеем.</p>
-  </details>
-  <details>
-    <summary>А если блокчейн «откатит» платёж?</summary>
-    <p>Такое бывает, и мы это обрабатываем: придёт событие
-       <code>payment.reverted</code> — значит, товар нужно отозвать.
-       Мы не считаем платёж окончательным раньше нужного числа
-       подтверждений, поэтому в большинстве случаев откат случится
-       до выдачи товара.</p>
-  </details>
-  <details>
-    <summary>Нужно ли юридическое лицо и документы?</summary>
-    <p>Для подключения — нет: мы не проводим фиат и не выступаем эквайрингом,
-       документов не спрашиваем и данных третьим лицам не передаём.</p>
-  </details>
-  <details>
-    <summary>Сколько работы на интеграцию?</summary>
-    <p>Один вызов, чтобы создать счёт, и один обработчик вебхука у себя.
-       Пример для <code>httpx</code> и <code>curl</code> лежит в боте,
-       в разделе «Помощь» — копируется целиком. Проверить всё можно
-       тестовым платежом до того, как писать код.</p>
-  </details>
-</section>
-
-<section class="wrap final">
-  <h2>Попробуйте на своём боте</h2>
-  <p class="big">
-    Подключение бесплатное, {{ free_invoices }} счетов в месяц — тоже.
-    Первым подключившимся дарим пакет «Старт»: 500 счетов.
-  </p>
-  <p class="cta">
-    <a class="button" href="{{ bot_url }}"{{ bot_attrs }}>Подключить бота</a>
-    <a class="button ghost" href="/docs">Посмотреть API</a>
-  </p>
-</section>
+  </section>
 
 </main>
 
@@ -367,7 +372,9 @@
         </a>
         <p class="footer-note">Некастодиальный платёжный шлюз для Telegram-ботов. Мы не храним средства и приватные ключи и не проводим фиат.</p>
       </div>
-      <div class="footer-col"><h4>Продукт</h4><a href="/">Главная</a><a href="/docs">API</a></div><div class="footer-col"><h4>Сервис</h4><a href="/readyz">Состояние</a><a href="/swagger">Песочница</a><a href="/openapi.json">OpenAPI</a></div><div class="footer-col"><h4>Документация</h4><a href="/docs">Справочник</a></div>
+      <div class="footer-col"><h4>Продукт</h4><a href="/">Главная</a><a href="/docs">API</a></div>
+      <div class="footer-col"><h4>Сервис</h4><a href="/readyz">Состояние</a><a href="/swagger">Песочница</a><a href="/openapi.json">OpenAPI</a></div>
+      <div class="footer-col"><h4>Документация</h4><a href="/docs">Справочник</a></div>
     </div>
     <div class="footer-bottom">
       <span>© 2026 Invora</span>
