@@ -17,6 +17,11 @@ MESSAGES: dict[str, str] = {
     "common.merchant": "merchant",
     "common.invoice_short": "inv.",
     "common.native_coin": "native coin",
+    "bot.outage": (
+        "🛠 The service is temporarily unavailable: the database is not "
+        "responding. We know and are fixing it — please try again in a "
+        "couple of minutes."
+    ),
     # --- Подписи кнопок ------------------------------------------------
     "btn.stats": "📊 Statistics",
     "btn.payments": "🧾 Payments",

@@ -38,6 +38,29 @@ class TestServiceEndpoints:
         assert response.status_code == 200
         assert "/v1/invoices" in response.json()["paths"]
 
+    async def test_readyz_explains_unavailable_database(
+        self, api: ApiHarness, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """База не отвечает — в ответе ПРИЧИНА, а не пустая строка.
+
+        23.10.2026 `/readyz` отдавал `"database": ""`: у сетевой ошибки пустой
+        текст, и по ответу нельзя было понять, упала база или сломался запрос.
+        """
+
+        class BrokenFactory:
+            def __call__(self):  # noqa: ANN204 — подменяет async_sessionmaker
+                raise ConnectionResetError()
+
+        monkeypatch.setattr(api.app.state, "session_factory", BrokenFactory())
+
+        response = await api.client.get("/readyz")
+
+        assert response.status_code == 503
+        body = response.json()
+        assert body["status"] == "degraded"
+        assert "база недоступна" in body["database"]
+        assert "ConnectionResetError" in body["database"]
+
 
 class TestAuth:
     async def test_missing_key_rejected(self, api: ApiHarness) -> None:

@@ -139,15 +139,26 @@ def create_app() -> FastAPI:
 
     @app.get("/readyz", tags=["service"], summary="Готов принимать трафик")
     async def readyz(request: Request) -> JSONResponse:
-        """Проверяет и БД, не только факт запуска процесса."""
+        """Проверяет и БД, не только факт запуска процесса.
+
+        В ответе — ПРИЧИНА, а не пустая строка: 23.10.2026 база Amvera
+        перестала отвечать, и `/readyz` отдавал `"database": ""`, потому что
+        у сетевого исключения пустой текст. Дежурному нужен тип ошибки,
+        чтобы отличить «база упала» от «сломался запрос».
+        """
         from sqlalchemy import text
+
+        from invora.db.session import describe_db_error, is_connection_error
 
         try:
             async with request.app.state.session_factory() as session:
                 await session.execute(text("SELECT 1"))
         except Exception as exc:  # noqa: BLE001 — наружу нужен факт, а не трасса
+            reason = describe_db_error(exc)
+            if is_connection_error(exc):
+                reason = f"база недоступна ({reason})"
             return JSONResponse(
-                status_code=503, content={"status": "degraded", "database": str(exc)}
+                status_code=503, content={"status": "degraded", "database": reason}
             )
         return JSONResponse(status_code=200, content={"status": "ready", "database": "ok"})
 

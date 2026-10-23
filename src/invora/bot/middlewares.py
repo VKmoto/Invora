@@ -29,6 +29,7 @@ from invora.i18n import (
     t,
 )
 from invora.db.models import MerchantStatus
+from invora.db.session import describe_db_error, is_connection_error
 from invora.services.alerts import message_owners
 from invora.services.merchants import application_of, get_or_create_merchant
 
@@ -216,15 +217,39 @@ class DbSessionMiddleware(BaseMiddleware):
         event: TelegramObject,
         data: dict[str, Any],
     ) -> Any:
-        async with self._session_factory() as session:
-            data["session"] = session
-            try:
-                result = await handler(event, data)
-            except Exception:
-                await session.rollback()
+        """Сессия на апдейт. Недоступная база — не молчание, а понятный ответ.
+
+        ЧТО БЫЛО. 23.10.2026 управляемая база Amvera перестала отвечать:
+        сессию получить нельзя, обработчик не запускается, aiogram пишет
+        в журнал трассу, а человек в чате видит тишину. Снаружи это
+        неотличимо от «бот умер», хотя бот жив и ему просто нечего ответить.
+
+        ЧТО СТАЛО. Ошибка связи ловится здесь и превращается в короткий
+        ответ «сервис временно недоступен». Ответ отправляется прямо
+        в Telegram и базы не касается — именно поэтому он возможен.
+        Настоящие ошибки (не связь) пробрасываются как раньше: их должен
+        видеть журнал со стеком.
+        """
+        target = _explain_to(event)
+        try:
+            async with self._session_factory() as session:
+                data["session"] = session
+                try:
+                    result = await handler(event, data)
+                except Exception:
+                    await session.rollback()
+                    raise
+                await session.commit()
+                return result
+        except Exception as exc:
+            if not is_connection_error(exc):
                 raise
-            await session.commit()
-            return result
+            logger.warning(
+                "база недоступна, апдейт не обработан (%s)",
+                describe_db_error(exc),
+            )
+            await _say_outage(target)
+            return None
 
 
 class MerchantMiddleware(BaseMiddleware):
@@ -475,3 +500,24 @@ async def _show_gate(target: object, text: str, markup: InlineKeyboardMarkup) ->
         return
     await ui.drop_incoming(target)
     await ui.show_screen(target, text, markup)
+
+
+async def _say_outage(target: object) -> None:
+    """Сказать человеку, что сервис недоступен, НЕ трогая базу.
+
+    Нажатие получает всплывающий ответ — он не занимает места в переписке
+    и не мешает, если человек нажмёт ещё раз. Сообщение получает обычный
+    ответ: на него человек смотрит.
+
+    Экран не перерисовываем: его состояние живёт в базе, которой сейчас нет,
+    а рисовать «меню по памяти» значит показать неправду.
+    """
+    text = t("bot.outage")
+    if _is_press(target):
+        answer = getattr(target, "answer", None)
+        if callable(answer):
+            await answer(text[: ui.ALERT_LIMIT], show_alert=True)
+        return
+    answer = getattr(target, "answer", None)
+    if callable(answer):
+        await answer(text)

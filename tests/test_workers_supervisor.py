@@ -252,6 +252,55 @@ class TestRunLoop:
 
         assert calls == []
 
+    async def test_unavailable_database_is_a_warning_not_a_crash(
+        self, caplog
+    ) -> None:
+        """Недоступная база — авария хостинга, а не падение воркера.
+
+        23.10.2026 база Amvera перестала отвечать, и воркер на каждый проход
+        писал ERROR «воркер упал на проходе» с полным стеком. Журнал выглядел
+        как ошибка приложения, хотя приложение было здорово, — и это сбивало
+        с толку при разборе. Теперь про такой проход пишется WARNING с типом
+        ошибки и без стека, а цикл идёт дальше.
+        """
+        calls: list[int] = []
+
+        async def action() -> str:
+            calls.append(1)
+            raise ConnectionResetError()
+
+        stop = asyncio.Event()
+        with caplog.at_level("WARNING"):
+            task = asyncio.create_task(run_loop("reaper", 0.01, action, stop))
+            await asyncio.sleep(0.15)
+            stop.set()
+            await asyncio.wait_for(task, timeout=2)
+
+        assert len(calls) >= 2, "цикл остановился на недоступной базе"
+        messages = [record.getMessage() for record in caplog.records]
+        assert any("база недоступна" in text for text in messages), messages
+        assert all(record.levelname == "WARNING" for record in caplog.records)
+        # В тексте — тип ошибки: у сетевых исключений текст пустой.
+        assert any("ConnectionResetError" in text for text in messages), messages
+
+    async def test_other_errors_stay_errors(self, caplog) -> None:
+        """Настоящая ошибка кода по-прежнему ERROR со стеком."""
+
+        async def action() -> None:
+            raise ValueError("сломали запрос")
+
+        stop = asyncio.Event()
+        with caplog.at_level("ERROR"):
+            task = asyncio.create_task(run_loop("reaper", 0.01, action, stop))
+            await asyncio.sleep(0.1)
+            stop.set()
+            await asyncio.wait_for(task, timeout=2)
+
+        errors = [record for record in caplog.records if record.levelname == "ERROR"]
+        assert errors, "ошибка кода потерялась"
+        assert any("упал на проходе" in record.getMessage() for record in errors)
+        assert any(record.exc_info for record in errors), "стек не записан"
+
     async def test_loop_stops_promptly_on_event(self) -> None:
         async def action() -> None:
             return None

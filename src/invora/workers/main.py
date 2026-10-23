@@ -30,7 +30,12 @@ from invora.core.heartbeat import beat_forever
 from invora.core.preflight import Level, collect_issues, errors
 from invora.core.security import SecretBox
 from invora.db.models import Wallet
-from invora.db.session import build_engine, build_session_factory
+from invora.db.session import (
+    build_engine,
+    build_session_factory,
+    describe_db_error,
+    is_connection_error,
+)
 from invora.webhooks.dispatcher import WebhookDispatcher
 from invora.workers.confirmer import Confirmer
 from invora.workers.delivery import WebhookDeliveryWorker
@@ -64,8 +69,19 @@ async def run_loop(name: str, interval: float, action: Action, stop: asyncio.Eve
             logger.debug("воркер %s: %s", name, result)
         except asyncio.CancelledError:
             raise
-        except Exception:
-            logger.exception("воркер %s упал на проходе", name)
+        except Exception as exc:
+            # Недоступная база — это авария инфраструктуры, а не падение
+            # воркера: проход пропущен, следующий придёт по расписанию.
+            # Раньше на это писалось ERROR «воркер упал» с полным стеком,
+            # и живая авария базы Amvera выглядела как ошибка приложения.
+            if is_connection_error(exc):
+                logger.warning(
+                    "воркер %s: база недоступна, проход пропущен (%s)",
+                    name,
+                    describe_db_error(exc),
+                )
+            else:
+                logger.exception("воркер %s упал на проходе", name)
         delay = max(0.0, interval - (time.monotonic() - started))
         # Догон. Фиксированная пауза рассчитана на ровную работу: когда воркер
         # не отстаёт, она безвредна. Но пока разрыв с вершиной большой, пауза

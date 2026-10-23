@@ -64,6 +64,40 @@ def build_session_factory(engine: AsyncEngine) -> async_sessionmaker[AsyncSessio
     return async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
 
 
+def is_connection_error(exc: BaseException) -> bool:
+    """Оборвалась ли СВЯЗЬ с базой, а не сломался ли сам запрос.
+
+    Нужно, чтобы отличать аварию инфраструктуры от ошибки в коде. 23.10.2026
+    управляемая база Amvera перестала отвечать, и воркер писал «упал на
+    проходе» с полным стеком на каждый проход — то есть журнал выглядел как
+    ошибка приложения, хотя приложение было здорово.
+
+    SQLAlchemy заворачивает ошибки драйвера в `InterfaceError` (соединение
+    разорвано) и `OperationalError` (сервер недоступен, таймаут). Настоящая
+    ошибка запроса приходит как `ProgrammingError` и сюда не попадает — её
+    по-прежнему надо видеть со стеком.
+    """
+    from sqlalchemy.exc import InterfaceError, OperationalError
+
+    if isinstance(exc, (InterfaceError, OperationalError)):
+        return True
+    # Голые сетевые ошибки: драйвер мог не успеть завернуть их в своё.
+    return isinstance(exc, (ConnectionError, TimeoutError, OSError))
+
+
+def describe_db_error(exc: BaseException) -> str:
+    """Короткое описание ошибки базы: тип и первая строка текста.
+
+    У сетевых исключений текст часто ПУСТОЙ (`ConnectionResetError: ''`),
+    и в журнале остаётся `database: ""` — без единой зацепки. Поэтому тип
+    печатается всегда, а текст — если он есть.
+    """
+    text = str(exc).strip().splitlines()
+    first = text[0] if text else ""
+    name = type(exc).__name__
+    return f"{name}: {first}" if first else name
+
+
 async def init_models(engine: AsyncEngine) -> None:
     """Создать схему напрямую из моделей.
 
