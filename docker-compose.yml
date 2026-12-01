@@ -19,6 +19,11 @@ services:
     container_name: invora
     restart: unless-stopped
     env_file: .env
+    environment:
+      # Отпечаток кода подставляет scripts/deploy_vps.sh (git rev-parse).
+      # Нужен только для ответа /version: «на сервере точно тот коммит?» —
+      # вопрос, на который панель хостинга ответить не может.
+      INVORA_BUILD_COMMIT: ${INVORA_BUILD_COMMIT:-}
     networks:
       - internal
       - proxy
