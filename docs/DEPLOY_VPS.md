@@ -246,6 +246,16 @@ docker exec npm /opt/certbot/bin/certbot renew --dry-run
    `docker-compose.yml`, `scripts/**`, `deploy/**` и вручную
    (**Actions → Deploy to VPS → Run workflow**).
 
+> **Почему токену нужен scope `workflow`.** Если пушить из скрипта, а в коммите
+> есть файл из `.github/workflows/`, GitHub отклоняет пуш целиком:
+> `refusing to allow a Personal Access Token to create or update workflow
+> '.github/workflows/deploy.yml' without 'workflow' scope`. Для classic-токена
+> это scope `workflow`, для fine-grained — **Repository permissions → Workflows:
+> Read and write** (рядом с Contents и Secrets).
+>
+> Это ограничение не касается обычной работы сервера: deploy key остаётся
+> только на чтение, сервер код не отправляет, а забирает.
+
 Выкладка вручную, без GitHub:
 
 ```bash
