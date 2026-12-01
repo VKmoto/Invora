@@ -1,0 +1,48 @@
+# Прод-развёртывание Invora на VPS 152.228.115.141.
+#
+# Сети созданы другими приложениями сервера и объявлены внешними:
+#   internal — PostgreSQL (контейнер `postgres`, /home/deploy/apps/infra)
+#   proxy    — Nginx Proxy Manager (контейнер `npm`, /home/deploy/apps/proxy)
+#
+# Приложение НЕ занимает 80/443: единственный владелец портов — NPM, он же
+# держит сертификаты. Наружу Invora видна как invora.aikeybot.ru, а внутрь
+# сети — по имени контейнера `invora:8000`.
+#
+# Порядок выкладки — scripts/deploy_vps.sh: миграции ДО запуска нового кода
+# (см. docs/DEPLOY.md §2 — обратный порядок ломает первый же счёт).
+services:
+  invora:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: invora:latest
+    container_name: invora
+    restart: unless-stopped
+    env_file: .env
+    networks:
+      - internal
+      - proxy
+    ports:
+      # Только для диагностики с самого сервера (curl 127.0.0.1:8001).
+      # Наружу порт не слушается: публичный вход — через NPM.
+      - "127.0.0.1:8001:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import sys, urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3).status == 200 else 1)"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+      start_period: 40s
+    logging:
+      # Матчер пишет строку на каждый проход (раз в 15 секунд) плюс всё, что
+      # делает курьер вебхуков. Без ротации диск кончается раньше, чем это
+      # заметят: на Amvera логи жили в панели, здесь — в файле.
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+networks:
+  internal:
+    external: true
+  proxy:
+    external: true

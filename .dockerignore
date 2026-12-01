@@ -1,0 +1,36 @@
+# В образ не должно попасть ничего, что не нужно во время работы,
+# и — главное — ни одного секрета: .env остаётся на хосте.
+.git
+.github
+.venv
+venv
+__pycache__
+*.py[cod]
+.pytest_cache
+pytest-cache-files-*
+pip-*
+tmp*
+.ruff_cache
+.coverage
+htmlcov
+
+# Секреты и локальная инфраструктура
+.env
+.env.*
+*.pem
+*.key
+.dev
+*.db
+*.sqlite3
+
+# Не нужно в рантайме
+tests
+docs
+design
+contracts
+*.md
+
+# Мусор ОС
+Thumbs.db
+desktop.ini
+.DS_Store

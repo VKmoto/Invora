@@ -1,0 +1,73 @@
+name: Deploy to VPS
+
+run-name: Deploy Invora · ${{ github.event_name }} · ${{ github.sha }}
+
+# Прод живёт на VPS в Docker (см. docker-compose.yml и docs/DEPLOY_VPS.md).
+# Выкладка запускается на изменения серверной части и вручную; правки
+# документации и тестов контейнер не пересобирают.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'src/**'
+      - 'alembic/**'
+      - 'scripts/**'
+      - 'Dockerfile'
+      - 'docker-compose.yml'
+      - '.dockerignore'
+      - 'requirements.txt'
+      - 'requirements-dev.txt'
+      - 'alembic.ini'
+      - 'deploy/**'
+      - '.github/workflows/deploy.yml'
+  workflow_dispatch:
+
+# Один деплой за раз: новый пуш не должен перебивать уже идущую выкладку.
+concurrency:
+  group: deploy-vps
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      # Пустая половина секретов даёт у appleboy/ssh-action невнятную ошибку
+      # подключения — проверяем заранее и говорим, чего именно не хватает.
+      - name: Check deploy secrets
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: |
+          missing=""
+          if [ -z "${DEPLOY_HOST}" ];    then missing="${missing} DEPLOY_HOST";    fi
+          if [ -z "${DEPLOY_USER}" ];    then missing="${missing} DEPLOY_USER";    fi
+          if [ -z "${DEPLOY_SSH_KEY}" ]; then missing="${missing} DEPLOY_SSH_KEY"; fi
+          if [ -n "${missing}" ]; then
+            echo "::error::Не заданы секреты:${missing}. Добавьте их в Settings → Secrets and variables → Actions."
+            exit 1
+          fi
+          echo "Секреты на месте."
+
+      - name: Deploy over SSH
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.DEPLOY_HOST }}
+          username: ${{ secrets.DEPLOY_USER }}
+          # Порт по умолчанию 22, если секрет DEPLOY_PORT не задан.
+          port: ${{ secrets.DEPLOY_PORT || '22' }}
+          key: ${{ secrets.DEPLOY_SSH_KEY }}
+          # Останавливать скрипт на первой ошибке, а не собирать мусор дальше.
+          script_stop: true
+          script: |
+            set -euo pipefail
+            cd ~/apps/invora
+
+            # fetch + reset вместо `pull --ff-only`: выкладка не ломается из-за
+            # локальных правок на сервере, а всегда повторяет состояние origin/main.
+            git fetch --prune origin main
+            git reset --hard origin/main
+
+            # --no-fetch: код уже приведён к origin/main предыдущими двумя
+            # командами. Так скрипт не перезаписывает сам себя посреди работы.
+            bash scripts/deploy_vps.sh --no-fetch
