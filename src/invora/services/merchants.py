@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from invora.i18n import DEFAULT_LANGUAGE, language, t
@@ -107,7 +108,32 @@ async def get_or_create_merchant(
         status=status,
     )
     session.add(merchant)
-    await session.flush()
+    try:
+        await session.flush()
+    except IntegrityError:
+        # Гонка регистрации: человек нажал /start дважды, два обработчика
+        # одновременно не нашли мерчанта и оба пошли вставлять. Проигравший
+        # упирается в уникальный индекс `ix_merchants_telegram_id` —
+        # проверено на живом боте, апдейт падал с duplicate key.
+        #
+        # Откат, а не SAVEPOINT: вложенные транзакции у драйвера SQLite (на
+        # нём идут тесты) ведут себя иначе, чем в PostgreSQL, и проверка
+        # показала, что сессия после неудачного flush всё равно требует
+        # rollback. Откат безопасен: функция вызывается в начале обработки
+        # апдейта, до неё в этой сессии ещё ничего не записано.
+        await session.rollback()
+        existing = await get_merchant(session, telegram_id)
+        if existing is None:
+            # Конфликт не по telegram_id — это уже не гонка регистрации,
+            # и глотать такую ошибку нельзя.
+            raise
+        logger.info(
+            "мерчант для telegram %s уже заведён параллельным обработчиком — "
+            "беру существующего",
+            telegram_id,
+        )
+        return existing, False
+
     logger.info(
         "заведён мерчант %s (telegram %s), статус %s",
         merchant.id,

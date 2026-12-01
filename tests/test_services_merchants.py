@@ -90,6 +90,46 @@ class TestOnboarding:
         assert created is False
         assert updated.title == "Новый"
 
+    async def test_double_start_race_returns_existing(self, session, monkeypatch) -> None:
+        """Двойное нажатие /start не должно ронять апдейт.
+
+        Гонка воспроизведена точно, а не «примерно»: первый SELECT делается
+        слепым, как будто соседний обработчик ещё не закоммитил свою вставку.
+        Дальше всё настоящее — INSERT упирается в уникальный индекс
+        `ix_merchants_telegram_id`. Код обязан вернуть уже созданного
+        мерчанта, а не отдать `IntegrityError` наверх.
+
+        Проверено на живом боте: именно так двойной /start и падал.
+        """
+        from invora.services import merchants as merchants_module
+
+        first, created = await get_or_create_merchant(session, 500_900, title="Первый")
+        assert created is True
+        await session.commit()
+
+        real_get_merchant = merchants_module.get_merchant
+        calls = {"count": 0}
+
+        async def blind_first_lookup(session_, telegram_id: int):  # noqa: ANN001
+            calls["count"] += 1
+            if calls["count"] == 1:
+                return None
+            return await real_get_merchant(session_, telegram_id)
+
+        monkeypatch.setattr(merchants_module, "get_merchant", blind_first_lookup)
+
+        again, created_again = await get_or_create_merchant(session, 500_900)
+
+        assert created_again is False
+        assert again.id == first.id
+        # Запись ровно одна: уникальный индекс не дал появиться второй.
+        rows = (
+            await session.execute(
+                select(Merchant).where(Merchant.telegram_id == 500_900)
+            )
+        ).scalars().all()
+        assert len(rows) == 1
+
 
 class TestWallets:
     async def test_adds_and_normalizes_address(self, session) -> None:
