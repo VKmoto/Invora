@@ -311,6 +311,7 @@ def build_plan(settings: Settings, session_factory) -> list[tuple[str, float, Ac
             session_factory=session_factory,
             token=settings.telegram_bot_token,
             api_base=settings.telegram_api_base,
+            proxy=settings.telegram_proxy.strip() or None,
             max_attempts=settings.notification_max_attempts,
             timeout=settings.webhook_timeout_seconds * 2,
         )

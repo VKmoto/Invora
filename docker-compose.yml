@@ -24,6 +24,12 @@ services:
       # Нужен только для ответа /version: «на сервере точно тот коммит?» —
       # вопрос, на который панель хостинга ответить не может.
       INVORA_BUILD_COMMIT: ${INVORA_BUILD_COMMIT:-}
+    # `host.docker.internal` — хост-машина VPS. Через неё приложение ходит в
+    # SOCKS-туннель (tg-tunnel.service, порт 18888), потому что напрямую
+    # api.telegram.org с этого сервера недоступен. Та же схема у соседнего
+    # проекта на этом сервере.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     networks:
       - internal
       - proxy

@@ -11,3 +11,10 @@ httpx>=0.27
 cryptography>=43.0
 # Нужен боту; на хостинге все три роли живут в одном приложении.
 aiogram>=3.15
+# Прокси для Bot API: на боевом сервере api.telegram.org недоступен напрямую,
+# и Telegram открывается только через SOCKS-туннель на соседний хост.
+# aiogram ходит через aiohttp (aiohttp-socks), уведомитель — через httpx (socksio).
+# Без этих пакетов `INVORA_TELEGRAM_PROXY=socks5://…` падает на старте с
+# понятной ошибкой, а не работает «через раз».
+aiohttp-socks>=0.9
+socksio>=1.0

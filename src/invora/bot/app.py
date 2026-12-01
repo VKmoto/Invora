@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 
 from aiogram import Bot, Dispatcher, Router
 from aiogram.client.default import DefaultBotProperties
@@ -122,21 +123,44 @@ def check_settings(settings: Settings) -> list[str]:
 DEFAULT_API_BASE = "https://api.telegram.org"
 
 
+def _redact_proxy(proxy: str) -> str:
+    """Адрес прокси без учётных данных — для журнала.
+
+    Прокси может быть с логином и паролем (`socks5://user:pass@host:port`),
+    а журнал уходит и в `docker logs`, и в глаза тому, кто разбирает инцидент.
+    Схема, хост и порт полезны; пароль — нет.
+    """
+    return re.sub(r"//[^@/]+@", "//***@", proxy)
+
+
 def build_bot(settings: Settings) -> Bot:
-    """Собрать бота, при необходимости через другой адрес Bot API.
+    """Собрать бота, при необходимости через другой адрес Bot API или прокси.
 
     Настройка нужна там, где `api.telegram.org` недоступен напрямую: при
     разработке из России Telegram требует VPN, а локальный сервер Bot API или
     прокси позволяет обойтись без него. Тот же адрес использует уведомитель,
     поэтому настройка одна на все роли.
+
+    Прокси и адрес — разные вещи, и одного адреса иногда мало: если провайдер
+    не пропускает пакеты до api.telegram.org, подмена адреса ничего не меняет,
+    а прокси меняет маршрут.
     """
     base = settings.telegram_api_base.strip().rstrip("/")
+    proxy = (settings.telegram_proxy or "").strip() or None
+
     session = None
-    if base and base != DEFAULT_API_BASE:
-        # Локальный сервер Bot API умеет отдавать файлы по своим путям,
-        # поэтому адрес передаётся целиком, а не только как хост.
-        logger.info("используется Bot API по адресу %s", base)
-        session = AiohttpSession(api=TelegramAPIServer.from_base(base))
+    if (base and base != DEFAULT_API_BASE) or proxy is not None:
+        kwargs: dict[str, object] = {}
+        if base and base != DEFAULT_API_BASE:
+            # Локальный сервер Bot API умеет отдавать файлы по своим путям,
+            # поэтому адрес передаётся целиком, а не только как хост.
+            logger.info("используется Bot API по адресу %s", base)
+            kwargs["api"] = TelegramAPIServer.from_base(base)
+        if proxy is not None:
+            logger.info("Telegram через прокси %s", _redact_proxy(proxy))
+            kwargs["proxy"] = proxy
+        session = AiohttpSession(**kwargs)
+
     return Bot(
         token=settings.telegram_bot_token,
         session=session,

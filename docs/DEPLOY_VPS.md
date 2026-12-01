@@ -351,7 +351,7 @@ docker compose run --rm --no-deps invora python scripts/verify_solana.py
 | 502, контейнер перезапускается | заслон отказался стартовать: смотреть `docker compose logs` — причина печатается первой строкой |
 | `/readyz` 503 | база: неверный пароль в `.env`, или контейнер `postgres` не в сети `internal` |
 | сертификат не выпускается | A-запись ещё не разошлась, или блок `:80` в `custom/http.conf` не подхвачен (`nginx -t`) |
-| бот молчит | второй опрос того же токена (Amvera/локальная копия), либо не задан `INVORA_ADMIN_TELEGRAM_IDS` |
+| бот молчит | второй опрос того же токена (Amvera/локальная копия), не задан `INVORA_ADMIN_TELEGRAM_IDS`, или лёг SOCKS-туннель — см. §12 |
 
 ## 11. Отличия от развёртывания в Amvera
 
@@ -366,3 +366,66 @@ docker compose run --rm --no-deps invora python scripts/verify_solana.py
 
 `amvera.yaml` и `amvera.yml` из репозитория не удалены: пока Amvera жива как
 страховка, они должны оставаться рабочими.
+
+## 12. Telegram: на этом сервере он доступен только через туннель
+
+Это не настройка проекта, а свойство площадки, и его надо знать до того, как
+бот начнёт «молча не работать».
+
+**Симптом.** Контейнер жив, `/healthz` отвечает, воркеры читают цепи, но бот в
+Telegram не реагирует, а в логе одно и то же:
+
+```
+aiogram.exceptions.TelegramNetworkError: HTTP Client says - Request timeout error
+ERROR invora.supervisor: процесс bot завершился, перезапускаю
+```
+
+**Причина.** `api.telegram.org` резолвится в адрес, до которого с этого сервера
+пакеты не доходят: `curl -4 https://api.telegram.org/` заканчивается таймаутом,
+а прямой TCP до `149.154.166.110:443` — «недоступен». При этом соседний адрес
+того же Bot API открыт, то есть заблокирован не Telegram целиком, а маршрут до
+конкретного адреса.
+
+**Решение.** На сервере уже работает `tg-tunnel.service` — SSH с динамическим
+SOCKS на прежний сервер, порт `18888`. Через него Telegram открывается за
+десятые доли секунды (проверено `curl --proxy socks5h://127.0.0.1:18888`).
+Соседний проект на этом же сервере ходит в Telegram так же.
+
+```bash
+systemctl status tg-tunnel.service          # сам туннель
+systemctl status tg-tunnel-healthcheck.service
+curl -sS -o /dev/null -w "%{http_code}\n" \
+  --proxy socks5h://127.0.0.1:18888 https://api.telegram.org/   # ждём 302
+```
+
+Invora использует его через две настройки:
+
+| Где | Что |
+|---|---|
+| `.env` | `INVORA_TELEGRAM_PROXY=socks5://host.docker.internal:18888` |
+| `docker-compose.yml` | `extra_hosts: host.docker.internal:host-gateway` — иначе имя хоста внутри контейнера не резолвится |
+
+Одна настройка на все роли: бот опрашивает Telegram, уведомитель отправляет
+сообщения мерчантам — оба обязаны идти одним маршрутом. Это и есть причина,
+по которой в коде появилась отдельная настройка прокси, а не только подмена
+адреса Bot API: адрес меняет, куда идти, а прокси — каким маршрутом.
+
+**Проверить, что бот действительно видит Telegram** (токен в вывод не попадает):
+
+```bash
+docker exec invora python -c "
+import json, os, urllib.request
+token = os.environ['INVORA_TELEGRAM_BOT_TOKEN']
+print(json.load(urllib.request.urlopen(
+    f'https://api.telegram.org/bot{token}/getMe', timeout=10))['result']['username'])"
+```
+
+**Чего делать не надо.** Прибивать `api.telegram.org` к конкретному IP через
+`extra_hosts`: сегодня он отвечает, завтра этот адрес могут вывести из
+обслуживания, и бот отвалится без единой строчки в логе о причине. Прокси
+переживает смену адресов, потому что имя резолвит удалённая сторона.
+
+**Зависимость.** Туннель держится на прежнем сервере (`82.148.241.98`). Если
+его выключат, Telegram перестанет быть доступен и Invora, и соседнему проекту:
+это общая точка отказа, а не особенность Invora. Порядок проверки при
+«бот молчит» — сначала `systemctl status tg-tunnel`, потом логи приложения.

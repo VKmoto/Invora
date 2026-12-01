@@ -67,6 +67,7 @@ class TelegramNotifier:
         api_base: str = DEFAULT_API_BASE,
         timeout: float = 10.0,
         transport: httpx.AsyncBaseTransport | None = None,
+        proxy: str | None = None,
         max_attempts: int = 3,
         lease_seconds: int = 120,
         batch_size: int = 20,
@@ -77,6 +78,11 @@ class TelegramNotifier:
         self._api_base = api_base.rstrip("/")
         self._timeout = timeout
         self._transport = transport
+        # Прокси нужен там, где Bot API недоступен напрямую (см.
+        # `Settings.telegram_proxy`). Транспорт и прокси одновременно не
+        # задаются: транспорт подменяют в тестах, и прокси поверх него
+        # отправил бы запросы мимо подделки.
+        self._proxy = proxy if transport is None else None
         self._max_attempts = max(1, max_attempts)
         self._lease_seconds = lease_seconds
         self._batch_size = batch_size
@@ -94,7 +100,7 @@ class TelegramNotifier:
         }
         try:
             async with httpx.AsyncClient(
-                timeout=self._timeout, transport=self._transport
+                timeout=self._timeout, transport=self._transport, proxy=self._proxy
             ) as client:
                 response = await client.post(self._url(), json=payload)
         except httpx.HTTPError as exc:
