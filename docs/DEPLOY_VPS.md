@@ -207,15 +207,32 @@ docker exec npm /opt/certbot/bin/certbot renew --dry-run
    ```
 
    Публичный ключ добавить в GitHub: репозиторий → **Settings → Deploy keys →
-   Add deploy key** (доступ на чтение достаточно). В `~/.ssh/config`:
+   Add deploy key** (доступ на чтение достаточно, запись не нужна).
 
-   ```
-   Host github.com
-     IdentityFile ~/.ssh/invora_github
-     IdentitiesOnly yes
-   ```
+   > **`Host github.com` перебивать нельзя.** На этом же сервере в
+   > `~deploy/.ssh/config` уже есть блок `Host github.com` с ключом соседнего
+   > проекта (`VKmoto/AiKeyBot`). Если дописать туда `IdentityFile` от Invora,
+   > git начнёт предлагать чужой репозиторий ключ Invora, GitHub ответит
+   > `Permission denied`, и **деплой AiKeyBot сломается молча** — упадёт только
+   > на `git fetch`.
+   >
+   > Поэтому у Invora свой адрес-алиас, а глобальный блок остаётся нетронутым:
+   >
+   > ```
+   > Host github-invora
+   >     HostName github.com
+   >     User git
+   >     IdentityFile ~/.ssh/invora_github
+   >     IdentitiesOnly yes
+   > ```
+   >
+   > И `origin` репозитория указывает на алиас, а не на `github.com`:
+   >
+   > ```bash
+   > git remote set-url origin git@github-invora:VKmoto/Invora.git
+   > ```
 
-2. **Секреты репозитория** —Settings → Secrets and variables → Actions:
+2. **Секреты репозитория** — Settings → Secrets and variables → Actions:
 
    | Секрет | Значение |
    |---|---|
